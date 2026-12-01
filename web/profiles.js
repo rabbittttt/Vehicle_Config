@@ -169,6 +169,41 @@ const productProfiles = (() => {
     }
     return rows;
   }
+  function rivalTiles(names) {
+    return names.map(name=>`<span class="rival-tile">${esc(name)}</span>`).join('');
+  }
+  function batchRivals(families) {
+    const target=rivalSeries || (families.length===1?families[0]:'');
+    const choices=option('','多个车系',target)+families.map(m=>option(m,m,target)).join('');
+    modal('批量粘贴竞品车型',`<form class="form"><label>车系<select name="series">${choices}</select></label>
+      <label class="wide">竞品车型<textarea name="rows" rows="8" required></textarea></label></form>`,values=>{
+      const series=values.get('series'), additions=new Map();
+      for (const [i,line] of values.get('rows').split(/\r\n?|\n/).entries()) {
+        if (!line.trim()) continue;
+        const parts=line.split(/[、\t]/).map(v=>v.trim());
+        const model=series || parts.shift();
+        if (!families.includes(model)) throw Error(`第 ${i+1} 行车系不存在：${model || '（空）'}`);
+        const names=parts.filter(Boolean);
+        if (!names.length) throw Error(`第 ${i+1} 行缺少竞品车型`);
+        if (names.some(n=>n.length>256)) throw Error(`第 ${i+1} 行竞品名称超过 256 个字符`);
+        if (!additions.has(model)) additions.set(model,new Set());
+        for (const name of names) additions.get(model).add(name);
+      }
+      if (!additions.size) throw Error('请粘贴竞品车型');
+      const current=rivalIndex();
+      let rows=draft.rivals;
+      for (const [model,names] of additions) {
+        rows=linkedRows(rows,model,[...(current.get(model)?.values() || []),...names],new Map());
+      }
+      if (rows.length>10000) throw Error('竞品车型记录不能超过 10000 条');
+      change('rivals',rows);
+    },'应用');
+    const form=$('#dialog-body form');
+    const hint=()=>{form.elements.rows.placeholder=form.elements.series.value?'竞品甲、竞品乙':'车系一、竞品甲、竞品乙\n车系二、竞品丙';};
+    form.elements.series.onchange=hint;
+    hint();
+    form.elements.rows.focus();
+  }
   function renderRivals(query) {
     const index=rivalIndex();
     const eligibleModels = allProductNames().filter(name=>matchesModelAndYear(name));
@@ -177,8 +212,10 @@ const productProfiles = (() => {
     const families = namesFor('rivals').filter(name=>eligibleSeries.has(name));
     if (!families.includes(rivalSeries)) rivalSeries='';
     $('#actions').innerHTML='<label class="profile-date">车系<select id="rival-series">'+
-      option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>';
+      option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>'+
+      (!readonly && families.length?'<button id="batch-rivals">批量粘贴</button>':'');
     $('#rival-series').onchange=e=>{rivalSeries=e.target.value;page=1;render();};
+    if ($('#batch-rivals')) $('#batch-rivals').onclick=()=>batchRivals(families);
     const rows=families.filter(name=>!rivalSeries || name===rivalSeries)
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
@@ -189,20 +226,26 @@ const productProfiles = (() => {
     const [start,end]=paginator(rows.length);
     $('#count').textContent=rows.length+' 个车系';
     const body=rows.slice(start,end).map(([m,names])=>{
-      const value=esc(names.join('、'));
-      const cell=readonly?value:`<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" value="${value}">`;
+      const tiles=`<div class="rival-tiles"${readonly?'':' aria-hidden="true"'}>${rivalTiles(names)}</div>`;
+      const cell=readonly?tiles:`<div class="rival-cell">${tiles}<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" value="${esc(names.join('、'))}"></div>`;
       return `<tr><th scope="row">${esc(m)}</th><td>${cell}</td></tr>`;
     });
-    $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车系</th><th>竞品车型'+(readonly?'':'（顿号分隔）')+'</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
+    $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车系</th><th>竞品车型</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
     for(const field of $('#content').querySelectorAll('[data-rival-model]')) {
       let base;
       const ids=new Map();
       field.onfocus=()=>{base=draft;};
+      field.onkeydown=e=>{if (e.key==='Enter' && !e.isComposing) field.blur();};
+      field.onblur=()=>{
+        const names=[...(rivalIndex().get(field.dataset.rivalModel)?.values() || [])];
+        field.value=names.join('、');
+        field.previousElementSibling.innerHTML=rivalTiles(names);
+      };
       field.onpaste=event=>{
         const pasted=event.clipboardData?.getData('text/plain') || '';
-        if (!/[\r\n]/.test(pasted)) return;
+        if (!/[\r\n\t]/.test(pasted)) return;
         event.preventDefault();
-        field.setRangeText(pasted.trim().replace(/[\r\n]+/g,'、'),field.selectionStart,field.selectionEnd,'end');
+        field.setRangeText(pasted.trim().replace(/[\r\n\t]+/g,'、'),field.selectionStart,field.selectionEnd,'end');
         field.dispatchEvent(new Event('input',{bubbles:true}));
       };
       field.oninput=()=>{
