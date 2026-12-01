@@ -108,6 +108,13 @@ def validate(data):
                 raise ValueError('资料字段不完整')
             for field in keys - {'models'}:
                 value = row[field]
+                if table == 'benefits' and field == 'version' and isinstance(value, list):
+                    if (len(value) < 2 or any(not isinstance(v, str) or not v or v != v.strip()
+                                             or len(v) > 256 for v in value)
+                            or len(value) != len(set(value))
+                            or len('\n'.join(value)) > 32767):
+                        raise ValueError('适用版本无效或重复')
+                    continue
                 if not isinstance(value, str) or len(value) > (4000 if field == 'details' else 256) or value != value.strip():
                     raise ValueError('资料字段内容无效')
             if not row['id'] or row['id'] in ids:

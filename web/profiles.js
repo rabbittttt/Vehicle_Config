@@ -87,8 +87,14 @@ const productProfiles = (() => {
   function benefitText(row) {
     return row.details || row.name || '';
   }
+  function versionsOf(row) {
+    return Array.isArray(row?.version) ? row.version : row?.version ? [row.version] : [];
+  }
+  function versionLabel(row) {
+    return versionsOf(row).join('、') || '全部版本';
+  }
   function recordLabel(key,row) {
-    return key==='benefits' ? [row.model,row.version || '全部版本',row.start,benefitText(row)].join(' · ') : row.name;
+    return key==='benefits' ? [row.model,versionLabel(row),row.start,benefitText(row)].join(' · ') : row.name;
   }
   function benefitGroups() {
     const groups=new Map(namesFor('benefits').map(name=>[name,[]]));
@@ -97,12 +103,12 @@ const productProfiles = (() => {
   }
   async function editBenefit(modelName,row) {
     const source=await api('profiles/benefit-versions?model='+encodeURIComponent(modelName));
-    const versions=new Set(source.versions);
-    const selected=row?.version || '';
-    if (selected) versions.add(selected);
-    const options=option('','全部版本',selected)+[...versions].filter(Boolean).map(v=>option(v,v,selected)).join('');
+    const selected=versionsOf(row);
+    const versions=new Set([...source.versions,...selected]);
+    const options=[...versions].map(v=>`<label><input type="checkbox" name="version" value="${esc(v)}" ${selected.includes(v)?'checked':''}>${esc(v)}</label>`).join('');
     const html=`<form class="form campaign-form"><label>适用车型<output>${esc(modelName)}</output></label>
-      <label>适用版本<select name="version">${options}</select></label>
+      <fieldset class="wide benefit-versions"><legend>适用版本</legend><div>
+      <label><input type="checkbox" name="allVersions" ${selected.length?'':'checked'}>全部版本</label>${options}</div></fieldset>
       <label class="wide">权益内容<textarea name="details" maxlength="4000" required>${esc(row?benefitText(row):'')}</textarea></label>
       <label>生效日期<input name="start" type="date" value="${esc(row?.start || (allDates?localDate():onDate))}" required></label>
       <label>结束日期<input name="end" type="date" value="${esc(row?.end || '')}"></label></form>`;
@@ -110,13 +116,24 @@ const productProfiles = (() => {
       const details=values.get('details').trim(), start=values.get('start'), end=values.get('end');
       if (!details) throw Error('请填写权益内容');
       if (end && end<start) throw Error('结束日期不能早于生效日期');
+      const picked=values.getAll('version');
+      const unchanged=picked.length===selected.length && picked.every(v=>selected.includes(v));
+      const version=unchanged && row ? row.version : picked.length>1 ? picked : (picked[0] || '');
       const next={...(row || {id:newId(),model:modelName}),
-        version:values.get('version'),start,end,
+        version,start,end,
         details:row && !row.details && details===row.name ? '' : details};
       change('benefits',row?draft.benefits.map(r=>r.id===row.id?next:r):[...draft.benefits,next]);
       if (!allDates && (start>onDate || end && end<onDate)) notice('权益已应用，可在「全部日期」查看');
     },'应用');
-    $('#dialog-body form').onsubmit=e=>{e.preventDefault();$('#confirm').click();};
+    const form=$('#dialog-body form');
+    const all=form.elements.allVersions;
+    form.querySelector('.benefit-versions').onchange=e=>{
+      if (e.target===all && all.checked) {
+        for (const box of form.querySelectorAll('[name=version]')) box.checked=false;
+      }
+      all.checked=!form.querySelector('[name=version]:checked');
+    };
+    form.onsubmit=e=>{e.preventDefault();$('#confirm').click();};
     if (source.error) $('#dialog-error').textContent=source.error;
   }
   function rivalIndex() {
@@ -193,7 +210,7 @@ const productProfiles = (() => {
     const scope=view, index=rivalIndex();
     const rows=scope==='rivals'?namesFor(scope).map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
       template?namesFor(scope).map(m=>[m,'','','','','']):
-        [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,r.version,r.start,r.end,benefitText(r),r.id]));
+        [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
     await download('profiles/workbook',{scope,rows},viewLabels[scope]+(template?'模板':'')+'.xlsx');
   }
   async function importFiles(files) {
@@ -222,7 +239,7 @@ const productProfiles = (() => {
       const matchName=name.toLowerCase().includes(query);
       const visible=records.filter(r=>{
         if (!allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
-        return matchName || [r.details,r.name,r.version || '全部版本',r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
+        return matchName || [r.details,r.name,versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
       });
       if (matchName || visible.length) groups.push([name,visible]);
     }
@@ -240,7 +257,7 @@ const productProfiles = (() => {
       return (records.length?records:[null]).map((r,i)=>{
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
         const cells=r?`<td class="benefit-detail">${esc(benefitText(r))}</td>
-          <td class="benefit-version">${esc(r.version || '全部版本')}</td>
+          <td class="benefit-version">${esc(versionLabel(r))}</td>
           <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="3"></td>';
         const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
           <button class="link" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';

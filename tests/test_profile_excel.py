@@ -20,6 +20,19 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_benefit_version_set_matches_without_id_and_can_be_reset(self):
+        row = dict(id='old', model='甲', version='Max', start='2026-01-01', end='', details='购车礼')
+        def imported(old, value, ident):
+            raw = workbook('benefits', [['甲',value,'2026-01-01','','购车礼',ident]])
+            return preview('benefits', {'raw':raw}, {'benefits':[old],'rivals':[]}, ['甲'])
+        multi, = imported(row, 'Max\nPro', 'old')['rows']
+        self.assertEqual(multi, {**row,'version':['Max','Pro']})
+        self.assertEqual(imported(multi, 'Pro\nMax', '')['changes'], [])
+        self.assertEqual(imported(multi, '', 'old')['rows'], [multi])
+        self.assertEqual(imported(multi, '全部版本', 'old')['rows'], [{**row,'version':''}])
+        with self.assertRaisesRegex(ValueError, '全部版本和具体版本'):
+            imported(multi, '全部版本\nPro', 'old')
+
     def test_legacy_model_header_adds_to_same_named_series_but_new_header_can_replace(self):
         existing = {'benefits':[], 'rivals': [
             dict(id='legacy', name='往年竞品', version='', price='', models=['智界RX 2025款'])]}

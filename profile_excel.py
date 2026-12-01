@@ -123,11 +123,23 @@ def import_rows(scope, file):
             raise ValueError('缺少表头')
 
 
+def version_names(value):
+    return value if isinstance(value, list) else [value] if value else []
+
+
+def benefit_scope(row):
+    return row['model'], frozenset(version_names(row['version']))
+
+
+def version_label(value):
+    return '、'.join(version_names(value)) or '全部版本'
+
+
 def merge_benefits(rows, incoming, allowed):
     ids = {row['id']: row for row in rows}
     scopes = defaultdict(list)
     for row in rows:
-        scopes[row['model'], row['version']].append(row)
+        scopes[benefit_scope(row)].append(row)
 
     changes = []
     seen = set()
@@ -136,12 +148,22 @@ def merge_benefits(rows, incoming, allowed):
             continue  # Empty prefilled model row.
         ident = candidate['id']
         old = ids.get(ident)
+        raw_version = candidate['version']
+        if old and raw_version == '\n'.join(version_names(old['version'])):
+            candidate['version'] = old['version']
+        elif raw_version:
+            names = list(dict.fromkeys(v.strip() for v in raw_version.splitlines() if v.strip()))
+            if '全部版本' in names:
+                if len(names) > 1:
+                    raise ValueError(f'第 {i} 行不能同时填写全部版本和具体版本')
+                names = []
+            candidate['version'] = names if len(names) > 1 else next(iter(names), '')
         if not candidate['model'] and old:
             candidate['model'] = old['model']
         if candidate['model'] not in allowed:
             raise ValueError(f'第 {i} 行车型不存在')
         if not ident:
-            matches = scopes[candidate['model'], candidate['version']]
+            matches = scopes[benefit_scope(candidate)]
             if candidate['start']:
                 matches = [row for row in matches if row['start'] == candidate['start']]
             if candidate.get('name'):
@@ -158,16 +180,20 @@ def merge_benefits(rows, incoming, allowed):
             # Round-tripping that fallback alone must not create a new revision.
             if not old['details'] and candidate['details'] == old.get('name'):
                 candidate['details'] = ''
-            edits = {k:v for k,v in candidate.items() if v and v != old.get(k)}
+            edits = {k:v for k,v in candidate.items() if k != 'version' and v and v != old.get(k)}
+            if raw_version and set(version_names(old['version'])) != set(version_names(candidate['version'])):
+                edits['version'] = candidate['version']
             if not edits:
                 continue
             def describe(record):
-                return '；'.join(BENEFIT_LABELS[k]+'：'+record.get(k, '') for k in edits)
-            label = candidate['model'] + ' · ' + (candidate['version'] or old['version'] or '全部版本')
+                return '；'.join(BENEFIT_LABELS[k]+'：'+(
+                    version_label(record[k]) if k == 'version' else record.get(k, '')
+                ) for k in edits)
+            label = candidate['model'] + ' · ' + version_label(edits.get('version', old['version']))
             changes.append([label, describe(old), describe(edits)])
-            scope = old['model'], old['version']
+            scope = benefit_scope(old)
             old.update(edits)
-            new_scope = old['model'], old['version']
+            new_scope = benefit_scope(old)
             if scope != new_scope:
                 scopes[scope].remove(old)
                 scopes[new_scope].append(old)
@@ -179,7 +205,7 @@ def merge_benefits(rows, incoming, allowed):
             changes.append([candidate['model'],'',candidate['details'] or candidate['name']])
             rows.append(candidate)
             ids[candidate['id']] = candidate
-            scopes[candidate['model'],candidate['version']].append(candidate)
+            scopes[benefit_scope(candidate)].append(candidate)
     return changes
 
 

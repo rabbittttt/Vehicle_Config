@@ -168,9 +168,21 @@ def check(browser):
             ('问界 M9 2025款','质保'),('问界 M9 2027款','充电')]
         content.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True)).get_by_role('button',name='新增权益').click()
         expect(dialog.get_by_label('权益名称')).to_have_count(0)
-        versions=dialog.get_by_role('combobox',name='适用版本')
-        expect(versions.locator('option')).to_have_text(['全部版本','长续航版','四驱旗舰版'])
-        versions.select_option('长续航版')
+        versions=dialog.get_by_role('group',name='适用版本')
+        all_versions=versions.get_by_label('全部版本')
+        long_range=versions.get_by_label('长续航版')
+        flagship=versions.get_by_label('四驱旗舰版')
+        expect(versions.locator('label')).to_have_text(['全部版本','长续航版','四驱旗舰版'])
+        expect(all_versions).to_be_checked()
+        long_range.check()
+        expect(all_versions).not_to_be_checked()
+        long_range.uncheck()
+        expect(all_versions).to_be_checked()
+        flagship.check()
+        all_versions.check()
+        expect(flagship).not_to_be_checked()
+        long_range.check()
+        flagship.check()
         dialog.get_by_label('生效日期').fill('2020-01-01')
         dialog.get_by_label('结束日期').fill('2020-01-31')
         dialog.get_by_label('权益内容').fill('首年保养')
@@ -178,7 +190,11 @@ def check(browser):
         expect(content).not_to_contain_text('首年保养')
         page.get_by_label('有效日期').fill('2020-01-31')
         expect(content).to_contain_text('首年保养')
-        expect(content).to_contain_text('长续航版')
+        expect(content).to_contain_text('长续航版、四驱旗舰版')
+        exported = download('export')
+        assert next(r[1] for r in list(exported.active.values)[1:] if r[4]=='首年保养')=='长续航版\n四驱旗舰版'
+        upload(exported)
+        expect(page.get_by_text('与当前资料一致',exact=True)).to_be_visible()
         page.set_viewport_size({'width':390,'height':844})
         table=content.locator('.profile-table')
         assert table.evaluate('table=>table.clientWidth <= table.parentElement.clientWidth')
@@ -186,11 +202,13 @@ def check(browser):
         group=table.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True))
         lock_fixture(directory, '焕新版')
         group.get_by_role('button',name='编辑',exact=True).click()
-        expect(versions).to_have_value('长续航版')
-        expect(versions.locator('option')).to_have_text(['全部版本','焕新版','四驱旗舰版','长续航版'])
+        expect(long_range).to_be_checked()
+        expect(flagship).to_be_checked()
+        expect(versions.locator('label')).to_have_text(['全部版本','焕新版','四驱旗舰版','长续航版'])
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
         page.locator('#cancel').click()
         group.get_by_role('button',name='新增权益').click()
-        expect(versions.locator('option')).to_have_text(['全部版本','焕新版','四驱旗舰版'])
+        expect(versions.locator('label')).to_have_text(['全部版本','焕新版','四驱旗舰版'])
         page.locator('#cancel').click()
         for label in ('新增权益','编辑'):
             action=group.get_by_role('button',name=label,exact=True)
@@ -211,6 +229,7 @@ def check(browser):
         expect(m9).to_have_value('竞品三、竞品四、竞品五')
         state=page.request.get(url+'api/profiles/state').json()
         assert state['draft']==state['published']
+        assert next(r['version'] for r in state['published']['benefits'] if r['details']=='首年保养')==['长续航版','四驱旗舰版']
         assert {r['name']:r['models'] for r in state['published']['rivals']}=={
             '竞品一':['车型乙'],'竞品二':['车型甲'],'竞品三':['问界 M9'],'竞品四':['问界 M9'],'竞品五':['问界 M9'],
             '竞品六':['尚界 Z7T'],'竞品七':['尚界 Z7']}

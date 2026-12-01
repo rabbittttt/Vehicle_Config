@@ -652,6 +652,10 @@ footer #error-notice {
 .campaign-table th:first-child { background:var(--table-head); }
 .campaign-table td { font-variant-numeric:tabular-nums; }
 .campaign-form output { display:block;min-height:38px;padding:8px 0;color:var(--muted); }
+.benefit-versions { margin:0; padding:0; border:0; }
+.benefit-versions legend { padding:0; font-size:13px; }
+.benefit-versions > div { display:flex; flex-wrap:wrap; gap:0 16px; }
+.form .benefit-versions label { display:flex; flex-direction:row; align-items:center; gap:6px; min-height:44px; overflow-wrap:anywhere; cursor:pointer; }
 .campaign-export { display:grid;gap:16px; }
 .campaign-export fieldset { border:0;padding:0;margin:0;min-width:0; }
 .campaign-export legend,.campaign-export summary { font-weight:600;margin-bottom:6px; }
