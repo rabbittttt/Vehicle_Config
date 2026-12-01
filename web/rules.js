@@ -54,8 +54,12 @@ const orderRules = (() => {
 
   function yearNames() {
     if (!draft) return [];
-    return [...modelNames(), ...draft.gen_names.map(row=>row.source), ...draft.merge_groups.map(row=>row.name),
-      ...draft.battery_rules.flatMap(row=>row.generation)];
+    return [
+      ...modelNames().filter(matchesBrand),
+      ...draft.gen_names.filter(row=>matchesBrand(row.target)).map(row=>row.source),
+      ...draft.merge_groups.filter(row=>matchesBrand(row.name) || row.members.some(matchesBrand)).map(row=>row.name),
+      ...draft.battery_rules.filter(row=>!brand || (vehicleBrands.includes(brand) && row.generation.some(keyword=>keyword.includes(brand)))).flatMap(row=>row.generation),
+    ];
   }
 
   function matchesAliasYear(source,target) {
@@ -65,9 +69,9 @@ const orderRules = (() => {
   }
 
   function filteredModelNames() {
-    if (!model && !year) return null;
+    if (!brand && !model && !year) return null;
     const names = new Set();
-    if (!year) {
+    if (model && !year) {
       names.add(model);
     } else {
       for (const stage of campaignEditor.reportStages()) {
@@ -76,14 +80,14 @@ const orderRules = (() => {
           if (stage.secondary) names.add(stage.secondary);
         }
       }
-      for (const name of [...modelNames(), ...draft.merge_groups.map(row=>row.name)]) {
+      for (const name of [...allProductNames(), ...draft.merge_groups.map(row=>row.name)]) {
         if (matchesModelAndYear(name)) names.add(name);
       }
     }
     const aliases = new Set(names);
     for (const {source,target} of draft.gen_names) {
       if (!matchesAliasYear(source,target)) continue;
-      if (names.has(source) || names.has(target) || matchesModelAndYear(target,source) || matchesModelAndYear(source,target)) {
+      if (names.has(source) || names.has(target) || matchesModelAndYear(target,source) || (!brand && matchesModelAndYear(source,target))) {
         aliases.add(source);
         aliases.add(target);
       }
@@ -96,7 +100,7 @@ const orderRules = (() => {
     switch (table) {
       case 'gen_names': return matchesAliasYear(row.source,row.target) && (names.has(row.source) || names.has(row.target));
       case 'merge_groups': return names.has(row.name) || row.members.some(name=>names.has(name));
-      case 'battery_rules': return (!model && year && row.generation.some(keyword=>modelYear(keyword)===year)) ||
+      case 'battery_rules': return (!brand && !model && year && row.generation.some(keyword=>modelYear(keyword)===year)) ||
         [...names].some(name=>row.generation.every(keyword=>name.includes(keyword)));
       case 'option_prices': return names.has(row.generation);
       default: return true;
@@ -422,7 +426,7 @@ const orderRules = (() => {
       }, '删除');
     }
     if (action === 'up' || action === 'down') {
-      if (searchValue() || model || year) return;
+      if (searchValue() || brand || model || year) return;
       const rows = [...draft[table]];
       const index = rows.findIndex(row => row.id === id);
       const target = index + (action === 'up' ? -1 : 1);

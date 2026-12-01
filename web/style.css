@@ -400,7 +400,7 @@ main { padding-top: var(--dashboard-gap); }
   gap: 5px;
   white-space: nowrap;
 }
-#model, #year, #search {
+#brand, #model, #year, #search {
   width: 94px;
   min-height: 34px;
   padding: 5px 8px;
@@ -452,8 +452,9 @@ main { padding-top: var(--dashboard-gap); }
     overflow: visible;
   }
   .filters > label { display: grid; gap: 3px; }
-  #model, #year, #search { width:100%; }
-  #model, #year, #search, #clear-filters { min-height:44px; }
+  #brand, #model, #year, #search { width:100%; }
+  #brand, #model, #year, #search, #clear-filters { min-height:44px; }
+  #clear-filters { grid-column:2; }
 }
 
 /* Keep data changes local. Scrolling and resizing always follow native input. */

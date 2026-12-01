@@ -253,7 +253,7 @@ const campaignEditor = (() => {
       <td data-label="首销期">${periodSummary(r[10],r[11],r[6],r[13])}</td>
       <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}</td>
       </tr>`).join('');
-    $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||model||year?'没有匹配的车型与日程':'暂无车型资料');
+    $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料');
   }
   function grossDifference(small,direct,gross) {
     if (![small,direct,gross].every(value=>Number.isFinite(value) && value>=0)) return '';
@@ -283,7 +283,7 @@ const campaignEditor = (() => {
       return `<tr data-model="${esc(stage.model)}">${reportIdentity(variants,stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');
     if(!body) {
-      $('#content').innerHTML=empty(query||model||year?'没有匹配的车型':'暂无可核对的车型');
+      $('#content').innerHTML=empty(query||brand||model||year?'没有匹配的车型':'暂无可核对的车型');
       return;
     }
     const headings=totalColumns.map(i=>`<th scope="col">${reviewHeading(labels[i],i)}</th>`).join('');
@@ -673,7 +673,7 @@ const campaignEditor = (() => {
       (dateMatches ? dateMatches.has(stage) : matched([stage.model,stage.secondary],query)))).filter(variants=>variants.length);
     const window = paginator(groups.length);
     $('#count').textContent = '';
-    if (!groups.length) { $('#content').innerHTML = empty(filteredDates ? '该日期范围暂无小订记录' : query||model||year ? '没有匹配的车型' : '暂无车型'); return; }
+    if (!groups.length) { $('#content').innerHTML = empty(filteredDates ? '该日期范围暂无小订记录' : query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
     showTimeline(groups.slice(...window),groups.length,axis,times,query,Boolean(filteredDates));
   }
   function renderView(view,query) {

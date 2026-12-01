@@ -16,7 +16,7 @@ const viewLabels = {
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
 let sessionUser = '';
 let readonlyStatus = '维护中 · 只读';
-let page=1, model='', year='';
+let page=1, brand='', model='', year='';
 let scheduleToolsAvailable=false;
 const pageSize=40;
 const queries={};
@@ -32,8 +32,12 @@ const publishGroups = [
   ...(typeof productProfiles==='undefined'?[]:[{title:'购车权益与竞品车型', editor:productProfiles}]),
 ];
 const modelYear=name=>String(name ?? '').match(/(?:19|20)\d{2}(?=\s*款)/)?.[0] || '';
+// Use the same brand order and name matching as the order and forecast reports.
+const vehicleBrands=['问界','智界','享界','尊界','尚界'];
+const productBrand=name=>vehicleBrands.find(b=>String(name ?? '').includes(b)) || '其他';
+const matchesBrand=name=>!brand || productBrand(name)===brand;
 function matchesModelAndYear(primary,secondary) {
-  return (!model || primary===model) && (!year || modelYear(primary)===year || modelYear(secondary)===year);
+  return matchesBrand(primary) && (!model || primary===model) && (!year || modelYear(primary)===year || modelYear(secondary)===year);
 }
 function newId() {
   if(crypto.randomUUID)return crypto.randomUUID();
@@ -151,14 +155,19 @@ function allProductNames() {
   return [...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
 }
 function filters() {
-  const names=allProductNames();
+  const products=allProductNames();
+  const present=new Set(products.map(productBrand));
+  const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
+  if (!present.has(brand)) brand='';
+  updateOptions($('#brand'),option('','全部品牌','')+brands.map(b=>option(b,b,'')).join(''),brand);
+  const names=products.filter(matchesBrand);
   if(!names.includes(model))model='';
   updateOptions($('#model'),option('','全部车型','')+names.map(n=>option(n,n,'')).join(''),model);
-  const yearNames=campaignEditor.reportStages().flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
+  const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
   const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
   if(!years.includes(year))year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
-  const count=[model,year,searchValue()].filter(Boolean).length;
+  const count=[brand,model,year,searchValue()].filter(Boolean).length;
   setText(filterToggle,count?'筛选 · '+count:'筛选');
 }
 const renderedOptions=new WeakMap();
@@ -487,6 +496,7 @@ function clearSearch() {
   render();
 }
 $('#clear-filters').onclick=clearSearch;
+$('#brand').onchange=e=>{brand=e.target.value;page=1;render();};
 $('#model').onchange=e=>{model=e.target.value;page=1;render();};
 $('#year').onchange=e=>{year=e.target.value;page=1;render();};
 let searchTimer, searchFrame;
@@ -591,6 +601,7 @@ async function start() {
     await campaignEditor.load();
   } else {
     const loads = await Promise.allSettled(publishGroups.map(group=>group.editor.load()));
+    filters();
     const failures = loads.flatMap((result,index)=>result.status==='rejected'
       ? [publishGroups[index].title+'：'+result.reason.message] : []);
     if (failures.length) throw Error(failures.join('。'));

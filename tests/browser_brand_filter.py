@@ -1,0 +1,97 @@
+"""Exercise the shared brand filter across vehicle data, rules, and profiles."""
+import tempfile
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+from browser_rules_check import isolated_server, ready
+from campaign_store import CampaignStore
+from product_profiles import save as save_profiles
+
+
+SOURCE = """
+GEN_DISPLAY_NAME_MAP = {"首发甲": "问界 M7 2026款", "首发乙": "智界 S7 2026款", "预告车型": "尚界 Z7 2029款"}
+MERGE_GROUPS = {}
+BATTERY_RULES = [(["M7","2026"], [], [], "61度"), (["S7","2026"], [], [], "85度")]
+MERGE_OPTIONS = {"通用别名": "通用选配"}
+OPTION_CONFIG = {"问界 M7 2026款": {"外观": [("珍珠白", 0, False, {})]},
+                 "智界 S7 2026款": {"外观": [("曜石黑", 0, False, {})]}}
+"""
+
+
+def check(browser):
+    m7, m9, s7, other = "问界 M7 2026款", "问界 M9 2027款", "智界 S7 2026款", "示例车型 2025款"
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / "shared_config.py"
+        source.write_text(SOURCE, encoding="utf-8")
+        with isolated_server(directory, source=source) as (url, store, _, _):
+            campaign = CampaignStore(store.root)
+            campaign.save(0, [{"sheet":"车型汇总", "row":i, "col":1, "value":name}
+                              for i, name in enumerate((m7, m9, s7, other), 2)], "验收", publish=True)
+            benefits = [dict(id=name, model=name, name=caption, version="", start="2020-01-01", end="", details="")
+                        for name, caption in [(m7,"问界保养"), (s7,"智界保养")]]
+            save_profiles(campaign.connect, {"benefits":benefits, "rivals":[]}, 0, "权益验收", False)
+            page = browser.new_page(viewport={"width":1440, "height":900})
+            page.goto(url)
+            ready(page)
+            brand, model, year = (page.get_by_role("combobox", name=label, exact=True) for label in ("品牌", "车型", "年款"))
+            content = page.locator("#content")
+            expect(brand).to_have_value("")
+            assert set(brand.locator("option").all_text_contents()) == {"全部品牌", "问界", "智界", "尚界", "其他"}
+            assert brand.bounding_box()["x"] < model.bounding_box()["x"]
+            model.select_option(m7)
+            year.select_option("2026")
+            brand.select_option(label="问界")
+            expect(model).to_have_value(m7)
+            expect(year).to_have_value("2026")
+            assert set(model.locator("option").all_text_contents()) == {"全部车型", m7, m9}
+            brand.select_option(label="智界")
+            expect(model).to_have_value("")
+            expect(year).to_have_value("2026")
+            expect(content).to_contain_text(s7)
+            expect(content).not_to_contain_text(m7)
+            year.select_option("")
+            brand.select_option(label="问界")
+            year.select_option("2027")
+            brand.select_option(label="智界")
+            expect(year).to_have_value("")
+            for tab, view, included, excluded in [
+                ("reporting","businessTotals", s7, m7),
+                ("reporting","dailyOrders", s7, m7),
+                ("schedule","benefits", "智界保养", "问界保养"),
+                ("schedule","rivals", s7, m7),
+                ("generation","gen_names", "首发乙", "首发甲"),
+                ("options","battery_rules", "85度", "61度"),
+                ("options","option_prices", "曜石黑", "珍珠白"),
+            ]:
+                page.locator(f'[data-tab="{tab}"]').click()
+                page.locator(f'[data-view="{view}"]').click()
+                expect(brand).to_have_value("智界")
+                expect(content).to_contain_text(included)
+                expect(content).not_to_contain_text(excluded)
+            page.locator("[data-view=option_names]").click()
+            expect(content).to_contain_text("通用选配")
+            page.locator("[data-tab=history]").click()
+            expect(content).to_contain_text("权益验收")
+            page.locator("[data-tab=schedule]").click()
+            page.set_viewport_size({"width":390, "height":844})
+            page.locator(".mobile-filter-toggle").click()
+            expect(brand).to_be_in_viewport()
+            expect(model).to_be_in_viewport()
+            assert brand.bounding_box()["x"] < model.bounding_box()["x"]
+            brand.select_option(label="其他")
+            expect(content).to_contain_text(other)
+            expect(content).not_to_contain_text(s7)
+            brand.select_option(label="全部品牌")
+            for name in (m7, m9, s7, other):
+                expect(content).to_contain_text(name)
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+            page.close()
+
+
+if __name__ == "__main__":
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="msedge")
+        check(browser)
+        browser.close()
+    print("Brand filtering across schedules, reporting, profiles, rules and narrow screens passed.")
