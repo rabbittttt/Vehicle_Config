@@ -46,6 +46,26 @@ function newId() {
   const hex=[...bytes].map(b=>b.toString(16).padStart(2,'0')).join('');return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
 }
 function option(value,text,current) {return `<option value="${esc(value)}" ${current===value?'selected':''}>${esc(text)}</option>`;}
+function parseClipboardGrid(value) {
+  const text=String(value ?? '').replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n');
+  const rows=[];
+  let row=[], field='', quoted=false;
+  for (let i=0;i<text.length;i++) {
+    const char=text[i];
+    if (quoted) {
+      if (char!=='"') field+=char;
+      else if (text[i+1]==='"') { field+='"'; i++; }
+      else quoted=false;
+    } else if (char==='"' && !field) quoted=true;
+    else if (char==='\t' || char==='\n') {
+      row.push(field); field='';
+      if (char==='\n') { rows.push(row); row=[]; }
+    } else field+=char;
+  }
+  if (quoted) throw Error('粘贴内容的引号不完整，请重新复制完整单元格');
+  if (text && !text.endsWith('\n')) { row.push(field); rows.push(row); }
+  return rows;
+}
 function setText(element, value) {
   if (element.textContent !== value) element.textContent = value;
 }
@@ -565,7 +585,9 @@ $('#export').onclick=()=>{
 $('#template').onclick=()=>run(()=>{
   if(isProfileView() || isRuleView()) return activeEditor().template();
   const name=isReportingView()?'小订首销填报':'车型与日程';
-  return download('campaign/template?scope='+tab,undefined,name+'-导入模板.xlsx');
+  const stages=isReportingView()?campaignEditor.reportStages().filter(s=>s.hasSummary && matchesModelAndYear(s.model,s.secondary))
+    .map(({model,secondary,noSmallOrders})=>({model,secondary,noSmallOrders})):null;
+  return download('campaign/template?'+new URLSearchParams({scope:tab,view}),stages?{stages}:undefined,name+'-导入模板.xlsx');
 });
 $('#import').onclick=()=>{
   $('#file').multiple=isRuleView();

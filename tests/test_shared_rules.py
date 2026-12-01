@@ -76,8 +76,10 @@ class RuleTests(unittest.TestCase):
         self.assertEqual(preview['issues'], [])
         self.assertEqual(preview['changes'], [])
         self.assertEqual(list(preview['data']['option_prices'][1]['price']), ['条件甲', '条件乙'])
-        with BytesIO(rules_excel(data, template=True)) as stream:
+        with BytesIO(rules_excel(data, template=True, active_table='option_prices')) as stream:
             book = load_workbook(stream)
+            self.assertEqual(book.active.title, '选配金')
+            self.assertTrue(all(sheet.column_dimensions['A'].hidden for sheet in book))
             validation, = [v for v in book['选配金'].data_validations.dataValidation if 'E2' in v]
             self.assertEqual(validation.type, 'custom')
             self.assertIn('条件价格', validation.prompt)

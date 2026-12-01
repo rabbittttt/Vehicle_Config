@@ -39,7 +39,7 @@ def label(table, field):
     return '代际关键词（每行一项）' if table == 'battery_rules' and field == 'generation' else LABELS[field]
 
 
-def rules_excel(data, template=False):
+def rules_excel(data, template=False, active_table=None):
     errors = validate(data)
     if errors: raise ValueError('\n'.join(errors))
     wb = Workbook(); wb.remove(wb.active)
@@ -60,6 +60,8 @@ def rules_excel(data, template=False):
                     row.append(value)
                 ws.append(row)
         ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
+        if template:
+            ws.column_dimensions['A'].hidden = True
         for cell in ws[1]:
             cell.font = Font(name='Microsoft YaHei', bold=True, color='FFFFFF')
             cell.fill = PatternFill('solid', fgColor='2859F5')
@@ -84,6 +86,8 @@ def rules_excel(data, template=False):
             dv = DataValidation(type=kind, formula1=first, operator='greaterThanOrEqual' if kind != 'list' else None, allow_blank=True)
             dv.showErrorMessage = True; dv.errorTitle = '值无效'; dv.error = '请填写有效值'
             ws.add_data_validation(dv); col = get_column_letter(fields.index(field)+1); dv.add(f'{col}2:{col}10001')
+    if active_table in SHEETS:
+        wb.active = wb[SHEETS[active_table]]
     out = io.BytesIO(); wb.save(out); return out.getvalue()
 
 

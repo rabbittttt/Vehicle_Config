@@ -538,6 +538,121 @@ def check_readonly(browser):
         page.close()
 
 
+def check_grid_paste(browser):
+    def paste(control, text):
+        control.focus()
+        control.evaluate("""(node, text) => {
+            const data = new DataTransfer();
+            data.setData('text/plain', text);
+            node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
+        }""", text)
+
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        edits = []
+        for row, (name, stage, day) in enumerate([('车型甲','首发',1), ('车型甲','焕新',5), ('车型乙','',8)], 2):
+            for col, value in [(1,name), (2,stage), (9,f'2026-11-{day:02}'), (10,f'2026-11-{day+2:02}')]:
+                if value:
+                    edits.append(dict(sheet='车型汇总', row=row, col=col, value=value))
+        edits.extend([
+            dict(sheet='小订by天', model='车型甲', secondary='首发', date='2026-11-01', value=50),
+            dict(sheet='小订by天', model='车型甲', secondary='焕新', date='2026-11-06', value=7),
+            dict(sheet='小订by天', model='车型乙', secondary='', date='2026-11-08', value=90),
+            dict(sheet='直接大定进度', model='车型乙', secondary='', section=1, day=3, value=13),
+        ])
+        revision = campaign.save(0, edits, '粘贴验收')['revision']
+        page = browser.new_page()
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        tab(page, 'reporting')
+        view(page, 'dailyOrders')
+        first, second = (report_row(page, name) for name in ('车型甲','车型乙'))
+        stage = first.locator('[data-report-stage]')
+        stage.select_option('焕新')
+        anchor = report_cell(first,'D1')
+        block = '0\t\t9\r\n3\t4\t5\r\n'
+        expect(anchor).to_have_attribute('data-axis', '2026-11-05')
+        preview = page.get_by_role('dialog', name='粘贴预览')
+        heading = '车型\t发布阶段\t日期\t小订量\n'
+        search = page.locator('#search')
+        search.fill('车型甲')
+        expect(second).to_have_count(0)
+        paste(anchor, heading + '车型乙\t\t2026/11/8\t333')
+        expect(page.locator('#error-notice')).to_contain_text('第 2 行')
+        expect(preview).to_be_hidden()
+        expect(page.locator('#save')).to_be_disabled()
+        search.fill('')
+        expect(second).to_be_visible()
+        paste(anchor, heading + '车型甲\t首发\t2026/11/1\t51')
+        expect(preview).to_contain_text('首发')
+        confirm(page)
+        stage.select_option('首发')
+        expect(anchor).to_have_text('51')
+        page.locator('#undo').click()
+        expect(anchor).to_have_text('50')
+        stage.select_option('焕新')
+        paste(anchor, block)
+        expect(preview).to_contain_text('车型甲')
+        expect(preview).to_contain_text('车型乙')
+        page.locator('#cancel').click()
+        expect(report_cell(second,'D1')).to_have_text('90')
+        expect(page.locator('#save')).to_be_disabled()
+        paste(anchor, '11\t12\n13\t-1')
+        expect(page.locator('#error-notice')).not_to_be_empty()
+        expect(page.locator('#save')).to_be_disabled()
+        expect(preview).to_be_hidden()
+        paste(anchor, block)
+        confirm(page)
+        expect(anchor).to_have_text('0')
+        expect(report_cell(first,'D2')).to_have_text('7')
+        expect(report_cell(first,'D3')).to_have_text('9')
+        expect(report_cell(second,'D2')).to_have_text('4')
+        expect(report_cell(second,'D3')).to_have_text('5')
+        assert campaign.get()['revision'] == revision
+        page.locator('#undo').click()
+        expect(report_cell(second,'D1')).to_have_text('90')
+        expect(anchor).to_have_text('—')
+        expect(page.locator('#save')).to_be_disabled()
+        page.locator('#redo').click()
+        expect(report_cell(second,'D1')).to_have_text('3')
+        stage.select_option('首发')
+        expect(anchor).to_have_text('50')
+        stage.select_option('焕新')
+        view(page, 'directOrders')
+        report_cell(first,'D1').click()
+        paste(page.locator('[name=amount]'), '2\t4\n0\t5')
+        expect(preview).to_be_visible()
+        confirm(page)
+        expect(report_cell(first,'D2')).to_have_text('4')
+        expect(report_cell(second,'D1')).to_have_text('0')
+        expect(report_cell(second,'D3')).to_have_text('13')
+        paste(report_cell(second,'D1'), '第几天\t直接大定量\nD2\t11')
+        confirm(page)
+        expect(report_cell(second,'D2')).to_have_text('11')
+        view(page, 'businessTotals')
+        summary = '车型\t发布阶段\t首销期锁单\t首销期净大定\n车型乙\t\t0\t3\n车型甲\t焕新\t6\t8'
+        paste(first.locator('[data-summary-col="25"]'), summary)
+        expect(preview).to_be_visible()
+        confirm(page)
+        expect(first.locator('[data-summary-col="25"]')).to_have_text('8')
+        expect(first.locator('[data-summary-col="27"]')).to_have_text('6')
+        expect(second.locator('[data-summary-col="25"]')).to_have_text('3')
+        expect(second.locator('[data-summary-col="27"]')).to_have_text('0')
+        page.locator('#save').click()
+        ready(page)
+        expect(page.locator('#save')).to_be_disabled()
+        page.reload()
+        ready(page)
+        tab(page, 'reporting')
+        view(page, 'dailyOrders')
+        stage.select_option('焕新')
+        expect(anchor).to_have_text('0')
+        expect(report_cell(first,'D2')).to_have_text('7')
+        expect(report_cell(second,'D2')).to_have_text('4')
+        page.close()
+
+
 def check_review_backfill(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -603,12 +718,17 @@ def check_review_backfill(browser):
 def check_module_imports(browser):
     from datetime import date
 
-    def filled_template(page, filename, sheet, values):
+    def filled_template(page, filename, sheet, values, expected_headers=None):
         with page.expect_download() as received:
             page.locator('#template').click()
         assert received.value.suggested_filename == filename
         book = load_workbook(BytesIO(Path(received.value.path()).read_bytes()))
         try:
+            if expected_headers:
+                assert book.active.title == sheet
+                assert [cell.value for cell in book[sheet][1]] == expected_headers
+                assert book[sheet]['A2'].value == '导入车型'
+                assert book[sheet]['C2'].value is None
             for address, value in values.items():
                 book[sheet][address] = value
             buffer = BytesIO()
@@ -642,13 +762,14 @@ def check_module_imports(browser):
         expect(page.locator('#content')).to_contain_text('导入车型')
         expect(page.locator('#content')).to_contain_text('模板档位')
         tab(page, 'reporting')
+        view(page, 'dailyOrders')
         raw = export_workbook(data, {'sheets':['小订by天'],'dateFrom':'2026-11-26'})
         upload(page, raw)
         expect(page.locator('#dialog-body')).to_contain_text('小订by天')
         page.locator('#cancel').click()
         reporting_template = '小订首销填报-导入模板.xlsx'
         raw = filled_template(page, reporting_template, '小订by天',
-                              {'C1':date(2026,11,26), 'A2':'导入车型', 'C2':0})
+                              {'C2':date(2026,11,26), 'D2':0}, ['车型','发布阶段','日期','小订量'])
         upload(page, raw, reporting_template)
         confirm(page)
         # The reporting import previews against the unsaved stage and can be undone separately.
@@ -814,6 +935,7 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(channel='msedge')
         check(browser)
         check_stage_matrix(browser)
+        check_grid_paste(browser)
         check_review_backfill(browser)
         check_readonly(browser)
         check_module_imports(browser)

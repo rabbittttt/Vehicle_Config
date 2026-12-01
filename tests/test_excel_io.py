@@ -200,6 +200,8 @@ class ImportHttpTests(unittest.TestCase):
         for path in ['/api/template','/api/export']:
             self.assertTrue(self.request(path,raw=True).startswith(b'PK'))
         self.assertTrue(self.request('/api/export',{'data':fixture()},raw=True).startswith(b'PK'))
+        reporting = self.request('/api/campaign/template?scope=reporting&view=conversions', {'stages':[]},raw=True)
+        self.assertTrue(reporting.startswith(b'PK'))
         with self.assertRaises(urllib.error.HTTPError) as ctx:self.request('/api/import-batch',{'files':[file(excel(fixture()))],'revision':0})
         self.assertEqual(ctx.exception.code,403);ctx.exception.close()
 

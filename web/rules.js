@@ -335,19 +335,34 @@ const orderRules = (() => {
   }
 
   function batch(table) {
-    modal('批量粘贴', '<form><label>原名称 ⇥ 标准名称（每行一组）<textarea name="rows" rows="12" required></textarea></label></form>', async values => {
-      const rows = String(values.get('rows')).split(/\r?\n/).filter(line => line.trim()).map(line => line.split('\t').map(value => value.trim()));
-      if (!rows.length || rows.length > 200 || rows.some(row => row.length !== 2 || row.some(value => !value))) {
-        throw Error('每次最多粘贴 200 行，每行须有两个非空名称');
+    modal('批量粘贴', '<form><label>名称映射<textarea name="rows" rows="12" required placeholder="原名称&#9;标准名称"></textarea></label></form>', async values => {
+      const grid=parseClipboardGrid(values.get('rows')).map(cells=>cells.map(v=>v.trim()));
+      const first=grid.findIndex(row=>row.some(Boolean));
+      const header=grid[first] || [];
+      const headed=header.includes('原名称') && header.includes('标准名称');
+      if (headed && (new Set(header).size!==header.length || header.some(v=>!['编号','原名称','标准名称'].includes(v)))) {
+        throw Error('表头可包含原名称、标准名称和编号，请核对所选列');
       }
-      if (new Set(rows.map(row => row[0])).size !== rows.length) throw Error('原名称重复');
+      const sourceCol=headed?header.indexOf('原名称'):0, targetCol=headed?header.indexOf('标准名称'):1;
+      const seen=new Set();
       const next = structuredClone(draft);
-      for (const [source, target] of rows) {
-        const existing = next[table].find(row => row.source === source);
+      const bySource=new Map(next[table].map(row=>[row.source,row]));
+      for (const [index,cells] of grid.entries()) {
+        if (!cells.some(Boolean) || (headed && index===first)) continue;
+        const source=cells[sourceCol], target=cells[targetCol];
+        if (cells.length>(headed?header.length:2) || !source || !target) throw Error(`第 ${index+1} 行需要原名称和标准名称，请核对所选单元格`);
+        if (seen.has(source)) throw Error(`第 ${index+1} 行原名称重复：${source}`);
+        seen.add(source);
+        if (seen.size>200) throw Error('每次最多粘贴 200 行名称映射');
+        const id=headed?cells[header.indexOf('编号')]:'';
+        const existing=bySource.get(source);
+        if (id && existing?.id!==id) throw Error(`第 ${index+1} 行编号与当前原名称不一致，请核对导出记录`);
         if (existing) existing.target = target;
         else next[table].push({id: newId(), source, target});
       }
+      if (!seen.size) throw Error('请粘贴名称映射');
       await validate(next);
+      if (JSON.stringify(next)===JSON.stringify(draft)) return notice('与当前名称映射一致');
       change(next);
     }, '应用到编辑区');
   }
@@ -473,7 +488,7 @@ const orderRules = (() => {
   }
 
   const openExport = () => download('rules/export', {data: draft}, '脚本规则-当前编辑.xlsx');
-  const template = () => download('rules/template', undefined, '脚本规则-导入模板.xlsx');
+  const template = () => download('rules/template?'+new URLSearchParams({view}), undefined, '脚本规则-导入模板.xlsx');
 
   async function importFiles(files) {
     const payload = await encodeWorkbooks(files);

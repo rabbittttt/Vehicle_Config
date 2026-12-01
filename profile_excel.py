@@ -42,7 +42,7 @@ def layout(scope):
     return COLUMNS[scope]
 
 
-def workbook(scope, rows):
+def workbook(scope, rows, template=False):
     title, headers = layout(scope)
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         raise ValueError('导出最多支持 10000 行')
@@ -68,6 +68,8 @@ def workbook(scope, rows):
     sheet.freeze_panes = 'B2'
     for i, header in enumerate(headers, 1):
         sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','车系','竞品车型','权益内容','编号') else 20
+        if template and header == '编号':
+            sheet.column_dimensions[get_column_letter(i)].hidden = True
     sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{len(rows)+1}'
     alignment = Alignment(vertical='top', wrap_text=True)
     sheet.append(headers)

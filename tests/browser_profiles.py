@@ -124,7 +124,13 @@ def check(browser):
         dialog.get_by_role('button',name='应用').click()
         expect(dialog).to_contain_text('第 2 行车系不存在')
         expect(tiles).to_have_text(['竞品一','竞品二'])
-        paste.fill('车型甲\t竞品二、竞品三\n车型乙、竞品四')
+        page.locator('#cancel').click()
+        first.evaluate('''(el,text)=>{
+            const data=new DataTransfer();
+            data.setData('text/plain',text);
+            el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+        }''','车系\t竞品车型\r\n车型甲\t竞品二、竞品三\r\n车型乙\t竞品四')
+        expect(dialog.get_by_role('combobox',name='车系')).to_have_value('')
         dialog.get_by_role('button',name='应用').click()
         expect(tiles).to_have_text(['竞品一','竞品二','竞品三'])
         expect(second).to_have_value('竞品一、竞品四')
@@ -184,6 +190,7 @@ def check(browser):
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         assert book.sheetnames==['购车权益']
+        assert book.active.column_dimensions['F'].hidden
         assert [c.value for c in book.active[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
         assert [row[0] for row in list(book.active.values)[1:]]==benefit_order
         book.active.append(['尊界 V800 2030款','','','','预告权益',''])

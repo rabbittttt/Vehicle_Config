@@ -172,18 +172,32 @@ const productProfiles = (() => {
   function rivalTiles(names) {
     return names.map(name=>`<span class="rival-tile">${esc(name)}</span>`).join('');
   }
-  function batchRivals(families) {
-    const target=rivalSeries || (families.length===1?families[0]:'');
+  function batchRivals(families, pasted='') {
+    const target=pasted?'':rivalSeries || (families.length===1?families[0]:'');
     const choices=option('','多个车系',target)+families.map(m=>option(m,m,target)).join('');
     modal('批量粘贴竞品车型',`<form class="form"><label>车系<select name="series">${choices}</select></label>
       <label class="wide">竞品车型<textarea name="rows" rows="8" required></textarea></label></form>`,values=>{
       const series=values.get('series'), additions=new Map();
-      for (const [i,line] of values.get('rows').split(/\r\n?|\n/).entries()) {
-        if (!line.trim()) continue;
-        const parts=line.split(/[、\t]/).map(v=>v.trim());
-        const model=series || parts.shift();
+      const grid=parseClipboardGrid(values.get('rows')).map(cells=>cells.map(v=>v.trim()));
+      const first=grid.findIndex(cells=>cells.some(Boolean));
+      const header=grid[first] || [];
+      const headed=header.length===2 && header.includes('车系') && header.includes('竞品车型');
+      const listHeader=header.length===1 && header[0]==='竞品车型';
+      for (const [i,cells] of grid.entries()) {
+        if (!cells.some(Boolean) || (i===first && (headed || listHeader))) continue;
+        const parts=cells.flatMap(v=>v.split('、')).map(v=>v.trim());
+        let model=series, names;
+        if (headed) {
+          if (cells.length>2) throw Error(`第 ${i+1} 行超出车系和竞品车型两列`);
+          model=cells[header.indexOf('车系')];
+          names=(cells[header.indexOf('竞品车型')] || '').split('、').map(v=>v.trim()).filter(Boolean);
+          if (!names.length) continue;
+        } else {
+          if (!series || (cells.length>1 && families.includes(cells[0]))) model=parts.shift();
+          names=parts.filter(Boolean);
+        }
+        if (series && series!==model) throw Error(`第 ${i+1} 行属于「${model}」，请选择「多个车系」`);
         if (!families.includes(model)) throw Error(`第 ${i+1} 行车系不存在：${model || '（空）'}`);
-        const names=parts.filter(Boolean);
         if (!names.length) throw Error(`第 ${i+1} 行缺少竞品车型`);
         if (names.some(n=>n.length>256)) throw Error(`第 ${i+1} 行竞品名称超过 256 个字符`);
         if (!additions.has(model)) additions.set(model,new Set());
@@ -202,6 +216,7 @@ const productProfiles = (() => {
     const hint=()=>{form.elements.rows.placeholder=form.elements.series.value?'竞品甲、竞品乙':'车系一、竞品甲、竞品乙\n车系二、竞品丙';};
     form.elements.series.onchange=hint;
     hint();
+    form.elements.rows.value=pasted;
     form.elements.rows.focus();
   }
   function renderRivals(query) {
@@ -245,7 +260,18 @@ const productProfiles = (() => {
         const pasted=event.clipboardData?.getData('text/plain') || '';
         if (!/[\r\n\t]/.test(pasted)) return;
         event.preventDefault();
-        field.setRangeText(pasted.trim().replace(/[\r\n\t]+/g,'、'),field.selectionStart,field.selectionEnd,'end');
+        let grid;
+        try { grid=parseClipboardGrid(pasted).filter(row=>row.some(v=>v.trim())); }
+        catch (error) { notice(error.message,true); return; }
+        if (!grid.length) return;
+        const first=grid[0].map(v=>v.trim());
+        if (first.length>1 && (first.includes('车系') || families.includes(first[0]))) {
+          batchRivals(families,pasted); return;
+        }
+        if (first.length===1 && first[0]==='竞品车型') grid.shift();
+        const names=grid.flat().flatMap(v=>v.split(/[、\n]/)).map(v=>v.trim()).filter(Boolean);
+        if (!names.length) return;
+        field.setRangeText(names.join('、'),field.selectionStart,field.selectionEnd,'end');
         field.dispatchEvent(new Event('input',{bubbles:true}));
       };
       field.oninput=()=>{
@@ -269,7 +295,7 @@ const productProfiles = (() => {
     const rows=scope==='rivals'?namesFor(scope).map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
       template?namesFor(scope).map(m=>[m,'','','','','']):
         [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
-    await download('profiles/workbook',{scope,rows},viewLabels[scope]+(template?'模板':'')+'.xlsx');
+    await download('profiles/workbook',{scope,rows,template},viewLabels[scope]+(template?'模板':'')+'.xlsx');
   }
   async function importFiles(files) {
     const scope=view, [file]=await encodeWorkbooks(files);

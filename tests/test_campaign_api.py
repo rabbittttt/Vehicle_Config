@@ -243,7 +243,7 @@ class CampaignApiTests(unittest.TestCase):
         finally:
             book.close()
 
-    def test_module_templates_fill_and_import_without_copying_draft_rows(self):
+    def test_module_templates_fill_existing_stages_and_import_only_entered_quantities(self):
         def template(scope):
             with urlopen(self.base+'campaign/template?scope='+scope) as response:
                 self.assertEqual(response.headers.get_content_type(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -251,7 +251,8 @@ class CampaignApiTests(unittest.TestCase):
             self.assertEqual(preview(scope, raw), [])
             book = load_workbook(BytesIO(raw))
             self.addCleanup(book.close)
-            self.assertTrue(all(sheet.max_row==1 for sheet in book))
+            if scope=='schedule':
+                self.assertTrue(all(sheet.max_row==1 for sheet in book))
             return book
 
         def preview(scope, raw):
@@ -281,16 +282,16 @@ class CampaignApiTests(unittest.TestCase):
 
         report = template('reporting')
         self.assertEqual(set(report.sheetnames), {SUMMARY,DAILY,*PROGRESS_FIELDS} - {GROSS})
-        self.assertIsInstance(report[DAILY]['C1'].value,datetime)
-        report[DAILY]['C1'] = datetime(2026,11,7)
-        report[DAILY].append(['车型甲','阶段一',0])
+        self.assertTrue(all(tuple(cell.value for cell in sheet[2][:2])==('车型甲','阶段一') for sheet in report))
+        self.assertEqual(report[DAILY]['C1'].value,'日期')
+        report[DAILY]['C2'] = datetime(2026,11,7)
+        report[DAILY]['D2'] = 0
         for name in set(PROGRESS_FIELDS)-{GROSS}:
-            self.assertEqual(report[name]['C1'].value,'D1')
-            report[name].append(['车型甲','阶段一',5])
+            self.assertEqual(report[name]['C1'].value,'第几天')
+            report[name]['C2'],report[name]['D2'] = 1,5
         review = report[SUMMARY]
         columns = list(next(review.values))
-        self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
-        review.append(['车型甲','阶段一'])
+        self.assertEqual(columns, ['车型','发布阶段',*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
         review.cell(2,columns.index('首销期锁单')+1,7)
         state = fill_and_save('reporting',report)
         sheets = {item['name']:item['rows'] for item in state['sheets']}
@@ -298,6 +299,16 @@ class CampaignApiTests(unittest.TestCase):
         self.assertEqual(sheets[SUMMARY][1][SUMMARY_FIELDS.index('首销期锁单')],7)
         for name in set(PROGRESS_FIELDS)-{GROSS}:
             self.assertEqual(sheets[name][1][sheets[name][0].index('D1')],5)
+        with self.post('template?scope=reporting&view=directOrders', {
+                'stages':[{'model':'新增车型','secondary':'发布','noSmallOrders':True}]}) as response:
+            selected = load_workbook(BytesIO(response.read()),read_only=True)
+        try:
+            self.assertEqual(selected.active.title,'直接大定进度')
+            self.assertEqual(selected.active['A2'].value,'新增车型')
+            self.assertEqual(selected[DAILY].max_row,1)
+            self.assertEqual(selected[SUMMARY]['B2'].value,'发布')
+        finally:
+            selected.close()
         with self.assertRaises(HTTPError) as failed:
             urlopen(self.base+'campaign/template?scope=other')
         self.assertEqual(failed.exception.code,400)

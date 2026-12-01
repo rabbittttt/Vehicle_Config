@@ -22,9 +22,10 @@ def check_header_actions(page, tab):
     assert all(left['x'] + left['width'] <= right['x'] + 1 for left, right in zip(boxes, boxes[1:])), tab
     assert boxes[0]['x'] >= 0 and boxes[-1]['x'] + boxes[-1]['width'] <= page.viewport_size['width'] + 1, tab
     reference = actions.first.evaluate("b => [b.offsetHeight, getComputedStyle(b).borderRadius, getComputedStyle(b).fontSize]")
+    row_height = 36 if page.viewport_size["width"] <= 700 else 30
     for button in page.locator('#actions > button:visible').all():
         actual = button.evaluate("b => [b.offsetHeight, getComputedStyle(b).borderRadius, getComputedStyle(b).fontSize]")
-        assert actual == reference, (tab, button.inner_text(), actual, reference)
+        assert actual == [row_height, *reference[1:]] and row_height <= reference[0], (tab, button.inner_text(), actual, reference)
     if page.viewport_size['width'] > 700:
         nav = page.locator('header nav').bounding_box()
         assert nav['y'] <= center_y <= nav['y'] + nav['height'], tab

@@ -184,9 +184,7 @@ class DailyLayoutTests(unittest.TestCase):
         template = load_workbook(BytesIO(module_template('reporting')), read_only=True)
         try:
             head, = template[DAILY].values
-            self.assertEqual(head[:2], (PRIMARY, SECONDARY))
-            self.assertEqual(len(head), 3)
-            self.assertIsInstance(head[2], datetime)
+            self.assertEqual(head, ('车型', '发布阶段', '日期', '小订量'))
         finally:
             template.close()
         raw = export_workbook(empty_workbook(), {'sheets': [DAILY], 'dateFrom': DAYS[0]})
