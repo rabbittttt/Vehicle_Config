@@ -76,10 +76,12 @@ def check(browser):
 
         schedule_order=content.locator('.identity-name').all_text_contents()
         assert schedule_order==models
+        shared_models=page.locator('#model option').all_text_contents()
         page.get_by_role('button',name='竞品车型',exact=True).click()
         families=content.locator('tbody th').all_text_contents()
         assert families==['问界 M9','智界 RX','尚界 Z7','尚界 Z7T','车型乙','车型甲']
-        assert page.locator('#model option').all_text_contents()==['全部车系',*families]
+        assert page.locator('#model option').all_text_contents()==shared_models
+        assert page.locator('#rival-series option').all_text_contents()==['全部车系',*families]
         tools_for('竞品车型')
         first=content.get_by_label('车型甲的竞品车型',exact=True)
         second=content.get_by_label('车型乙的竞品车型',exact=True)
@@ -150,7 +152,7 @@ def check(browser):
         benefit_order=['问界 M9 2025款','问界 M9 2027款','问界 M9 Ultra 2026款','智界RX 2027款',
                        '智界 RX 2028款',combined,'尚界 Z7 2027款','车型乙 2027款','车型甲 2026款']
         assert content.locator('tbody th').all_text_contents()==benefit_order
-        assert page.locator('#model option').all_text_contents()==['全部车型',*benefit_order]
+        assert page.locator('#model option').all_text_contents()==shared_models
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         assert book.sheetnames==['购车权益']

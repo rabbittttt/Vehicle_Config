@@ -2,6 +2,7 @@
 const productProfiles = (() => {
   let state, draft, undo = [], redo = [];
   let onDate = localDate(), allDates = false;
+  let rivalSeries = '';
   function localDate() {
     const now = new Date();
     return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
@@ -11,6 +12,16 @@ const productProfiles = (() => {
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
   const modelNames = () => draft ? draft.benefits.map(row=>row.model) : [];
+  function filterNames(known) {
+    const names=new Set([...known,...modelNames()]);
+    const represented=new Set([...names].flatMap(seriesMembers));
+    for (const row of draft?.rivals || []) {
+      for (const series of row.models.flatMap(seriesMembers)) {
+        if (!represented.has(series)) names.add(series);
+      }
+    }
+    return [...names];
+  }
   // Match product_profiles.series_members when projecting unsaved schedule edits into the grid.
   function seriesMembers(name) {
     const original=name.trim().replace(/\s+/g,' ');
@@ -164,7 +175,15 @@ const productProfiles = (() => {
   }
   function renderRivals(query) {
     const index=rivalIndex();
-    const rows=namesFor('rivals').filter(name=>matchesBrand(name) && (!rivalSeries || name===rivalSeries))
+    const eligibleModels = allProductNames().filter(name=>matchesModelAndYear(name));
+    const eligibleStages = campaignEditor.reportStages().filter(stage=>matchesModelAndYear(stage.model,stage.secondary));
+    const eligibleSeries = new Set([...eligibleModels,...eligibleStages.map(stage=>stage.model)].flatMap(seriesMembers));
+    const families = namesFor('rivals').filter(name=>eligibleSeries.has(name));
+    if (!families.includes(rivalSeries)) rivalSeries='';
+    $('#actions').innerHTML='<label class="profile-date">车系<select id="rival-series">'+
+      option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>';
+    $('#rival-series').onchange=e=>{rivalSeries=e.target.value;page=1;render();};
+    const rows=families.filter(name=>!rivalSeries || name===rivalSeries)
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
     if (!rows.length) {
@@ -277,6 +296,6 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,namesFor,seriesMembers,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
+  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
 })();

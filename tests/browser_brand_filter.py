@@ -9,6 +9,39 @@ from campaign_store import CampaignStore
 from product_profiles import save as save_profiles
 
 
+def check_shared_header(page):
+    controls = page.locator("header #brand, header #model, header #year, header #search, "
+                            "header #clear-filters, header .toolbar-action")
+    for width in (1440, 390):
+        page.set_viewport_size({"width":width, "height":900})
+        if width == 390:
+            page.locator(".mobile-filter-toggle").click()
+        reference = None
+        for tab in page.locator("header [data-tab]").all():
+            tab.click()
+            views = page.locator("#view-tabs [data-view]:visible").all()
+            for view in views or [None]:
+                if view:
+                    view.click()
+                ready(page)
+                for item in controls.all():
+                    expect(item).to_be_visible()
+                positions = [(round(box["x"]), round(box["y"])) for box in
+                             (item.bounding_box() for item in controls.all())]
+                if reference is None:
+                    reference = positions
+                assert positions == reference, (width, tab.inner_text(), positions, reference)
+                for button in page.locator("#template, #import, #export").all():
+                    if tab.get_attribute("data-tab") == "history":
+                        expect(button).to_be_disabled()
+                    else:
+                        expect(button).to_be_enabled()
+        if width == 390:
+            page.locator(".mobile-filter-toggle").click()
+        page.locator('[data-tab=schedule]').click()
+    page.set_viewport_size({"width":1440, "height":900})
+
+
 SOURCE = """
 GEN_DISPLAY_NAME_MAP = {"首发甲": "问界 M7 2026款", "首发乙": "智界 S7 2026款", "预告车型": "尚界 Z7 2029款"}
 MERGE_GROUPS = {}
@@ -37,18 +70,20 @@ def check(browser):
             page = browser.new_page(viewport={"width":1440, "height":900})
             page.goto(url)
             ready(page)
+            check_shared_header(page)
             brand, model, year = (page.get_by_role("combobox", name=label, exact=True) for label in ("品牌", "车型", "年款"))
             content = page.locator("#content")
             expect(brand).to_have_value("")
-            assert set(brand.locator("option").all_text_contents()) == {"全部品牌", "问界", "智界", "尊界", "尚界", "其他"}
+            brands = brand.locator("option").all_text_contents()
+            assert set(brands) == {"全部品牌", "问界", "智界", "享界", "尊界", "尚界", "其他"}
             assert brand.bounding_box()["x"] < model.bounding_box()["x"]
             page.locator("[data-view=benefits]").click()
-            assert brand.locator("option").all_text_contents() == ["全部品牌","问界","智界","尊界","其他"]
-            assert "2029款" not in year.locator("option").all_text_contents()
+            assert brand.locator("option").all_text_contents() == brands
+            assert "2029款" in year.locator("option").all_text_contents()
             expect(content).to_contain_text("历史权益")
             expect(content).not_to_contain_text("尚界 Z7")
             page.locator("[data-view=rivals]").click()
-            assert brand.locator("option").all_text_contents() == ["全部品牌","问界","智界","享界","尊界","其他"]
+            assert brand.locator("option").all_text_contents() == brands
             expect(content.get_by_label("享界 S9T的竞品车型")).to_have_value("竞品丙")
             expect(content).not_to_contain_text("尚界 Z7")
             page.locator("[data-tab=generation]").click()
@@ -65,9 +100,10 @@ def check(browser):
             model.select_option(m9_ultra)
             page.locator("[data-view=rivals]").click()
             series = page.get_by_role("combobox", name="车系", exact=True)
-            expect(series).to_have_value("问界 M9")
-            expect(page.locator("#year")).to_be_hidden()
-            assert set(series.locator("option").all_text_contents()) == {"全部车系","问界 M7","问界 M9"}
+            expect(model).to_have_value(m9_ultra)
+            expect(year).to_be_visible()
+            expect(year).to_have_value("2026")
+            assert set(series.locator("option").all_text_contents()) == {"全部车系","问界 M9"}
             assert content.locator("tbody th").all_text_contents() == ["问界 M9"]
             expect(content.get_by_label("问界 M9的竞品车型")).to_have_value("竞品甲、竞品乙")
             page.locator("#search").fill("竞品甲")
@@ -80,9 +116,10 @@ def check(browser):
             page.locator("[data-view=rivals]").click()
             expect(page.locator("#search")).to_have_value("竞品甲")
             page.locator("#clear-filters").click()
+            model.select_option("")
             series.select_option("问界 M7")
             page.locator("[data-view=benefits]").click()
-            expect(model).to_have_value(m9_ultra)
+            expect(model).to_have_value("")
             page.locator("[data-view=rivals]").click()
             expect(series).to_have_value("问界 M7")
             page.locator("[data-view=schedule]").click()
