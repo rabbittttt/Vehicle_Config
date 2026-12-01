@@ -1,13 +1,80 @@
 import copy
+from contextlib import closing
+import json
 import unittest
 from tempfile import TemporaryDirectory
 
 from campaign_store import CampaignStore
 from catalog import Conflict
-from product_profiles import read, save
+from product_profiles import read, save, series_members
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_series_identity_preserves_distinct_models_and_unrecognised_names(self):
+        for source, expected in (
+            ('问界 M9 2024款', '问界 M9'),
+            ('问界 M9 Ultimate 2026款', '问界 M9'),
+            ('问界 M9 Ultra 2025年款', '问界 M9'),
+            ('问界 M9&M9U 2026款', '问界 M9'),
+            ('享界 S9T 2026款', '享界 S9T'),
+            ('享界 S9 2026款', '享界 S9'),
+            ('尊界 S800 GRAND DESIGN 典藏大观 2026款', '尊界 S800'),
+            ('某品牌 旅行版 2025款', '某品牌 旅行版'),
+            ('问界 M9 特别车型 2026款', '问界 M9 特别车型'),
+            ('未来产品', '未来产品'),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(series_members(source), (expected,))
+                self.assertEqual(series_members(expected), (expected,))
+        self.assertEqual(series_members('尚界 Z7 ＆ 尚界 Z7T 2026款'), ('尚界 Z7','尚界 Z7T'))
+        self.assertEqual(series_members('Road & Track 2026款'), ('Road & Track',))
+        self.assertEqual(series_members('尚界 Z7 & 未知名称 2026款'), ('尚界 Z7 & 未知名称',))
+
+    def test_known_combined_associations_fan_out_but_members_can_be_edited_separately(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            combined = '尚界 Z7&Z7T 2026款'
+            shared = dict(id='shared',name='共同竞品',version='',price='',models=[combined,'尚界 Z7 2025款'])
+            benefit = dict(id='b',model=combined,version='',start='2026-01-01',end='',details='共用权益')
+            solo = {**shared,'id':'solo','name':'独有竞品','models':['尚界 Z7T 2025款']}
+            state = save(store.connect, {'rivals':[shared,solo],'benefits':[benefit]}, 0, '维护人', True)
+            self.assertEqual([r['models'] for r in state['draft']['rivals']], [['尚界 Z7','尚界 Z7T'],['尚界 Z7T']])
+            edit = copy.deepcopy(state['draft'])
+            edit['rivals'][0]['models'].remove('尚界 Z7')
+            saved = save(store.connect, edit, state['revision'], '维护人', False)
+            self.assertEqual(saved['draft']['benefits'], [benefit])
+            self.assertEqual([r['models'] for r in saved['draft']['rivals']], [['尚界 Z7T'],['尚界 Z7T']])
+            self.assertEqual(saved['published'], state['draft'])
+
+    def test_historical_links_project_on_read_and_only_new_edits_write(self):
+        def rival(ident, name, *models):
+            return dict(id=ident, name=name, version='早期版本', price='28', models=list(models))
+
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            benefit = dict(id='权益', model='问界 M9 2024款', version='', start='2024-01-01', end='', details='充电')
+            published = {'benefits': [benefit], 'rivals': [
+                rival('a', '竞品甲', '问界 M9 2024款', '问界 M9 Ultimate 2026款', '享界 S9T 2026款')]}
+            draft = copy.deepcopy(published)
+            draft['rivals'].append(rival('b', '竞品乙', '问界 M9&M9U 2026款'))
+            history = [json.dumps(data, ensure_ascii=False) for data in (published, draft)]
+            with closing(store.connect()) as db, db:
+                db.executemany('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
+                               [(kind,'原用户','2026-01-01',raw) for kind,raw in zip(('发布','保存草稿'),history)])
+            state = read(store.connect)
+            self.assertEqual(state['published']['rivals'], [rival('a','竞品甲','问界 M9','享界 S9T')])
+            self.assertEqual(state['draft']['rivals'], [*state['published']['rivals'], rival('b','竞品乙','问界 M9')])
+            self.assertEqual(state['draft']['benefits'], [benefit])
+            self.assertEqual(save(store.connect, draft, 2, '维护人', False), state)
+            edited = copy.deepcopy(state['draft'])
+            edited['rivals'][0]['models'].remove('问界 M9')
+            self.assertEqual(save(store.connect, edited, 2, '维护人', False),
+                             {'revision':3, 'draft':edited, 'published':state['published']})
+            with closing(store.connect()) as db:
+                raw = [r['data'] for r in db.execute('SELECT data FROM profile_versions ORDER BY id')]
+            self.assertEqual(raw[:2], history)
+            self.assertEqual(json.loads(raw[2]), edited)
+
     def test_links_publish_independently_and_stale_writes_preserve_other_products(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)

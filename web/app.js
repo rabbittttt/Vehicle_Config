@@ -16,11 +16,12 @@ const viewLabels = {
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
 let sessionUser = '';
 let readonlyStatus = '维护中 · 只读';
-let page=1, brand='', model='', year='';
+let page=1, brand='', model='', year='', rivalSeries='';
 let scheduleToolsAvailable=false;
 const pageSize=40;
 const queries={};
-const searchValue=()=>queries[tab] || '';
+const searchScope=()=>isProfileView()?view:tab;
+const searchValue=()=>queries[searchScope()] || '';
 const isReportingView=()=>tab==='reporting';
 const isProfileView=()=>view==='benefits' || view==='rivals';
 const isCampaignView=()=>view==='schedule' || isReportingView();
@@ -156,19 +157,28 @@ function allProductNames() {
   return [...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
 }
 function filters() {
-  const products=allProductNames();
+  const seriesView=view==='rivals';
+  const products=seriesView?productProfiles.seriesNames():allProductNames();
   const present=new Set(products.map(productBrand));
   const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
   if (!present.has(brand)) brand='';
   updateOptions($('#brand'),option('','全部品牌','')+brands.map(b=>option(b,b,'')).join(''),brand);
   const names=products.filter(matchesBrand);
-  if(!names.includes(model))model='';
-  updateOptions($('#model'),option('','全部车型','')+names.map(n=>option(n,n,'')).join(''),model);
-  const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
-  const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
-  if(!years.includes(year))year='';
-  updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
-  const count=[brand,model,year,searchValue()].filter(Boolean).length;
+  const label=seriesView?'车系':'车型';
+  setText($('#model-label'),label);
+  $('#year').closest('label').hidden=seriesView;
+  if (seriesView) {
+    if (!names.includes(rivalSeries)) rivalSeries='';
+  } else {
+    if (!names.includes(model)) model='';
+    const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
+    const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
+    if (!years.includes(year)) year='';
+    updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
+  }
+  const selected=seriesView?rivalSeries:model;
+  updateOptions($('#model'),option('','全部'+label,'')+names.map(n=>option(n,n,'')).join(''),selected);
+  const count=[brand,selected,seriesView?'':year,searchValue()].filter(Boolean).length;
   setText(filterToggle,count?'筛选 · '+count:'筛选');
 }
 const renderedOptions=new WeakMap();
@@ -203,6 +213,10 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   content.removeAttribute('aria-busy');
   tab=nextTab;
   view=nextView;
+  if (view==='rivals' && model) {
+    const series=productProfiles.seriesMembers(model);
+    rivalSeries=series.length===1?series[0]:'';
+  }
   page=1;
   $('#search').value=searchValue();
   notice();
@@ -491,20 +505,24 @@ document.addEventListener('click',e=>{
   if(b.hasAttribute('data-clear'))clearSearch();
 });
 function clearSearch() {
-  queries[tab]='';
+  queries[searchScope()]='';
   $('#search').value='';
   page=1;
   render();
 }
 $('#clear-filters').onclick=clearSearch;
 $('#brand').onchange=e=>{brand=e.target.value;page=1;render();};
-$('#model').onchange=e=>{model=e.target.value;page=1;render();};
+$('#model').onchange=e=>{
+  if (view==='rivals') rivalSeries=e.target.value;
+  else model=e.target.value;
+  page=1;render();
+};
 $('#year').onchange=e=>{year=e.target.value;page=1;render();};
 let searchTimer, searchFrame;
 function updateSearch() {
   if(busy)return;
   const value=$('#search').value.trim();
-  queries[tab]=value;
+  queries[searchScope()]=value;
   page=1;
   clearTimeout(searchTimer);
   cancelAnimationFrame(searchFrame);

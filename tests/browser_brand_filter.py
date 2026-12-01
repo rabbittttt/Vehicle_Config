@@ -21,16 +21,19 @@ OPTION_CONFIG = {"问界 M7 2026款": {"外观": [("珍珠白", 0, False, {})]},
 
 def check(browser):
     m7, m9, s7, other = "问界 M7 2026款", "问界 M9 2027款", "智界 S7 2026款", "示例车型 2025款"
+    m9_ultra = "问界 M9 Ultra 2026款"
     with tempfile.TemporaryDirectory() as directory:
         source = Path(directory) / "shared_config.py"
         source.write_text(SOURCE, encoding="utf-8")
         with isolated_server(directory, source=source) as (url, store, _, _):
             campaign = CampaignStore(store.root)
             campaign.save(0, [{"sheet":"车型汇总", "row":i, "col":1, "value":name}
-                              for i, name in enumerate((m7, m9, s7, other), 2)], "验收", publish=True)
+                              for i, name in enumerate((m7, m9, m9_ultra, s7, other), 2)], "验收", publish=True)
             benefits = [dict(id=name, model=name, name=caption, version="", start="2020-01-01", end="", details="")
                         for name, caption in [(m7,"问界保养"), (s7,"智界保养")]]
-            save_profiles(campaign.connect, {"benefits":benefits, "rivals":[]}, 0, "权益验收", False)
+            rivals = [dict(id=key, name=key, version="", price="", models=[name])
+                      for key, name in [("竞品甲",m9), ("竞品乙",m9_ultra)]]
+            save_profiles(campaign.connect, {"benefits":benefits, "rivals":rivals}, 0, "权益验收", False)
             page = browser.new_page(viewport={"width":1440, "height":900})
             page.goto(url)
             ready(page)
@@ -44,7 +47,26 @@ def check(browser):
             brand.select_option(label="问界")
             expect(model).to_have_value(m7)
             expect(year).to_have_value("2026")
-            assert set(model.locator("option").all_text_contents()) == {"全部车型", m7, m9}
+            assert set(model.locator("option").all_text_contents()) == {"全部车型", m7, m9, m9_ultra}
+            model.select_option(m9_ultra)
+            page.locator("[data-view=rivals]").click()
+            series = page.get_by_role("combobox", name="车系", exact=True)
+            expect(series).to_have_value("问界 M9")
+            expect(page.locator("#year")).to_be_hidden()
+            assert set(series.locator("option").all_text_contents()) == {"全部车系","问界 M7","问界 M9"}
+            assert content.locator("tbody th").all_text_contents() == ["问界 M9"]
+            expect(content.get_by_label("问界 M9的竞品车型")).to_have_value("竞品甲、竞品乙")
+            page.locator("#search").fill("竞品甲")
+            page.locator("[data-view=benefits]").click()
+            expect(page.locator("#search")).to_have_value("")
+            expect(model).to_have_value(m9_ultra)
+            expect(year).to_have_value("2026")
+            expect(content).to_contain_text(m9_ultra)
+            expect(content).not_to_contain_text(m9)
+            page.locator("[data-view=rivals]").click()
+            expect(page.locator("#search")).to_have_value("竞品甲")
+            page.locator("#clear-filters").click()
+            page.locator("[data-view=schedule]").click()
             brand.select_option(label="智界")
             expect(model).to_have_value("")
             expect(year).to_have_value("2026")
@@ -59,7 +81,7 @@ def check(browser):
                 ("reporting","businessTotals", s7, m7),
                 ("reporting","dailyOrders", s7, m7),
                 ("schedule","benefits", "智界保养", "问界保养"),
-                ("schedule","rivals", s7, m7),
+                ("schedule","rivals", "智界 S7", "问界 M7"),
                 ("generation","gen_names", "首发乙", "首发甲"),
                 ("options","battery_rules", "85度", "61度"),
                 ("options","option_prices", "曜石黑", "珍珠白"),

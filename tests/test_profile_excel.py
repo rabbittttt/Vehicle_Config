@@ -20,6 +20,59 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_rival_import_merges_model_years_and_export_has_one_row_per_series(self):
+        old_rows = [
+            ['问界 M9 2024款', '外部甲、外部乙'],
+            ['享界 S9 2026款', ''],
+            ['问界 M9 Ultimate 2026款', '外部乙\n外部丙'],
+            ['问界 M9&M9U 2026款', ''],
+            ['享界 S9T 2025款', '外部丁'],
+        ]
+        rivals = [dict(id='a', name='外部甲', version='', price='', models=['问界 M9 2024款','享界 S9 2026款']),
+                  dict(id='b', name='旧关联', version='旧版', price='30', models=['问界 M9 Ultra 2026款','享界 S9 2026款'])]
+        data = {'benefits': [], 'rivals': rivals}
+        old_file = legacy_file('竞品车型', ['车型','竞品车型'], old_rows)
+        allowed = ['问界 M9', '享界 S9', '享界 S9T 2026款']
+        updated = preview('rivals', old_file, data, allowed)
+        self.assertEqual(updated['changes'], [['问界 M9','外部甲、旧关联','外部甲、旧关联、外部乙、外部丙'],
+                                             ['享界 S9T','','外部丁']])
+        self.assertEqual([(r['name'],r['models']) for r in updated['rows']], [
+            ('外部甲',['问界 M9','享界 S9']), ('旧关联',['问界 M9','享界 S9']), ('外部乙',['问界 M9']),
+            ('外部丙',['问界 M9']), ('外部丁',['享界 S9T'])])
+        self.assertEqual(rivals[0]['models'], ['问界 M9 2024款','享界 S9 2026款'])
+        self.assertEqual(preview('rivals', old_file, {**data,'rivals':updated['rows']}, allowed)['changes'], [])
+        for template in (False, True):
+            with self.subTest(template=template):
+                rows = [[model, '' if template else value] for model, value in old_rows]
+                with BytesIO(workbook('rivals', rows)) as stream:
+                    book = load_workbook(stream, read_only=True)
+                    self.assertEqual(list(book.active.values), [
+                        ('车系','竞品车型'), ('问界 M9',None if template else '外部甲、外部乙、外部丙'),
+                        ('享界 S9',None), ('享界 S9T',None if template else '外部丁')])
+                    book.close()
+
+    def test_legacy_combined_rows_add_to_each_member_and_series_edits_stay_independent(self):
+        headers = ['车型','竞品车型']
+        combined = '尚界 Z7&Z7T 2026款'
+        source = [[combined,'共同竞品'],['尚界 Z7 2025款','Z7另一竞品'],['尚界 Z7T 2025款','']]
+        current = [dict(id='z',name='Z7原竞品',price='',version='',models=['尚界 Z7 2024款']),
+                   dict(id='t',name='Z7T原竞品',price='',version='',models=['尚界 Z7T 2024款'])]
+        data = {'benefits':[],'rivals':current}
+        result = preview('rivals', legacy_file('竞品车型',headers,source), data, [combined])
+        self.assertEqual(result['changes'], [
+            ['尚界 Z7','Z7原竞品','Z7原竞品、共同竞品、Z7另一竞品'], ['尚界 Z7T','Z7T原竞品','Z7T原竞品、共同竞品']])
+        data = {**data,'rivals':result['rows']}
+        self.assertEqual(data['rivals'][2]['models'], ['尚界 Z7','尚界 Z7T'])
+        explicit = workbook('rivals', [['尚界 Z7','Z7原竞品']])
+        updated = preview('rivals', {'raw':explicit}, data, [combined])
+        self.assertEqual(updated['changes'], [['尚界 Z7','Z7原竞品、共同竞品、Z7另一竞品','Z7原竞品']])
+        self.assertEqual(updated['rows'][2]['models'], ['尚界 Z7T'])
+        raw = workbook('rivals', source)
+        with BytesIO(raw) as stream:
+            book = load_workbook(stream, read_only=True)
+            self.assertEqual(list(book.active.values), [('车系','竞品车型'),('尚界 Z7','共同竞品、Z7另一竞品'),('尚界 Z7T','共同竞品')])
+            book.close()
+
     def test_same_name_legacy_versions_preserve_all_links_and_blank_models(self):
         rivals=[dict(id='1',name='竞品',version='标准',price='20',models=['甲','乙']),
                 dict(id='2',name='竞品',version='长续航',price='24',models=['甲']),

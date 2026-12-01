@@ -12,21 +12,28 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
-from product_profiles import validate
+from product_profiles import series_members, series_profiles, validate
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
 COLUMNS = {
     'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '编号')),
-    'rivals': ('竞品车型', ('车型', '竞品车型')),
+    'rivals': ('竞品车型', ('车系', '竞品车型')),
 }
 BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'id')
 LEGACY_BENEFIT_HEADERS = ('车型', '权益名称', *COLUMNS['benefits'][1][1:])
+LEGACY_RIVAL_HEADERS = ('车型', '竞品车型')
 LEGACY_BENEFIT_FIELDS = ('model', 'name', *BENEFIT_FIELDS[1:])
 BENEFIT_LABELS = dict(zip(LEGACY_BENEFIT_FIELDS, LEGACY_BENEFIT_HEADERS))
 
 
 def rival_names(value):
     return [name.strip() for name in re.split(r'[、\r\n]+', value) if name.strip()]
+
+
+def add_rival_names(grouped, model, names):
+    selected = grouped.setdefault(model, {})
+    for name in names:
+        selected.setdefault(name.casefold(), name)
 
 
 def layout(scope):
@@ -39,24 +46,33 @@ def workbook(scope, rows):
     title, headers = layout(scope)
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         raise ValueError('导出最多支持 10000 行')
-    book = Workbook(write_only=True)
-    sheet = book.create_sheet(title)
-    sheet.freeze_panes = 'B2'
-    for i, header in enumerate(headers, 1):
-        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','竞品车型','权益内容','编号') else 20
-    sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{len(rows)+1}'
-    alignment = Alignment(vertical='top', wrap_text=True)
     widths = {len(headers)}
     if scope == 'benefits':
         widths.add(len(LEGACY_BENEFIT_FIELDS))
     for row in rows:
         if not isinstance(row, list) or len(row) not in widths or any(not isinstance(v, str) or len(v)>32767 for v in row):
             raise ValueError('导出数据超出 Excel 单元格限制')
+    if scope == 'rivals':
+        grouped = {}
+        for model, value in rows:
+            names = rival_names(value)
+            for series in series_members(model):
+                add_rival_names(grouped, series, names)
+            if len(grouped) > MAX_ROWS:
+                raise ValueError('导出最多支持 10000 行')
+        rows = [[model, '、'.join(names.values())] for model, names in grouped.items()]
+        if any(len(names) > 32767 for _, names in rows):
+            raise ValueError('导出数据超出 Excel 单元格限制')
+    book = Workbook(write_only=True)
+    sheet = book.create_sheet(title)
+    sheet.freeze_panes = 'B2'
+    for i, header in enumerate(headers, 1):
+        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','车系','竞品车型','权益内容','编号') else 20
+    sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{len(rows)+1}'
+    alignment = Alignment(vertical='top', wrap_text=True)
     sheet.append(headers)
     for row in rows:
-        if scope == 'rivals':
-            row = [row[0], '、'.join(rival_names(row[1]))]
-        elif len(row) == len(LEGACY_BENEFIT_FIELDS):
+        if scope == 'benefits' and len(row) == len(LEGACY_BENEFIT_FIELDS):
             model, name, version, start, end, details, ident = row
             row = [model, version, start, end, details or name, ident]
         cells = []
@@ -91,7 +107,7 @@ def import_rows(scope, file):
                     value = value.date()
                 values.append(value.isoformat() if isinstance(value,date) else str(value).strip() if value is not None else '')
             if i == 1:
-                if tuple(values) == headers:
+                if tuple(values) == headers or (scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS):
                     fields = BENEFIT_FIELDS if scope == 'benefits' else ('model','rivals')
                 elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
                     fields = LEGACY_BENEFIT_FIELDS
@@ -168,14 +184,15 @@ def merge_benefits(rows, incoming, allowed):
 def preview(scope, file, data, models):
     layout(scope)
     validate(data)
-    data = {**data, scope:deepcopy(data[scope])}
     if not isinstance(models,list) or any(not isinstance(n,str) for n in models):
         raise ValueError('车型列表无效')
-    allowed = set(models)
     changes = []
     if scope == 'rivals':
+        data = series_profiles(data)
+        allowed = {series for model in models for series in series_members(model)}
         rows = data['rivals']
         targets = {}
+        explicit = set()
         index = {}
         for r in rows:
             index.setdefault(r['name'].casefold(),r)
@@ -188,11 +205,18 @@ def preview(scope, file, data, models):
             names = rival_names(record['rivals'])
             if not names:
                 continue
-            if model not in allowed or model in targets:
-                raise ValueError(f'第 {i} 行车型不存在或重复：{model}')
-            selected = {name.casefold():name for name in names}
-            targets[model] = selected
+            members = series_members(model)
+            if any(series not in allowed for series in members):
+                raise ValueError(f'第 {i} 行车型不存在：{model}')
+            if len(members) == 1 and model == members[0]:
+                explicit.add(members[0])
+            for series in members:
+                add_rival_names(targets, series, names)
+        for model, selected in targets.items():
             previous = existing.get(model,{})
+            if model not in explicit:
+                # Legacy years, trims and combined models supply only part of a series list.
+                selected = targets[model] = {**previous, **selected}
             if previous.keys() != selected.keys():
                 changes.append([model,'、'.join(previous.values()),'、'.join(selected.values())])
             for key,name in selected.items():
@@ -205,7 +229,8 @@ def preview(scope, file, data, models):
         for r in rows:
             r['models'] = [m for m in r['models'] if m not in targets or r['name'].casefold() in targets[m]]
     else:
+        data = {**data, scope:deepcopy(data[scope])}
         rows = data['benefits']
-        changes = merge_benefits(rows, import_rows(scope,file), allowed)
+        changes = merge_benefits(rows, import_rows(scope,file), set(models))
     validate(data)
     return {'rows':rows,'changes':changes}

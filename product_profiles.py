@@ -3,6 +3,7 @@ from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation
 import json
+import re
 
 from catalog import Conflict, now
 
@@ -11,6 +12,42 @@ FIELDS = {
     'benefits': ('model', 'version', 'start', 'end', 'details'),
     'rivals': ('name', 'version', 'price'),
 }
+
+MODEL_YEAR = re.compile(r'(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])')
+BRAND = re.compile(r'^(问界|智界|享界|尊界|尚界)\s*(.*)$')
+MODEL_CODE = re.compile(
+    r'(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*)'
+    r'(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*',
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def series_members(value):
+    """Only rival associations use series. Preserve unfamiliar model designations."""
+    original = ' '.join(value.split())
+    label = ' '.join(MODEL_YEAR.sub(' ', original).split()) or original
+    match = BRAND.fullmatch(label)
+    if not match:
+        return (label,)
+    brand, parts = match.groups()
+    codes = []
+    for part in re.split(r'\s*[&＆]\s*', parts):
+        match = MODEL_CODE.fullmatch(part.removeprefix(brand).strip())
+        if not match:
+            return (label,)
+        code = match[1].upper()
+        if brand == '问界' and code in ('M9U', 'M9ULTIMATE', 'M9ULTRA'):
+            code = 'M9'
+        if code not in codes:
+            codes.append(code)
+    return tuple(f'{brand} {code}' for code in codes)
+
+
+def series_profiles(data):
+    return {**data, 'rivals': [
+        {**row, 'models': list(dict.fromkeys(series for name in row['models'] for series in series_members(name)))}
+        for row in data['rivals']
+    ]}
 
 
 def validate(data):
@@ -71,8 +108,9 @@ def state(db):
     rows = db.execute("""SELECT id,kind,data FROM profile_versions WHERE id IN
         (SELECT MAX(id) FROM profile_versions UNION SELECT MAX(id) FROM profile_versions WHERE kind='发布')
         ORDER BY id DESC""").fetchall()
-    return {'revision': rows[0]['id'] if rows else 0, 'draft': json.loads(rows[0]['data']) if rows else EMPTY,
-            'published': next((json.loads(row['data']) for row in rows if row['kind'] == '发布'), EMPTY)}
+    versions = [(row['kind'], series_profiles(json.loads(row['data']))) for row in rows]
+    return {'revision': rows[0]['id'] if rows else 0, 'draft': versions[0][1] if versions else EMPTY,
+            'published': next((data for kind, data in versions if kind == '发布'), EMPTY)}
 
 
 def read(connect):
@@ -82,6 +120,7 @@ def read(connect):
 
 def save(connect, data, revision, actor, publish):
     validate(data)
+    data = series_profiles(data)
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         current = state(db)

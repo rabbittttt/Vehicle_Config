@@ -3,7 +3,7 @@ from tempfile import TemporaryDirectory
 from io import BytesIO
 from pathlib import Path
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -20,8 +20,11 @@ def rule_fixture(directory):
 def check(browser):
     with TemporaryDirectory() as directory, isolated_server(directory,source=rule_fixture(directory)) as (url, store, _, _):
         campaign = CampaignStore(store.root)
+        combined='尚界 Z7&Z7T 2026款'
+        models=['车型乙 2027款','车型甲 2026款','问界 M9 2025款','问界 M9 Ultra 2026款','问界 M9 2027款',
+                combined,'尚界 Z7 2027款']
         campaign.save(0, [dict(sheet='车型汇总',row=i,col=1,value=name)
-                          for i,name in enumerate(('车型乙 2027款','车型甲 2026款'),2)], '验收', publish=True)
+                          for i,name in enumerate(models,2)], '验收', publish=True)
         page = browser.new_page()
         page.goto(url)
         ready(page)
@@ -53,12 +56,19 @@ def check(browser):
             chooser.value.set_files({'name':'导入.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':raw.getvalue()})
 
         schedule_order=content.locator('.identity-name').all_text_contents()
-        assert schedule_order==['车型乙 2027款','车型甲 2026款']
+        assert schedule_order==models
         page.get_by_role('button',name='竞品车型',exact=True).click()
-        assert content.locator('tbody th').all_text_contents()[:2]==schedule_order
+        families=content.locator('tbody th').all_text_contents()
+        assert families[:5]==['车型乙','车型甲','问界 M9','尚界 Z7','尚界 Z7T']
+        assert '尚界 Z7&Z7T' not in families
+        assert len(families)==len(set(families))
+        assert all('202' not in family for family in families)
         tools_for('竞品车型')
-        first=content.get_by_label('车型甲 2026款的竞品车型')
-        second=content.get_by_label('车型乙 2027款的竞品车型')
+        first=content.get_by_label('车型甲的竞品车型',exact=True)
+        second=content.get_by_label('车型乙的竞品车型',exact=True)
+        m9=content.get_by_label('问界 M9的竞品车型',exact=True)
+        z7=content.get_by_label('尚界 Z7的竞品车型',exact=True)
+        z7t=content.get_by_label('尚界 Z7T的竞品车型',exact=True)
         expect(first).to_have_value('')
         expect(second).to_have_value('')
         expect(content.get_by_text('指导价')).to_have_count(0)
@@ -74,31 +84,54 @@ def check(browser):
         page.locator('#undo').click()
         expect(first).to_have_value('竞品一、竞品二')
         expect(first).to_have_attribute('type','text')
-        assert dict(list(download('export').active.values)[1:])['车型甲 2026款']=='竞品一、竞品二'
+        assert dict(list(download('export').active.values)[1:])['车型甲']=='竞品一、竞品二'
         book=download('template')
         assert book.sheetnames==['竞品车型']
         sheet=book.active
-        assert [cell.value for cell in sheet[1]]==['车型','竞品车型']
-        own=next(row for row in sheet.iter_rows(min_row=2) if row[0].value=='车型甲 2026款')
+        assert [cell.value for cell in sheet[1]]==['车系','竞品车型']
+        assert [row[0] for row in list(sheet.values)[1:]]==families
+        own=next(row for row in sheet.iter_rows(min_row=2) if row[0].value=='车型甲')
         own[1].value='竞品二'
         upload(book)
-        expect(dialog).to_contain_text('车型甲 2026款')
+        expect(dialog).to_contain_text('车型甲')
         page.locator('#cancel').click()
         expect(first).to_have_value('竞品一、竞品二')
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
         expect(first).to_have_value('竞品二')
         expect(second).to_have_value('竞品一')
-        exported=dict(list(download('export').active.values)[1:])
-        assert exported['车型乙 2027款']=='竞品一' and exported['车型甲 2026款']=='竞品二'
+        legacy=Workbook()
+        legacy.active.title='竞品车型'
+        for row in [('车型','竞品车型'),(models[2],'竞品三、竞品四'),(models[3],'竞品四、竞品五'),(models[4],None),
+                    (combined,'竞品六')]:
+            legacy.active.append(row)
+        upload(legacy)
+        dialog.get_by_role('button',name='应用到编辑区').click()
+        expect(m9).to_have_value('竞品三、竞品四、竞品五')
+        expect(z7).to_have_value('竞品六')
+        expect(z7t).to_have_value('竞品六')
+        z7.fill('竞品七')
+        expect(z7t).to_have_value('竞品六')
+        m9.fill('')
+        expect(m9).to_have_value('')
+        expect(first).to_have_value('竞品二')
+        page.locator('#undo').click()
+        expect(m9).to_have_value('竞品三、竞品四、竞品五')
+        exported=list(download('export').active.values)
+        assert exported[0]==('车系','竞品车型')
+        assert [row[0] for row in exported[1:]]==families
+        by_family=dict(exported[1:])
+        assert by_family['车型乙']=='竞品一' and by_family['车型甲']=='竞品二'
+        assert by_family['问界 M9']=='竞品三、竞品四、竞品五'
         page.get_by_role('button',name='购车权益',exact=True).click()
         tools_for('购车权益')
         expect(content.get_by_text('车型甲 2026款',exact=True)).to_be_visible()
-        assert content.locator('tbody th').all_text_contents()[:2]==schedule_order
+        assert content.locator('tbody th').all_text_contents()[:len(models)]==schedule_order
+        expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         assert book.sheetnames==['购车权益']
         assert [c.value for c in book.active[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
-        assert [book.active.cell(r,1).value for r in (2,3)]==schedule_order
+        assert [book.active.cell(r,1).value for r in range(2,2+len(models))]==schedule_order
         book.active['E2']='质保'
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
@@ -116,6 +149,17 @@ def check(browser):
         page.get_by_label('有效日期').fill('2020-01-31')
         expect(content).to_contain_text('首年保养')
         expect(content).to_contain_text('长续航版')
+        page.set_viewport_size({'width':390,'height':844})
+        table=content.locator('.profile-table')
+        assert table.evaluate('table=>table.clientWidth <= table.parentElement.clientWidth')
+        container=table.locator('..').bounding_box()
+        group=table.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True))
+        for label in ('新增权益','编辑'):
+            action=group.get_by_role('button',name=label,exact=True)
+            expect(action).to_be_visible()
+            bounds=action.bounding_box()
+            assert container['x'] <= bounds['x'] and bounds['x']+bounds['width'] <= container['x']+container['width']
+        page.set_viewport_size({'width':1440,'height':850})
         page.locator('#save').click()
         ready(page)
         page.locator('#publish').click()
@@ -126,9 +170,12 @@ def check(browser):
         page.get_by_role('button',name='竞品车型',exact=True).click()
         expect(first).to_have_value('竞品二')
         expect(second).to_have_value('竞品一')
+        expect(m9).to_have_value('竞品三、竞品四、竞品五')
         state=page.request.get(url+'api/profiles/state').json()
         assert state['draft']==state['published']
-        assert [r['models'] for r in state['published']['rivals']]==[['车型乙 2027款'],['车型甲 2026款']]
+        assert {r['name']:r['models'] for r in state['published']['rivals']}=={
+            '竞品一':['车型乙'],'竞品二':['车型甲'],'竞品三':['问界 M9'],'竞品四':['问界 M9'],'竞品五':['问界 M9'],
+            '竞品六':['尚界 Z7T'],'竞品七':['尚界 Z7']}
         page.set_viewport_size({'width':390,'height':844})
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.get_by_role('button',name='变更记录',exact=True).click()

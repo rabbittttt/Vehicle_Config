@@ -10,7 +10,28 @@ const productProfiles = (() => {
   const ready = () => Boolean(state);
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
-  const modelNames = () => draft ? [...new Set([...draft.benefits.map(row=>row.model),...draft.rivals.flatMap(row=>row.models)])] : [];
+  const modelNames = () => draft ? draft.benefits.map(row=>row.model) : [];
+  // Match product_profiles.series_members when projecting unsaved schedule edits into the grid.
+  function seriesMembers(name) {
+    const original=name.trim().replace(/\s+/g,' ');
+    const label=original.replace(/(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])/g,' ').trim().replace(/\s+/g,' ') || original;
+    const brand=vehicleBrands.find(b=>label.startsWith(b));
+    if (!brand) return [label];
+    const codes=new Set();
+    for (let part of label.slice(brand.length).split(/[&＆]/)) {
+      part=part.trim();
+      if (part.startsWith(brand)) part=part.slice(brand.length).trim();
+      const match=part.match(/^(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*)(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*$/i);
+      if (!match) return [label];
+      const code=match[1].toUpperCase();
+      codes.add(brand==='问界' && ['M9U','M9ULTIMATE','M9ULTRA'].includes(code)?'M9':code);
+    }
+    return [...codes].map(code=>brand+' '+code);
+  }
+  function seriesNames() {
+    const linked=draft?.rivals.flatMap(row=>row.models) || [];
+    return [...new Set([...allProductNames(),...linked].flatMap(seriesMembers))];
+  }
   function accept(next) {
     state=next; draft=next.draft; undo=[]; redo=[];
     if (isProfileView()) renderKeepingScroll(); else flags();
@@ -110,22 +131,23 @@ const productProfiles = (() => {
     }
     return rows;
   }
-  function renderRivals(active,query) {
+  function renderRivals(query) {
     const index=rivalIndex();
-    const rows=allProductNames().filter(active).map(m=>[m,[...(index.get(m)?.values() || [])]])
+    const rows=seriesNames().filter(name=>matchesBrand(name) && (!rivalSeries || name===rivalSeries))
+      .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
     if (!rows.length) {
-      $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车型</strong></div>';
+      $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车系</strong></div>';
       return;
     }
     const [start,end]=paginator(rows.length);
-    $('#count').textContent=rows.length+' 款车型';
+    $('#count').textContent=rows.length+' 个车系';
     const body=rows.slice(start,end).map(([m,names])=>{
       const value=esc(names.join('、'));
       const cell=readonly?value:`<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" value="${value}">`;
       return `<tr><th scope="row">${esc(m)}</th><td>${cell}</td></tr>`;
     });
-    $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车型</th><th>竞品车型'+(readonly?'':'（顿号分隔）')+'</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
+    $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车系</th><th>竞品车型'+(readonly?'':'（顿号分隔）')+'</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
     for(const field of $('#content').querySelectorAll('[data-rival-model]')) {
       let base;
       const ids=new Map();
@@ -155,14 +177,14 @@ const productProfiles = (() => {
   }
   async function excel(template=false) {
     const scope=view, index=rivalIndex();
-    const rows=scope==='rivals'?allProductNames().map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
+    const rows=scope==='rivals'?seriesNames().map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
       template?allProductNames().map(m=>[m,'','','','','']):
         [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,r.version,r.start,r.end,benefitText(r),r.id]));
     await download('profiles/workbook',{scope,rows},viewLabels[scope]+(template?'模板':'')+'.xlsx');
   }
   async function importFiles(files) {
     const scope=view, [file]=await encodeWorkbooks(files);
-    const result=await api('profiles/import-preview',{scope,file,data:draft,models:allProductNames()});
+    const result=await api('profiles/import-preview',{scope,file,data:draft,models:scope==='rivals'?seriesNames():allProductNames()});
     if (!result.changes.length) return notice('与当前资料一致');
     const rows=result.changes.map(([label,before,after])=>`<tr><td>${esc(label)}</td><td>${esc(before)}</td><td>${esc(after)}</td></tr>`);
     modal('导入'+viewLabels[scope]+' · '+rows.length+' 项变更','<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>',
@@ -173,10 +195,10 @@ const productProfiles = (() => {
     const actions=$('#actions');
     actions.replaceChildren(); $('#count').textContent=''; $('#pagination').replaceChildren();
     if (!ready()) { $('#content').textContent='车型资料未载入'; return; }
+    const query=searchValue().toLowerCase();
+    if (view==='rivals') return renderRivals(query);
     const matchingStages=new Set(campaignEditor.reportStages().filter(s=>matchesModelAndYear(s.model,s.secondary)).map(s=>s.model));
     const active=n=>matchesModelAndYear(n,'') || matchingStages.has(n);
-    const query=searchValue().toLowerCase();
-    if (view==='rivals') return renderRivals(active,query);
     actions.innerHTML=`<label class="profile-date">有效日期<input aria-label="有效日期" type="date" value="${esc(onDate)}" ${allDates?'disabled':''}></label><label class="profile-all"><input type="checkbox" ${allDates?'checked':''}>全部日期</label>`;
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
@@ -203,11 +225,13 @@ const productProfiles = (() => {
       const add=`<button class="link" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
       return (records.length?records:[null]).map((r,i)=>{
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
-        const cells=r?[esc(benefitText(r)),esc(r.version || '全部版本'),esc(r.start)+' 至 '+esc(r.end || '长期')]:['','',''];
-        const actions=r?`<button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
-          <button class="link" data-profile-action="remove" data-id="${esc(r.id)}">移除</button>`:'';
-        return '<tr>'+heading+cells.map(c=>'<td>'+c+'</td>').join('')+
-          (readonly?'':'<td class="operation">'+actions+(i===0?add:'')+'</td>')+'</tr>';
+        const cells=r?`<td class="benefit-detail">${esc(benefitText(r))}</td>
+          <td class="benefit-version">${esc(r.version || '全部版本')}</td>
+          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="3"></td>';
+        const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
+          <button class="link" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
+        return '<tr>'+heading+cells+
+          (readonly?'':'<td class="operation">'+controls+(i===0?add:'')+'</td>')+'</tr>';
       }).join('');
     });
     $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
@@ -222,6 +246,6 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
+  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,seriesNames,seriesMembers,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
 })();
