@@ -220,6 +220,9 @@ class CampaignStore:
                     revision INTEGER NOT NULL, published_revision INTEGER NOT NULL,
                     projected_revision INTEGER NOT NULL, data TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS profile_versions (
+                    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL, time TEXT NOT NULL, data TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS activity (
                     revision INTEGER PRIMARY KEY, action TEXT NOT NULL,
                     actor TEXT NOT NULL, created_at TEXT NOT NULL

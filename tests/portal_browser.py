@@ -18,7 +18,7 @@ def check(browser, url):
     frame = page.frame_locator('iframe')
     expect(frame.locator('h1')).to_have_text('车型配置')
     expect(frame.locator('[data-tab=schedule]')).to_have_attribute('aria-current', 'page')
-    expect(frame.locator('#view-tabs')).to_be_hidden()
+    expect(frame.locator('#view-tabs button')).to_have_text(['车型与日程','购车权益','竞品车型'])
 
     frame.locator('[data-campaign-action=add-stage]').click()
     frame.get_by_label('代际名', exact=True).fill('代理验收 2026款')
@@ -64,7 +64,7 @@ def check(browser, url):
     expect(frame.locator('.report-matrix tbody tr[data-model="代理验收 2026款"]')).to_have_count(1)
     expect(frame.locator('[data-view=dailyOrders]')).to_have_attribute('aria-pressed', 'true')
     frame.locator('[data-tab=schedule]').click()
-    expect(frame.locator('#view-tabs')).to_be_hidden()
+    expect(frame.locator('#view-tabs button')).to_have_text(['车型与日程','购车权益','竞品车型'])
     expect(frame.locator('#content')).not_to_contain_text('总小订')
 
     artifacts = Path('artifacts')

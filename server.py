@@ -6,6 +6,7 @@ from excel_io import excel, read_excel, preview_import
 from catalog import CATALOG_DB, Store, Conflict, PUBLISH_REQUIRED, IDENTITY_FIELDS, identity, combined_history_page, validate as validate_catalog
 from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
+import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from stage_workbook import module_import_edits, module_template
@@ -91,6 +92,7 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if path=='/api/state':return self.send(200,{**store.get(),'csrf':token,'readonly':readonly,'required':PUBLISH_REQUIRED,'identity_fields':IDENTITY_FIELDS})
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(store.root,rules.source_path,path_sources or {}))
+                if path=='/api/profiles/state':return self.send(200,product_profiles.read(campaigns.connect))
                 if path=='/api/rules/state':return self.send(200,rules.get())
                 if path=='/api/campaign/state':return self.send(200,campaigns.get())
                 if path=='/api/campaign/template':
@@ -120,9 +122,9 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     self.send_header('Content-Length','0')
                     self.end_headers()
                     return
-                files={'/':'index.html','/app.js':'app.js','/rules.js':'rules.js','/campaign.js':'campaign.js','/frame-account.js':'frame-account.js','/style.css':'style.css'}
+                files={'/profiles.js':'profiles.js','/':'index.html','/app.js':'app.js','/rules.js':'rules.js','/campaign.js':'campaign.js','/frame-account.js':'frame-account.js','/style.css':'style.css'}
                 if path not in files:return self.send(404,{'error':'未找到'})
-                ext={'/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/rules.js':'text/javascript; charset=utf-8','/campaign.js':'text/javascript; charset=utf-8','/frame-account.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}
+                ext={'/profiles.js':'text/javascript; charset=utf-8','/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/rules.js':'text/javascript; charset=utf-8','/campaign.js':'text/javascript; charset=utf-8','/frame-account.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}
                 self.send(200,(ROOT/'web'/files[path]).read_bytes(),ext[path])
             except PermissionError as e:self.send(403,{'error':str(e)})
             except (ValueError,KeyError) as e:self.send(400,{'error':str(e)})
@@ -151,6 +153,9 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     state=store.get()['draft']
                     return self.send(200,{**preview_import(state['data'],[{'name':'导入文件.xlsx','raw':raw}]),'revision':state['revision']})
                 body=json.loads(raw)
+                if path in ('/api/profiles/save','/api/profiles/publish'):
+                    return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
+                                         operation_owner(frame_user, body),path.endswith('/publish')))
                 if path.startswith('/api/campaign/'):
                     if not isinstance(body,dict):raise ValueError('小订与首销请求格式无效')
                     merge_args = dict(merge=body.get('merge') is True,view_token=body.get('viewToken'),

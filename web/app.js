@@ -3,14 +3,14 @@ const $ = s => document.querySelector(s);
 const frameAccount = window.vehicleConfigFrameAccount;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sections = {
-  schedule: ['schedule'],
+  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule','benefits','rivals'],
   generation: ['gen_names', 'merge_groups'],
   options: ['battery_rules', 'option_names', 'option_prices'],
   reporting: ['businessTotals', ...Object.keys(campaignEditor.reportMetrics)],
   history: ['history'],
 };
 const viewLabels = {
-  ...orderRules.titles,
+  schedule:'车型与日程', benefits:'购车权益', rivals:'竞品车型', ...orderRules.titles,
   ...campaignEditor.reportMetrics, dailyOrders:'小订进度', businessTotals:'阶段汇总',
 };
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
@@ -22,12 +22,14 @@ const pageSize=40;
 const queries={};
 const searchValue=()=>queries[tab] || '';
 const isReportingView=()=>tab==='reporting';
-const isCampaignView=()=>tab==='schedule' || isReportingView();
+const isProfileView=()=>view==='benefits' || view==='rivals';
+const isCampaignView=()=>view==='schedule' || isReportingView();
 const isRuleView=()=>Object.hasOwn(orderRules.titles,view);
-const activeEditor=()=>isRuleView()?orderRules:campaignEditor;
+const activeEditor=()=>isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
 const publishGroups = [
   {title:'车型与日程、小订首销填报', editor:campaignEditor},
   {title:'代际规则、电池与选配', editor:orderRules},
+  ...(typeof productProfiles==='undefined'?[]:[{title:'购车权益与竞品车型', editor:productProfiles}]),
 ];
 const modelYear=name=>String(name ?? '').match(/(?:19|20)\d{2}(?=\s*款)/)?.[0] || '';
 function matchesModelAndYear(primary,secondary) {
@@ -83,7 +85,7 @@ function flags() {
   $('#save').disabled=readonly || history || !ready || !editor.isDirty();
   $('#publish').disabled=readonly || !csrf || !publishGroups.some(({editor})=>!editor.ready() || editor.hasPendingPublish());
   for(const id of ['save','undo','redo']) $('#'+id).hidden=history;
-  for(const id of ['template','import','export']) $('#'+id).hidden=tab==='history';
+  for(const id of ['template','import','export']) $('#'+id).hidden=tab==='history' || isProfileView();
   $('#import').disabled=readonly || !ready;
   $('#export').disabled=$('#template').disabled=!ready;
   $('#clear-filters').disabled=!searchValue();
@@ -145,10 +147,11 @@ function renderKeepingScroll() {
   if(top||left)$('#content .scroll')?.scrollTo(left,top);
 }
 function filters() {
-  const names=[...new Set([...campaignEditor.modelNames(),...orderRules.modelNames()])];
+  const profileNames=typeof productProfiles==='undefined'?[]:productProfiles.modelNames();
+  const names=[...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
   if(!names.includes(model))model='';
   updateOptions($('#model'),option('','全部车型','')+names.map(n=>option(n,n,'')).join(''),model);
-  const yearNames=campaignEditor.reportStages().flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames());
+  const yearNames=campaignEditor.reportStages().flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),profileNames);
   const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
   if(!years.includes(year))year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
@@ -264,6 +267,7 @@ function render() {
     revealActiveTab(viewTabs);
   }
   if(isCampaignView()) campaignEditor.render(view,searchValue());
+  else if(isProfileView()) productProfiles.render();
   else if(isRuleView()) orderRules.render(view,searchValue());
   else {
     $('#actions').replaceChildren();
@@ -296,7 +300,7 @@ async function renderHistory(search=searchValue()) {
     const rows=result.history.map(record=>{
       const rules=record.source==='rules';
       const link=rules?`<button class="link" data-rule-action="history" data-rule-id="${esc(record.id)}">查看差异</button>`:'';
-      return `<tr><td>${rules?'脚本规则':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
+      return `<tr><td>${rules?'脚本规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
     });
     const empty=search?'<strong>没有匹配的变更记录</strong><button data-clear>清空搜索</button>':'<strong>暂无变更记录</strong>';
     content.innerHTML=rows.length?`<div class="scroll"><table><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
@@ -463,6 +467,7 @@ document.addEventListener('click',e=>{
   });
   if(b.dataset.tab)return switchView(b.dataset.tab);
   if(b.dataset.view)return switchView(tab,b.dataset.view);
+  if(b.dataset.profileAction && isProfileView())return productProfiles.handle(b);
   if(b.dataset.campaignAction && isCampaignView())return campaignEditor.handle(b);
   if(b.dataset.ruleAction && (isRuleView() || tab==='history'))return orderRules.handleClick(b,view);
   if(b.dataset.page){page=Number(b.dataset.page);render();}
@@ -538,7 +543,7 @@ window.addEventListener('keydown',event=>{
 });
 window.addEventListener('beforeunload',e=>{
   if(frameAccount && !frameAccount.current)return;
-  if(orderRules.isDirty()||campaignEditor.isDirty()||hasFormInput()){e.preventDefault();e.returnValue='';}
+  if(publishGroups.some(({editor})=>editor.isDirty())||hasFormInput()){e.preventDefault();e.returnValue='';}
 });
 async function start() {
   if (window.parent !== window && !frameAccount) throw Error('请重启车型配置服务后重新载入，核对门户账号。');
