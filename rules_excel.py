@@ -43,7 +43,10 @@ def rules_excel(data, template=False, active_table=None):
     errors = validate(data)
     if errors: raise ValueError('\n'.join(errors))
     wb = Workbook(); wb.remove(wb.active)
-    for table, fields in FIELDS.items():
+    for table, schema in FIELDS.items():
+        fields = [f for f in schema if f != 'id']
+        if not template:
+            fields.append('id')  # Preserve row identity when a business key is edited and reimported.
         ws = wb.create_sheet(SHEETS[table]); ws.append([label(table, f) for f in fields])
         if not template:
             for i, item in enumerate(data[table], 1):
@@ -60,8 +63,8 @@ def rules_excel(data, template=False, active_table=None):
                     row.append(value)
                 ws.append(row)
         ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
-        if template:
-            ws.column_dimensions['A'].hidden = True
+        if not template:
+            ws.column_dimensions[get_column_letter(len(fields))].hidden = True
         for cell in ws[1]:
             cell.font = Font(name='Microsoft YaHei', bold=True, color='FFFFFF')
             cell.fill = PatternFill('solid', fgColor='2859F5')

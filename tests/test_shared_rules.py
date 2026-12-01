@@ -68,7 +68,12 @@ class RuleTests(unittest.TestCase):
         with BytesIO(raw) as stream:
             book = load_workbook(stream)
             sheet = book['选配金']
-            cells = [sheet.cell(row, 5) for row in (2, 3, 4)]
+            for tab in book:
+                self.assertFalse(tab.column_dimensions['A'].hidden)
+                self.assertTrue(tab.column_dimensions[tab[1][-1].column_letter].hidden)
+                self.assertEqual(tab[1][-1].value, '编号')
+            self.assertEqual(sheet['A1'].value, '代际')
+            cells = [sheet.cell(row, 4) for row in (2, 3, 4)]
             self.assertEqual([cell.data_type for cell in cells], ['n', 's', 's'])
             self.assertEqual([cell.value for cell in cells], [6000, '{"条件甲":18.5,"条件乙":0}', '{"default":40,"条件丙":30}'])
             book.close()
@@ -79,8 +84,8 @@ class RuleTests(unittest.TestCase):
         with BytesIO(rules_excel(data, template=True, active_table='option_prices')) as stream:
             book = load_workbook(stream)
             self.assertEqual(book.active.title, '选配金')
-            self.assertTrue(all(sheet.column_dimensions['A'].hidden for sheet in book))
-            validation, = [v for v in book['选配金'].data_validations.dataValidation if 'E2' in v]
+            self.assertTrue(all('编号' not in [c.value for c in sheet[1]] for sheet in book))
+            validation, = [v for v in book['选配金'].data_validations.dataValidation if 'D2' in v]
             self.assertEqual(validation.type, 'custom')
             self.assertIn('条件价格', validation.prompt)
             book.close()
