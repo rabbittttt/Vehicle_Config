@@ -85,7 +85,7 @@ function flags() {
   $('#save').disabled=readonly || history || !ready || !editor.isDirty();
   $('#publish').disabled=readonly || !csrf || !publishGroups.some(({editor})=>!editor.ready() || editor.hasPendingPublish());
   for(const id of ['save','undo','redo']) $('#'+id).hidden=history;
-  for(const id of ['template','import','export']) $('#'+id).hidden=tab==='history' || isProfileView();
+  for(const id of ['template','import','export']) $('#'+id).hidden=tab==='history';
   $('#import').disabled=readonly || !ready;
   $('#export').disabled=$('#template').disabled=!ready;
   $('#clear-filters').disabled=!searchValue();
@@ -146,12 +146,15 @@ function renderKeepingScroll() {
   if(selector)$('#content')?.querySelector(selector)?.focus({preventScroll:true});
   if(top||left)$('#content .scroll')?.scrollTo(left,top);
 }
-function filters() {
+function allProductNames() {
   const profileNames=typeof productProfiles==='undefined'?[]:productProfiles.modelNames();
-  const names=[...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
+  return [...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
+}
+function filters() {
+  const names=allProductNames();
   if(!names.includes(model))model='';
   updateOptions($('#model'),option('','全部车型','')+names.map(n=>option(n,n,'')).join(''),model);
-  const yearNames=campaignEditor.reportStages().flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),profileNames);
+  const yearNames=campaignEditor.reportStages().flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
   const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
   if(!years.includes(year))year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
@@ -195,6 +198,10 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   notice();
   render();
   revealView();
+  if(view==='rivals' && !orderRules.ready()) return run(async()=>{
+    if (!productProfiles.ready()) await productProfiles.load();
+    await orderRules.load(); render();
+  },'正在读取车型…');
   if(tab!=='history' && !activeEditor().ready())run(activeEditor().load,'正在读取数据…');
 }
 function revealActiveTab(row) {
@@ -232,7 +239,7 @@ filterToggle.onclick = () => {
 };
 const viewTabs = $('#view-tabs');
 function updateExcelActions() {
-  const scope = isRuleView() ? '脚本规则' : isReportingView() ? '小订与首销' : '车型与日程';
+  const scope = isProfileView() ? viewLabels[view] : isRuleView() ? '脚本规则' : isReportingView() ? '小订与首销' : '车型与日程';
   for (const [id, description] of [
     ['template', '下载' + scope + '模板（Excel）'],
     ['import', '导入' + scope + '（Excel）'],
@@ -509,11 +516,11 @@ $('#reload').onclick=()=>!csrf?run(start):tab==='history'?render():activeEditor(
 $('#undo').onclick=()=>activeEditor().undo();
 $('#redo').onclick=()=>activeEditor().redo();
 $('#export').onclick=()=>{
-  if(tab==='schedule' && !scheduleToolsAvailable) return notice('重启车型配置服务后可导出 A–N 列。',true);
+  if(view==='schedule' && !scheduleToolsAvailable) return notice('重启车型配置服务后可导出 A–N 列。',true);
   run(activeEditor().openExport,'正在导出…');
 };
 $('#template').onclick=()=>run(()=>{
-  if(isRuleView()) return orderRules.template();
+  if(isProfileView() || isRuleView()) return activeEditor().template();
   const name=isReportingView()?'小订首销填报':'车型与日程';
   return download('campaign/template?scope='+tab,undefined,name+'-导入模板.xlsx');
 });
@@ -523,7 +530,7 @@ $('#import').onclick=()=>{
 };
 $('#file').onchange=e=>{
   const files=[...e.target.files];e.target.value='';
-  if(files.length)run(()=>isCampaignView()?campaignEditor.importModule(files,tab):orderRules.importFiles(files),'正在预览导入…');
+  if(files.length)run(()=>isCampaignView()?campaignEditor.importModule(files,tab):activeEditor().importFiles(files),'正在预览导入…');
 };
 $('#campaign-file').onchange=event=>{
   const files=[...event.target.files];event.target.value='';

@@ -6,6 +6,7 @@ from excel_io import excel, read_excel, preview_import
 from catalog import CATALOG_DB, Store, Conflict, PUBLISH_REQUIRED, IDENTITY_FIELDS, identity, combined_history_page, validate as validate_catalog
 from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
+import profile_excel
 import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
@@ -139,10 +140,10 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
                 if not secrets.compare_digest(self.headers.get('X-CSRF-Token',''),token):raise PermissionError('请求校验失败，请刷新页面')
                 path=self.route()
-                if readonly and path not in ['/api/export','/api/rules/export','/api/campaign/export']:raise PermissionError('服务维护中，暂不可写入')
+                if readonly and path not in ['/api/export','/api/rules/export','/api/campaign/export','/api/profiles/workbook']:raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
                 # A preview can include both a full editor snapshot and encoded workbooks.
-                limit_mb = 16 if path in ('/api/import-batch', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
+                limit_mb = 16 if path in ('/api/profiles/import-preview','/api/import-batch', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview'):
                     limit_mb = 64
@@ -153,6 +154,10 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     state=store.get()['draft']
                     return self.send(200,{**preview_import(state['data'],[{'name':'导入文件.xlsx','raw':raw}]),'revision':state['revision']})
                 body=json.loads(raw)
+                if path=='/api/profiles/workbook':
+                    return self.send(200,profile_excel.workbook(body['scope'],body['rows']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                if path=='/api/profiles/import-preview':
+                    return self.send(200,profile_excel.preview(body['scope'],body['file'],body['data'],body['models']))
                 if path in ('/api/profiles/save','/api/profiles/publish'):
                     return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
                                          operation_owner(frame_user, body),path.endswith('/publish')))

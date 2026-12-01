@@ -80,86 +80,110 @@ const productProfiles = (() => {
   function upsert(key,old,row) {
     change(key,old.id?draft[key].map(r=>r.id===old.id?row:r):[...draft[key],row]);
   }
-  function checkList(caption,key,choices,selected) {
-    return `<fieldset class="wide profile-checks"><legend>${caption}</legend>${choices.map(([id,label])=>
-      `<label><input type="checkbox" name="${key}" value="${esc(id)}" ${selected.includes(id)?'checked':''}>${esc(label)}</label>`).join('')}</fieldset>`;
-  }
-  function editRival(row={}) {
-    const names=products(), defaults=model?[model]:names.length===1?names:[];
-    const html=input('竞品车型','name',row.name,'required')+input('竞品版本','version',row.version)+
-      input('指导价（万元）','price',row.price,'type="number" min="0" step="any"')+
-      checkList('关联产品','models',names.map(n=>[n,n]),row.models || defaults);
-    modal(row.id?'编辑竞品':'新增竞品',form(html),values=>{
-      const name=values.get('name').trim(), version=values.get('version').trim();
-      if (!name) throw Error('请填写竞品车型');
-      if (draft.rivals.some(r=>r.id!==row.id && r.name.toLowerCase()===name.toLowerCase() && r.version.toLowerCase()===version.toLowerCase()))
-        throw Error('该竞品和版本已存在，请直接关联');
-      upsert('rivals',row,{id:row.id || newId(),name,version,price:values.get('price'),models:values.getAll('models')});
-    },'应用');
-  }
-  function linkRivals() {
-    const choices=draft.rivals.map(r=>[r.id,[r.name,r.version].filter(Boolean).join(' · ')]);
-    const changes=new Map();
-    modal('关联竞品',form(productSelect(model)+checkList('竞品车型','ids',choices,[])+
-      '<input type="hidden" name="changes" value="[]">'),()=>{
-      change('rivals',draft.rivals.map(r=>{
-        const models=new Set(r.models);
-        for (const [target,ids] of changes) {
-          if (ids.includes(r.id)) models.add(target); else models.delete(target);
-        }
-        return {...r,models:[...models]};
-      }));
-    },'应用');
-    const select=$('#dialog-body [name=model]');
-    const controls=[...$('#dialog-body').querySelectorAll('[name=ids]')];
-    const linked=target=>draft.rivals.filter(r=>r.models.includes(target)).map(r=>r.id);
-    function reflect() {
-      const selected=new Set(changes.get(select.value) || linked(select.value));
-      for(const control of controls) {
-        control.checked=selected.has(control.value); control.disabled=!select.value;
-      }
+  function rivalIndex() {
+    const byModel=new Map();
+    for(const r of draft.rivals) for(const m of r.models) {
+      if (!byModel.has(m)) byModel.set(m,new Map());
+      byModel.get(m).set(r.name.toLowerCase(),r.name);
     }
-    for(const control of controls) control.onchange=()=>{
-      const ids=controls.filter(c=>c.checked).map(c=>c.value);
-      if (same(ids,linked(select.value))) changes.delete(select.value);
-      else changes.set(select.value,ids);
-      $('#dialog-body [name=changes]').value=JSON.stringify([...changes]);
-    };
-    select.onchange=reflect; reflect();
-    initialForm=formSnapshot();
+    return byModel;
   }
+  function linkedRows(base,target,names,ids) {
+    const selected=new Map(names.map(n=>[n.toLowerCase(),n]));
+    const missing=new Map(selected);
+    const linked=new Set(base.filter(r=>r.models.includes(target)).map(r=>r.name.toLowerCase()));
+    const rows=base.map(r=>{
+      const key=r.name.toLowerCase();
+      if (!selected.has(key)) return r.models.includes(target)?{...r,models:r.models.filter(m=>m!==target)}:r;
+      missing.delete(key);
+      if (linked.has(key)) return r;
+      linked.add(key);
+      return {...r,models:[...r.models,target]};
+    });
+    for(const [key,name] of missing) {
+      if (!ids.has(key)) ids.set(key,newId());
+      rows.push({id:ids.get(key),name,version:'',price:'',models:[target]});
+    }
+    return rows;
+  }
+  function renderRivals(active,query) {
+    const index=rivalIndex();
+    const rows=allProductNames().filter(active).map(m=>[m,[...(index.get(m)?.values() || [])]])
+      .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
+    if (!rows.length) {
+      $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车型</strong></div>';
+      return;
+    }
+    const [start,end]=paginator(rows.length);
+    $('#count').textContent=rows.length+' 款车型';
+    const body=rows.slice(start,end).map(([m,names])=>{
+      const value=esc(names.join('\n'));
+      const cell=readonly?value:`<textarea data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" rows="${Math.max(1,Math.min(4,names.length))}">${value}</textarea>`;
+      return `<tr><th scope="row">${esc(m)}</th><td>${cell}</td></tr>`;
+    });
+    $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车型</th><th>竞品车型'+(readonly?'':'（每行一个）')+'</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
+    for(const field of $('#content').querySelectorAll('[data-rival-model]')) {
+      let base;
+      const ids=new Map();
+      field.onfocus=()=>{base=draft;};
+      field.oninput=()=>{
+        if (readonly || busy) return;
+        base ||= draft;
+        const lines=field.value.split(/\r?\n/).map(n=>n.trim()).filter(Boolean);
+        const rows=linkedRows(base.rivals,field.dataset.rivalModel,lines,ids);
+        field.rows=Math.min(4,Math.max(1,field.value.split('\n').length));
+        if (same(rows,draft.rivals)) return;
+        if (draft===base) {
+          undo.push(base); if (undo.length>30) undo.shift();
+          redo=[];
+        }
+        if (same(rows,base.rivals)) { undo.pop(); draft=base; }
+        else draft={...base,rivals:rows};
+        flags();
+      };
+    }
+  }
+  async function excel(template=false) {
+    const scope=view, index=rivalIndex();
+    const rows=scope==='rivals'?allProductNames().map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('\n')]):
+      template?[]:draft.benefits.map(r=>[r.model,r.name,r.version,r.start,r.end,r.details,r.id]);
+    await download('profiles/workbook',{scope,rows},viewLabels[scope]+(template?'模板':'')+'.xlsx');
+  }
+  async function importFiles(files) {
+    const scope=view, [file]=await encodeWorkbooks(files);
+    const result=await api('profiles/import-preview',{scope,file,data:draft,models:allProductNames()});
+    if (!result.changes.length) return notice('与当前资料一致');
+    const rows=result.changes.map(([label,before,after])=>`<tr><td>${esc(label)}</td><td>${esc(before)}</td><td>${esc(after)}</td></tr>`);
+    modal('导入'+viewLabels[scope]+' · '+rows.length+' 项变更','<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>',
+      ()=>change(scope,result.rows),'应用到编辑区');
+  }
+
   function render() {
-    const benefits=view==='benefits', key=view, actions=$('#actions');
+    const actions=$('#actions');
     actions.replaceChildren(); $('#count').textContent=''; $('#pagination').replaceChildren();
     if (!ready()) { $('#content').textContent='车型资料未载入'; return; }
     const matchingStages=new Set(campaignEditor.reportStages().filter(s=>matchesModelAndYear(s.model,s.secondary)).map(s=>s.model));
     const active=n=>matchesModelAndYear(n,'') || matchingStages.has(n);
-    if (benefits) {
-      actions.innerHTML=`<label class="profile-date">有效日期<input aria-label="有效日期" type="date" value="${esc(onDate)}" ${allDates?'disabled':''}></label><label class="profile-all"><input type="checkbox" ${allDates?'checked':''}>全部日期</label>`;
-      actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
-      actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
-    }
-    if (!readonly) {
-      if (!benefits && draft.rivals.length && products().length) actions.insertAdjacentHTML('beforeend',button('link','关联竞品'));
-      if (!benefits || products().length) actions.insertAdjacentHTML('beforeend',button('new',benefits?'新增权益':'新增竞品'));
-    }
     const query=searchValue().toLowerCase();
-    const rows=draft[key].filter(r=>{
-      if (benefits && (!active(r.model) || !allDates && (r.start>onDate || r.end && r.end<onDate))) return false;
-      if (!benefits && (model || year) && !r.models.some(active)) return false;
+    if (view==='rivals') return renderRivals(active,query);
+    actions.innerHTML=`<label class="profile-date">有效日期<input aria-label="有效日期" type="date" value="${esc(onDate)}" ${allDates?'disabled':''}></label><label class="profile-all"><input type="checkbox" ${allDates?'checked':''}>全部日期</label>`;
+    actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
+    actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
+    if (!readonly && products().length) actions.insertAdjacentHTML('beforeend',button('new','新增权益'));
+    const rows=draft.benefits.filter(r=>{
+      if (!active(r.model) || !allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
       return Object.entries(r).some(([k,v])=>k!=='id' && String(v).toLowerCase().includes(query));
     });
     if (!rows.length) {
-      const msg=benefits && !products().length?'请先在「车型与日程」新增车型':benefits?'暂无符合条件的购车权益':'暂无符合条件的竞品车型';
+      const msg=!products().length?'请先在「车型与日程」新增车型':'暂无符合条件的购车权益';
       $('#content').innerHTML='<div class="empty"><strong>'+msg+'</strong></div>'; return;
     }
-    const headers=benefits?['适用车型','购车权益','适用版本','有效期']:['竞品车型','版本','指导价（万元）','关联产品'];
+    const headers=['适用车型','购车权益','适用版本','有效期'];
     if (!readonly) headers.push('操作');
     const [start,end]=paginator(rows.length); $('#count').textContent=rows.length+' 条记录';
     const body=rows.slice(start,end).map(r=>{
-      const cells=benefits?[esc(r.model),esc(r.name)+'<small>'+esc(r.details)+'</small>',esc(r.version || '全部版本'),esc(r.start)+' 至 '+esc(r.end || '长期')]:
-        [esc(r.name),esc(r.version || '—'),esc(r.price || '—'),esc(r.models.join('、') || '尚未关联')];
-      if (!readonly) cells.push(button('edit','编辑',r.id)+(benefits || !r.models.length?button('remove','移除',r.id):''));
+      const cells=[esc(r.model),esc(r.name)+'<small>'+esc(r.details)+'</small>',esc(r.version || '全部版本'),esc(r.start)+' 至 '+esc(r.end || '长期')];
+      if (!readonly) cells.push(button('edit','编辑',r.id)+button('remove','移除',r.id));
       return '<tr>'+cells.map(c=>'<td>'+c+'</td>').join('')+'</tr>';
     });
     $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
@@ -167,13 +191,12 @@ const productProfiles = (() => {
   function handle(b) {
     if (!ready() || readonly || busy) return;
     const action=b.dataset.profileAction, row=draft[view].find(r=>r.id===b.dataset.id);
-    if (action==='link') return linkRivals();
-    if (action==='remove' && row && (view==='benefits' || !row.models.length)) {
+    if (action==='remove' && row) {
       const key=view;
       return modal('移除'+viewLabels[key]+'？',esc(row.name),()=>change(key,draft[key].filter(r=>r.id!==row.id)),'移除');
     }
-    if (action==='new' || row) (view==='benefits'?editBenefit:editRival)(row);
+    if (action==='new' || row) editBenefit(row);
   }
-  return {ready,modelNames,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
+  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
 })();
