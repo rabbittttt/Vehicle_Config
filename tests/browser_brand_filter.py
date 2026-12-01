@@ -30,9 +30,9 @@ def check(browser):
             campaign.save(0, [{"sheet":"车型汇总", "row":i, "col":1, "value":name}
                               for i, name in enumerate((m7, m9, m9_ultra, s7, other), 2)], "验收", publish=True)
             benefits = [dict(id=name, model=name, name=caption, version="", start="2020-01-01", end="", details="")
-                        for name, caption in [(m7,"问界保养"), (s7,"智界保养")]]
+                        for name, caption in [(m7,"问界保养"), (s7,"智界保养"), ("尊界 S800 2024款","历史权益")]]
             rivals = [dict(id=key, name=key, version="", price="", models=[name])
-                      for key, name in [("竞品甲",m9), ("竞品乙",m9_ultra)]]
+                      for key, name in [("竞品甲",m9), ("竞品乙",m9_ultra), ("竞品丙","享界 S9T")]]
             save_profiles(campaign.connect, {"benefits":benefits, "rivals":rivals}, 0, "权益验收", False)
             page = browser.new_page(viewport={"width":1440, "height":900})
             page.goto(url)
@@ -40,8 +40,22 @@ def check(browser):
             brand, model, year = (page.get_by_role("combobox", name=label, exact=True) for label in ("品牌", "车型", "年款"))
             content = page.locator("#content")
             expect(brand).to_have_value("")
-            assert set(brand.locator("option").all_text_contents()) == {"全部品牌", "问界", "智界", "尚界", "其他"}
+            assert set(brand.locator("option").all_text_contents()) == {"全部品牌", "问界", "智界", "尊界", "尚界", "其他"}
             assert brand.bounding_box()["x"] < model.bounding_box()["x"]
+            page.locator("[data-view=benefits]").click()
+            assert brand.locator("option").all_text_contents() == ["全部品牌","问界","智界","尊界","其他"]
+            assert "2029款" not in year.locator("option").all_text_contents()
+            expect(content).to_contain_text("历史权益")
+            expect(content).not_to_contain_text("尚界 Z7")
+            page.locator("[data-view=rivals]").click()
+            assert brand.locator("option").all_text_contents() == ["全部品牌","问界","智界","享界","尊界","其他"]
+            expect(content.get_by_label("享界 S9T的竞品车型")).to_have_value("竞品丙")
+            expect(content).not_to_contain_text("尚界 Z7")
+            page.locator("[data-tab=generation]").click()
+            brand.select_option("尚界")
+            expect(content).to_contain_text("尚界 Z7 2029款")
+            brand.select_option("")
+            page.locator("[data-tab=schedule]").click()
             model.select_option(m7)
             year.select_option("2026")
             brand.select_option(label="问界")

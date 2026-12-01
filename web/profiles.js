@@ -28,9 +28,21 @@ const productProfiles = (() => {
     }
     return [...codes].map(code=>brand+' '+code);
   }
-  function seriesNames() {
-    const linked=draft?.rivals.flatMap(row=>row.models) || [];
-    return [...new Set([...allProductNames(),...linked].flatMap(seriesMembers))];
+  function namesFor(scope) {
+    let names=[...campaignEditor.modelNames(),...modelNames()];
+    if (scope==='rivals') {
+      const linked=draft?.rivals.flatMap(row=>row.models) || [];
+      names=[...names,...linked].flatMap(seriesMembers);
+    }
+    // Order Analysis's full model selector sorts by brand and compact subject name.
+    const rows=[...new Set(names)].map(name=>{
+      const key=name.replace(/\s+/g,'').replace(/\u2011/g,'-');
+      const brand=key.match(/^([\u4e00-\u9fff]{1,3}界)/)?.[1];
+      const index=vehicleBrands.indexOf(brand);
+      return {name,key,rank:index<0?vehicleBrands.length:index};
+    });
+    rows.sort((a,b)=>a.rank-b.rank || (a.key<b.key?-1:a.key>b.key?1:0));
+    return rows.map(row=>row.name);
   }
   function accept(next) {
     state=next; draft=next.draft; undo=[]; redo=[];
@@ -79,7 +91,7 @@ const productProfiles = (() => {
     return key==='benefits' ? [row.model,row.version || '全部版本',row.start,benefitText(row)].join(' · ') : row.name;
   }
   function benefitGroups() {
-    const groups=new Map(allProductNames().map(name=>[name,[]]));
+    const groups=new Map(namesFor('benefits').map(name=>[name,[]]));
     for (const row of draft.benefits) groups.get(row.model).push(row);
     return groups;
   }
@@ -133,7 +145,7 @@ const productProfiles = (() => {
   }
   function renderRivals(query) {
     const index=rivalIndex();
-    const rows=seriesNames().filter(name=>matchesBrand(name) && (!rivalSeries || name===rivalSeries))
+    const rows=namesFor('rivals').filter(name=>matchesBrand(name) && (!rivalSeries || name===rivalSeries))
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
     if (!rows.length) {
@@ -177,14 +189,14 @@ const productProfiles = (() => {
   }
   async function excel(template=false) {
     const scope=view, index=rivalIndex();
-    const rows=scope==='rivals'?seriesNames().map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
-      template?allProductNames().map(m=>[m,'','','','','']):
+    const rows=scope==='rivals'?namesFor(scope).map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
+      template?namesFor(scope).map(m=>[m,'','','','','']):
         [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,r.version,r.start,r.end,benefitText(r),r.id]));
     await download('profiles/workbook',{scope,rows},viewLabels[scope]+(template?'模板':'')+'.xlsx');
   }
   async function importFiles(files) {
     const scope=view, [file]=await encodeWorkbooks(files);
-    const result=await api('profiles/import-preview',{scope,file,data:draft,models:scope==='rivals'?seriesNames():allProductNames()});
+    const result=await api('profiles/import-preview',{scope,file,data:draft,models:namesFor(scope)});
     if (!result.changes.length) return notice('与当前资料一致');
     const rows=result.changes.map(([label,before,after])=>`<tr><td>${esc(label)}</td><td>${esc(before)}</td><td>${esc(after)}</td></tr>`);
     modal('导入'+viewLabels[scope]+' · '+rows.length+' 项变更','<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>',
@@ -246,6 +258,6 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,seriesNames,seriesMembers,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
+  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,modelNames,namesFor,seriesMembers,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
 })();

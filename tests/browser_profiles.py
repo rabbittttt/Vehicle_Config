@@ -13,7 +13,9 @@ from campaign_store import CampaignStore
 
 def rule_fixture(directory):
     source=Path(directory) / 'shared_config.py'
-    source.write_text(SOURCE.replace('["纯电", "长续航"]','["纯电", "Ultra"]'),encoding='utf-8')
+    rules=SOURCE.replace('["纯电", "长续航"]','["纯电", "Ultra"]')
+    rules=rules.replace('GEN_DISPLAY_NAME_MAP = {', 'GEN_DISPLAY_NAME_MAP = {"车型预告": "尊界 V800 2030款", ')
+    source.write_text(rules,encoding='utf-8')
     return source
 
 
@@ -59,11 +61,8 @@ def check(browser):
         assert schedule_order==models
         page.get_by_role('button',name='竞品车型',exact=True).click()
         families=content.locator('tbody th').all_text_contents()
-        assert families[:6]==['车型乙','车型甲','问界 M9','尚界 Z7','尚界 Z7T','智界 RX']
-        assert '智界RX' not in families
-        assert '尚界 Z7&Z7T' not in families
-        assert len(families)==len(set(families))
-        assert all('202' not in family for family in families)
+        assert families==['问界 M9','智界 RX','尚界 Z7','尚界 Z7T','车型乙','车型甲']
+        assert page.locator('#model option').all_text_contents()==['全部车系',*families]
         tools_for('竞品车型')
         first=content.get_by_label('车型甲的竞品车型',exact=True)
         second=content.get_by_label('车型乙的竞品车型',exact=True)
@@ -91,6 +90,10 @@ def check(browser):
         sheet=book.active
         assert [cell.value for cell in sheet[1]]==['车系','竞品车型']
         assert [row[0] for row in list(sheet.values)[1:]]==families
+        sheet.append(['尊界 V800','竞品预告'])
+        upload(book)
+        expect(page.locator('#error-notice')).to_contain_text('车型不存在')
+        sheet.delete_rows(sheet.max_row)
         own=next(row for row in sheet.iter_rows(min_row=2) if row[0].value=='车型甲')
         own[1].value='竞品二'
         upload(book)
@@ -127,16 +130,25 @@ def check(browser):
         page.get_by_role('button',name='购车权益',exact=True).click()
         tools_for('购车权益')
         expect(content.get_by_text('车型甲 2026款',exact=True)).to_be_visible()
-        assert content.locator('tbody th').all_text_contents()[:len(models)]==schedule_order
+        benefit_order=['问界 M9 2025款','问界 M9 2027款','问界 M9 Ultra 2026款','智界RX 2027款',
+                       '智界 RX 2028款',combined,'尚界 Z7 2027款','车型乙 2027款','车型甲 2026款']
+        assert content.locator('tbody th').all_text_contents()==benefit_order
+        assert page.locator('#model option').all_text_contents()==['全部车型',*benefit_order]
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         assert book.sheetnames==['购车权益']
         assert [c.value for c in book.active[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
-        assert [book.active.cell(r,1).value for r in range(2,2+len(models))]==schedule_order
+        assert [row[0] for row in list(book.active.values)[1:]]==benefit_order
+        book.active.append(['尊界 V800 2030款','','','','预告权益',''])
+        upload(book)
+        expect(page.locator('#error-notice')).to_contain_text('车型不存在')
+        book.active.delete_rows(book.active.max_row)
         book.active['E2']='质保'
+        book.active['E3']='充电'
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
-        assert list(download('export').active.values)[1][4]=='质保'
+        assert [(r[0],r[4]) for r in list(download('export').active.values)[1:]]==[
+            ('问界 M9 2025款','质保'),('问界 M9 2027款','充电')]
         content.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True)).get_by_role('button',name='新增权益').click()
         expect(dialog.get_by_label('权益名称')).to_have_count(0)
         versions=dialog.get_by_role('combobox',name='适用版本')

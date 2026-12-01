@@ -158,7 +158,7 @@ function allProductNames() {
 }
 function filters() {
   const seriesView=view==='rivals';
-  const products=seriesView?productProfiles.seriesNames():allProductNames();
+  const products=isProfileView()?productProfiles.namesFor(view):allProductNames();
   const present=new Set(products.map(productBrand));
   const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
   if (!present.has(brand)) brand='';
@@ -171,7 +171,8 @@ function filters() {
     if (!names.includes(rivalSeries)) rivalSeries='';
   } else {
     if (!names.includes(model)) model='';
-    const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
+    const ruleYears=view==='benefits'?[]:orderRules.yearNames();
+    const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(ruleYears,names);
     const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
     if (!years.includes(year)) year='';
     updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
@@ -218,10 +219,10 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   notice();
   render();
   revealView();
-  if(isProfileView() && !orderRules.ready()) return run(async()=>{
+  if(view==='benefits' && !readonly && !orderRules.ready()) return run(async()=>{
     if (!productProfiles.ready()) await productProfiles.load();
     await orderRules.load(); render();
-  },'正在读取车型…');
+  },'正在读取适用版本…');
   if(tab!=='history' && !activeEditor().ready())run(activeEditor().load,'正在读取数据…');
 }
 function revealActiveTab(row) {
