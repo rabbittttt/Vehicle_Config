@@ -121,9 +121,8 @@ class DailyLayoutTests(unittest.TestCase):
         rows[1].append('总计')
         rows[2].append('=BAD()')
         rows[2][4] = '#REF!'
-        edits = module_import_edits(current,legacy_workbook(rows,daily_only=True),'reporting')
-        self.assertEqual([(e['model'],e['date'],e['value']) for e in edits], [
-            ('车型甲',DAYS[0],0), ('车型甲',DAYS[1],3), ('车型乙',DAYS[0],1), ('车型乙',DAYS[1],5)])
+        with self.assertRaisesRegex(ValueError,'D1、D2'):
+            module_import_edits(current,legacy_workbook(rows,daily_only=True),'reporting')
 
     def test_only_dated_cells_supply_daily_counts_with_or_without_total_columns(self):
         models = ['零单', '未填', '已填']
@@ -150,9 +149,8 @@ class DailyLayoutTests(unittest.TestCase):
                 for model, counts in {'零单': (None, 0, 0), '未填': (None, None, None),
                                       '已填': (3, 2, 5), '合计': (3, 2, 5)}.items():
                     self.assertEqual(tuple(records[model].get(key) for key in (*DAYS, '合计')), counts)
-                edits = module_import_edits(current, legacy_workbook(rows, daily_only=True), 'reporting')
-                self.assertCountEqual([(e['model'], e['date'], e['value']) for e in edits],
-                                      [('零单', DAYS[1], 0), ('已填', DAYS[0], 3), ('已填', DAYS[1], 2)])
+                with self.assertRaisesRegex(ValueError, '导入小订首销旧表'):
+                    module_import_edits(current, legacy_workbook(rows, daily_only=True), 'reporting')
 
     def test_full_export_omits_totals_by_block_but_keeps_daily_facts_and_footers(self):
         data = empty_workbook()
@@ -184,7 +182,7 @@ class DailyLayoutTests(unittest.TestCase):
         template = load_workbook(BytesIO(module_template('reporting')), read_only=True)
         try:
             head, = template[DAILY].values
-            self.assertEqual(head, ('车型', '发布阶段', '日期', '小订量'))
+            self.assertEqual(head, (PRIMARY, SECONDARY, *(f'D{i}' for i in range(1,71))))
         finally:
             template.close()
         raw = export_workbook(empty_workbook(), {'sheets': [DAILY], 'dateFrom': DAYS[0]})
@@ -200,8 +198,6 @@ class DailyLayoutTests(unittest.TestCase):
             with self.subTest(rows=rows):
                 with self.assertRaisesRegex(ValueError,'小订by天 第 1 行'):
                     import_workbook(legacy_workbook(rows,['车型甲']))
-                with self.assertRaisesRegex(ValueError,'小订by天 第 1 行'):
-                    module_import_edits(empty_workbook(),legacy_workbook(rows,daily_only=True),'reporting')
         rows = [[PRIMARY, DAYS[0], '备注'], ['车型甲', 1, '#REF!', 42]]
         with self.assertRaisesRegex(ValueError,'小订by天.*D2'):
             import_workbook(legacy_workbook(rows))
@@ -209,21 +205,22 @@ class DailyLayoutTests(unittest.TestCase):
                 ['车型甲', '=SUM(C2:E2)', 1]]
         self.assertEqual(import_workbook(legacy_workbook(rows))['sheets'][1]['rows'][1], ['车型甲',1,1])
 
-    def test_reporting_import_matches_stages_and_dates_across_both_blocks(self):
+    def test_reporting_import_anchors_reordered_days_to_each_stages_start_date(self):
         current = apply_edits(empty_workbook(), [
             dict(sheet=SUMMARY, row=2, col=1, value='车型甲'),
             dict(sheet=SUMMARY, row=2, col=2, value='首销'),
+            dict(sheet=SUMMARY, row=2, col=9, value=DAYS[0]),
             dict(sheet=SUMMARY, row=3, col=1, value='车型乙'),
             dict(sheet=SUMMARY, row=3, col=2, value='首销'),
+            dict(sheet=SUMMARY, row=3, col=9, value='2026-07-10'),
         ])
-        rows = [['小订by天'], [], HEADER, ['车型乙', 7, 0, '=SUM(B4:C4)', '首销'], [],
-                [PRIMARY, SECONDARY, DAYS[1], DAYS[0], '合计'],
-                ['车型甲', '首销', 5, 3, '=SUM(C7:D7)']]
+        rows = [[PRIMARY, SECONDARY, 'D2', 'D1'],
+                ['车型乙', '首销', 0, 7], [], ['车型甲', '首销', 5, 3]]
         raw = legacy_workbook(rows, daily_only=True)
         edits = module_import_edits(current, raw, 'reporting')
         self.assertCountEqual([(e['model'], e['secondary'], e['date'], e['value']) for e in edits],
                               [('车型甲', '首销', DAYS[0], 3), ('车型甲', '首销', DAYS[1], 5),
-                               ('车型乙', '首销', DAYS[0], 7), ('车型乙', '首销', DAYS[1], 0)])
+                               ('车型乙', '首销', '2026-07-10', 7), ('车型乙', '首销', '2026-07-11', 0)])
         self.assertEqual(module_import_edits(apply_edits(current, edits), raw, 'reporting'), [])
 
     def test_invalid_data_surrounded_by_blank_rows_is_still_reported(self):
@@ -232,8 +229,9 @@ class DailyLayoutTests(unittest.TestCase):
                 raw = legacy_workbook([HEADER, [], row], ['车型甲'])
                 with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
                     import_workbook(raw)
+                days = [PRIMARY,'D1','D2','合计',SECONDARY]
                 with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
-                    module_import_edits(empty_workbook(), raw, 'reporting')
+                    module_import_edits(empty_workbook(),legacy_workbook([days,[],row],daily_only=True),'reporting')
         raw = legacy_workbook([HEADER, [], [None, 0, 1]])
         with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
             validate_publication(import_workbook(raw))

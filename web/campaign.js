@@ -818,7 +818,7 @@ const campaignEditor = (() => {
   }
   function normalizedAxis(raw,daily) {
     if (!daily) {
-      const match=/^(?:D?([1-9]\d*)|第([1-9]\d*)天)$/i.exec(raw);
+      const match=/^(?:D?0*([1-9]\d*)|第0*([1-9]\d*)天)$/i.exec(raw);
       const day=match && (match[1] || match[2]);
       if (!day || !Number.isSafeInteger(Number(day))) throw Error('日序须为 D1、D2 等正整数');
       return 'D'+day;
@@ -829,7 +829,7 @@ const campaignEditor = (() => {
     return date;
   }
   function offsetDate(date,offset) {
-    if (!date) throw Error('该阶段缺少小订开始日期，请按日期填报');
+    if (!date) throw Error('无法确定该阶段的小订开始日期，请在「车型与日程」核对后再按日序填报');
     const value=new Date((dayNumber(date)+offset)*86400000);
     if (!Number.isFinite(value.getTime()) || value.getUTCFullYear()>9999 || value.getUTCFullYear()<1) throw Error('日期超出有效范围');
     return value.toISOString().slice(0,10);
@@ -880,15 +880,22 @@ const campaignEditor = (() => {
     const named=['车型','代际名'].includes(headings[0]);
     const totals=summary?sheet(summaryName).rows[0]:[];
     const dataHeads=named?headings.slice(2):headings;
-    const axisHead=daily?'日期':'第几天';
-    const keyedHead=!summary && [axisHead,...(daily?[]:['日序'])].includes(dataHeads[0]);
+    const keyedHead=!summary && (['第几天','日序'].includes(dataHeads[0]) || (daily && dataHeads[0]==='日期'));
+    // Without identity columns a numeric first row is data. Only explicit D1 / 第1天 labels identify a header.
+    const dayLabel=named?/^(?:D?\d+|第\d+天)$/i:/^(?:D\d+|第\d+天)$/i;
+    const dayHead=!summary && dataHeads.length>0 && dataHeads.every(h=>dayLabel.test(h));
+    const dayKeys=dayHead?dataHeads.map(h=>normalizedAxis(h,false)):[];
+    if (dayKeys.some(k=>Number(k.slice(1))>1004)) throw Error('进度日序须为 D1 至 D1004');
+    if (new Set(dayKeys).size!==dayKeys.length) throw Error('日序表头重复，请核对 D1、D2 等列');
     const summaryHead=summary && dataHeads.length && dataHeads.every(h=>totalColumns.some(col=>totals[col]===h));
-    if (named && (!['发布阶段','二级代际名'].includes(headings[1]) || !keyedHead && !summaryHead)) throw Error('表头与当前填报页不符');
+    if (named && (!['发布阶段','二级代际名'].includes(headings[1]) || !keyedHead && !summaryHead && !dayHead)) throw Error('表头与当前填报页不符');
     if (keyedHead && (dataHeads.length!==2 || ![quantityHeaders[view],'数量'].includes(dataHeads[1]))) throw Error('数量表头与当前填报指标不符');
-    const header=named || keyedHead || summaryHead;
+    const header=named || keyedHead || summaryHead || dayHead;
     const first=cells[0] || [];
-    const explicit=!summary && (paired || keyedHead || (first.length===2 && /^(?:D\d+|第\d+天|\d{4}[-/]\d{1,2}[-/]\d{1,2})$/i.test(first[0].trim())));
-    if (!explicit && !summary) startKey=normalizedAxis(startKey,context.axis==='date');
+    const explicit=!summary && !dayHead && (paired || keyedHead || (first.length===2 && /^(?:D\d+|第\d+天|\d{4}[-/]\d{1,2}[-/]\d{1,2})$/i.test(first[0].trim())));
+    const datePairs=daily && (keyedHead?dataHeads[0]==='日期':/^\d{4}[-/]/.test(first[0]?.trim() || ''));
+    const axis=dayHead?'day':explicit?(datePairs?'date':'day'):context.axis;
+    if (!explicit && !dayHead && !summary) startKey=normalizedAxis(startKey,axis==='date');
     const plan=[], seen=new Set();
     for (let r=header?1:0; r<cells.length; r++) {
       const line=cells[r].map(s=>s.trim()), values=named?line.slice(2):line;
@@ -900,13 +907,17 @@ const campaignEditor = (() => {
         stage=matches.length===1?matches[0]:!line[1] && variants.length===1?variants[0]:null;
       }
       if (!stage) throw Error(`第 ${r+1} 行未匹配当前车型和阶段，请核对粘贴范围`);
-      if (explicit && values.length!==2) throw Error(`第 ${r+1} 行应为${axisHead}和数量两列`);
+      if (explicit && values.length!==2) throw Error(`第 ${r+1} 行应为${datePairs?'日期':'日序'}和数量两列`);
       for (let c=explicit?1:0; c<values.length; c++) {
         if (!values[c]) continue;
         try {
-          const key=explicit?normalizedAxis(values[0],daily):summaryHead?dataHeads[c]:matrixKey(context,startKey,c);
-          if (explicit && context.filtered && context.columns.index(key)<0) throw Error('日期不在当前筛选范围内');
-          const item=pasteChange(stage,key,pastedCount(values[c]),explicit?(daily?'date':'day'):context.axis,
+          const key=dayHead?dayKeys[c]:explicit?normalizedAxis(values[0],datePairs):summaryHead?dataHeads[c]:matrixKey(context,startKey,c);
+          if (!key) throw Error('这一列没有对应的表头');
+          if (context.filtered && (explicit || dayHead)) {
+            const date=axis==='day'?offsetDate(stage.start,Number(key.slice(1))-1):key;
+            if (context.columns.index(date)<0) throw Error('日期不在当前筛选范围内');
+          }
+          const item=pasteChange(stage,key,pastedCount(values[c]),axis,
             !named && stage===context.rows[startRow]?sourceRow:null);
           const id=JSON.stringify([stage.model,stage.secondary,item.label]);
           if (seen.has(id)) throw Error('同一位置重复');
@@ -916,7 +927,7 @@ const campaignEditor = (() => {
         } catch(error) {throw Error(`第 ${r+1} 行第 ${c+(named?3:1)} 列（${stage.model}）：${error.message}`);}
       }
     }
-    return {changes:plan,needsStage:!named,needsStart:!explicit && !summaryHead};
+    return {changes:plan,needsStage:!named,needsStart:!explicit && !summaryHead && !dayHead};
   }
   function applyPaste(plan) {
     // Write physical coordinates before adding any dates or stage rows that could move them.

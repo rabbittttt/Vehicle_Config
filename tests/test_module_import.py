@@ -3,7 +3,6 @@ from io import BytesIO
 import unittest
 
 from openpyxl import Workbook, load_workbook
-from openpyxl.utils.datetime import to_excel
 
 from stage_workbook import (
     DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, module_import_edits, module_template,
@@ -17,6 +16,19 @@ def summary_cell(row, col, value):
 
 def daily_entry(stage, date, value):
     return dict(sheet=DAILY, model='测试车型', secondary=stage, date=date, value=value)
+
+
+def quantity_workbook(sheets):
+    book = Workbook()
+    book.remove(book.active)
+    for title, rows in sheets.items():
+        sheet = book.create_sheet(title)
+        for row in rows:
+            sheet.append(row)
+    raw = BytesIO()
+    book.save(raw)
+    book.close()
+    return raw.getvalue()
 
 
 def change_export(data, selection, changes):
@@ -38,6 +50,7 @@ class ModuleImportTests(unittest.TestCase):
             summary_cell(2, 1, '测试车型'), summary_cell(2, 2, '一期'), summary_cell(2, 3, '标准'),
             summary_cell(2, 26, 28), summary_cell(3, 1, '测试车型'), summary_cell(3, 2, '二期'),
             summary_cell(3, 3, '运动'), summary_cell(3, 26, 9),
+            summary_cell(2, 9, '2026-11-01'), summary_cell(3, 9, '2026-11-30'),
             daily_entry('一期', '2026-11-01', 8), daily_entry('一期', '2026-11-02', 6),
             daily_entry('二期', '2026-11-01', 12),
         ]
@@ -92,11 +105,15 @@ class ModuleImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'车型汇总 M2'):
             module_import_edits(self.data,bad,'schedule')
 
-    def test_reporting_daily_round_trip_preserves_other_dates_and_accepts_zero(self):
-        selection = {'sheets': [DAILY], 'models': ['一期'], 'dateFrom': '2026-11-02', 'dateTo': '2026-11-02'}
-        self.assert_import_matches_edits(export_workbook(self.data, selection), 'reporting', [])
-        raw = change_export(self.data, selection, [(DAILY, 'B2', 0)])
-        self.assert_import_matches_edits(raw, 'reporting', [daily_entry('一期', '2026-11-02', 0)])
+    def test_reporting_daily_rejects_calendar_quantities(self):
+        for rows in [
+            [['代际名','二级代际名','2026-11-02'],['测试车型','一期',0]],
+            [['代际名',datetime(2026,11,2),'二级代际名'],['测试车型',8,'一期']],
+            [['车型','发布阶段','日期','小订量'],['测试车型','一期','2026/11/02',0]],
+            [['车型','发布阶段','D1','2026-11-02'],['测试车型','一期',3,0]],
+        ]:
+            with self.subTest(header=rows[0]), self.assertRaisesRegex(ValueError,'D1'):
+                module_import_edits(self.data,quantity_workbook({DAILY:rows}),'reporting')
 
     def test_reporting_summary_ignores_schedule_fields_and_updates_selected_stage(self):
         selection = {'sheets': [SUMMARY], 'models': ['二期']}
@@ -108,43 +125,49 @@ class ModuleImportTests(unittest.TestCase):
         ])
         self.assert_import_matches_edits(raw, 'reporting', [summary_cell(3, 26, 0)])
 
-    def test_labelled_reporting_sheets_match_columns_and_dates_and_preserve_empty_cells(self):
-        book = Workbook()
-        sheet = book.active
-        sheet.title = DAILY
-        sheet.append(['小订量','日期','发布阶段','车型'])
-        for index, day in enumerate(('2026/11/2',datetime(2026,11,3),to_excel(datetime(2026,11,4)))):
-            sheet.append([index,day,'一期','测试车型'])
-        sheet.append([None,'待定','二期','测试车型'])
-        progress = book.create_sheet('小转大进度')
-        progress.append(['小转大量','车型','第几天','发布阶段'])
-        progress.append([4,'测试车型','D1','二期'])
-        progress.append([0,'测试车型',2,'二期'])
-        expected = [daily_entry('一期',f'2026-11-0{day}',day-2) for day in (2,3,4)]
-        expected += [dict(sheet=progress.title,model='测试车型',secondary='二期',day=day,value=qty)
-                     for day,qty in [(1,4),(2,0)]]
-        raw = BytesIO()
-        book.save(raw)
-        book.close()
-        self.assert_import_matches_edits(raw.getvalue(),'reporting',expected)
+    def test_day_columns_resolve_each_stage_start_and_preserve_empty_cells(self):
+        raw = quantity_workbook({
+            DAILY:[['车型','发布阶段','D2','D1','D3'],
+                   ['测试车型','一期',0,None,None],['测试车型','二期',4,6],['测试车型','一期',None,None,9]],
+            '小转大进度':[['代际名','二级代际名','D2','D1'],['测试车型','二期',0,4]],
+        })
+        expected = [daily_entry('一期','2026-11-02',0),daily_entry('一期','2026-11-03',9),
+                    daily_entry('二期','2026-12-01',4),daily_entry('二期','2026-11-30',6)]
+        expected += [dict(sheet='小转大进度',model='测试车型',secondary='二期',day=day,value=qty)
+                     for day,qty in [(2,0),(1,4)]]
+        self.assert_import_matches_edits(raw,'reporting',expected)
+        self.assertEqual(module_import_edits(apply_edits(self.data,expected),raw,'reporting'),[])
 
-    def test_labelled_reporting_rejects_ambiguous_or_incomplete_quantities(self):
-        for bad_row, problem in ((['测试车型','一期','2026-11-02',3],'匹配多条记录'),
-                                 (['测试车型','一期',None,0],'缺少日期'),
-                                 (['测试车型','一期','2026/11/31',2],'第 3 行'),
-                                 (['测试车型','一期','2026-11-04',1.5],'数量须为整数')):
-            with self.subTest(problem=problem):
-                book = Workbook()
-                sheet = book.active
-                sheet.title = DAILY
-                sheet.append(['车型','发布阶段','日期','小订量'])
-                sheet.append(['测试车型','一期','2026-11-02',2])
-                sheet.append(bad_row)
-                raw = BytesIO()
-                book.save(raw)
-                book.close()
-                with self.assertRaisesRegex(ValueError,problem):
-                    module_import_edits(self.data,raw.getvalue(),'reporting')
+    def test_daily_wide_rejects_invalid_or_ambiguous_quantities(self):
+        header = ['车型','发布阶段','D1','D2']
+        for rows, problem in [
+            ([header,['测试车型','一期',1],['测试车型','一期',2]], '重复|多条'),
+            ([['车型','发布阶段','D1','D1'],['测试车型','一期',2,3]], '重复'),
+            ([['车型','发布阶段','D0'],['测试车型','一期',3]], '日序'),
+            ([header,['测试车型','一期',None,1.5]], '整数'),
+            ([header,['不存在','一期',0]], '不存在|找不到|核对|未找到'),
+        ]:
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError,problem):
+                module_import_edits(self.data,quantity_workbook({DAILY:rows}),'reporting')
+
+    def test_daily_missing_start_only_blocks_nonblank_day_values(self):
+        data = apply_edits(self.data,[summary_cell(3,9,None)])
+        rows = [['代际名','二级代际名','D2'],['测试车型','二期',None]]
+        self.assertEqual(module_import_edits(data,quantity_workbook({DAILY:rows}),'reporting'),[])
+        rows[1][2] = 0
+        with self.assertRaisesRegex(ValueError,'开始日期|开始日'):
+            module_import_edits(data,quantity_workbook({DAILY:rows}),'reporting')
+
+    def test_daily_ambiguous_schedule_dates_cannot_locate_day_one(self):
+        # Old databases may contain two summary rows with the same stage identity.
+        data = self.data
+        rows = data['sheets'][0]['rows']
+        second_start = rows[1].copy()
+        second_start[8] = '2026-11-10'
+        rows.append(second_start)
+        raw = quantity_workbook({DAILY:[['车型','发布阶段','D1'],['测试车型','一期',3]]})
+        with self.assertRaisesRegex(ValueError,'多条|重复|唯一|冲突'):
+            module_import_edits(data,raw,'reporting')
 
     def test_review_template_preserves_backfill_until_a_different_total_is_entered(self):
         data = apply_edits(self.data,[summary_cell(2,9,'2026-11-01'),summary_cell(2,10,'2026-11-02')])
@@ -171,9 +194,9 @@ class ModuleImportTests(unittest.TestCase):
     def test_no_preorder_stage_cannot_receive_preorder_amounts_through_reporting_import(self):
         data = apply_edits(self.data,[summary_cell(2,9,'NA')])
         data = apply_edits(data,[summary_cell(2,16,88)])
-        self.assertEqual(module_import_edits(data,export_workbook(data),'reporting'),[])
+        self.assertEqual(module_import_edits(data,export_workbook(data,{'sheets':[SUMMARY]}),'reporting'),[])
         for name, cells in ((SUMMARY,[('C2',6)]),
-                            (DAILY,[('A3','测试车型'),('B3','一期'),('C3','2026/11/5'),('D3',1)])):
+                            (DAILY,[('A3','测试车型'),('B3','一期'),('C3',1)])):
             with self.subTest(name=name):
                 book = load_workbook(BytesIO(module_template('reporting',template_stages(data))))
                 sheet = book[name]
@@ -182,7 +205,7 @@ class ModuleImportTests(unittest.TestCase):
                 out = BytesIO()
                 book.save(out)
                 book.close()
-                with self.assertRaisesRegex(ValueError,'无小订阶段'):
+                with self.assertRaisesRegex(ValueError,'无小订'):
                     module_import_edits(data,out.getvalue(),'reporting')
 
     def test_labelled_progress_does_not_treat_a_vehicle_named_like_a_header_as_end_of_sheet(self):
@@ -205,11 +228,9 @@ class ModuleImportTests(unittest.TestCase):
             book = Workbook()
             daily = book.active
             daily.title = DAILY
-            daily.append(['代际名','2026-11-01','合计','二级代际名'])
-            daily.append(['测试车型',daily_value,'=BROKEN()','一期'])
+            daily.append(['代际名','D1','合计','二级代际名','D2'])
+            daily.append(['测试车型',daily_value,'=BROKEN()','一期',0])
             daily.append(['总计','=BROKEN()','=BROKEN()'])
-            daily.append(['代际名','2026-11-02','合计','二级代际名'])
-            daily.append(['测试车型',0,'=BROKEN()','一期'])
             progress = book.create_sheet(name)
             progress.append(['代际名','二级代际名','留资','总小订','D1'])
             progress.append(['测试车型','一期','=NOW()','=BROKEN()',progress_value])
@@ -235,7 +256,7 @@ class ModuleImportTests(unittest.TestCase):
         try:
             daily = book.active
             daily.title = DAILY
-            daily.append(['代际名','二级代际名','2026-11-02'])
+            daily.append(['代际名','二级代际名','D2'])
             daily.append(['测试车型','一期',3])
             sheet = book.create_sheet(SUMMARY)
             sheet.append(['内部注记','产品档位'])
@@ -259,16 +280,16 @@ class ModuleImportTests(unittest.TestCase):
         finally:
             book.close()
 
-    def test_duplicate_daily_observations_only_accept_unchanged_values(self):
-        data = empty_workbook()
+    def test_daily_quantities_require_an_unambiguous_target_record(self):
+        data = self.data
         daily = next(sheet for sheet in data['sheets'] if sheet['name'] == DAILY)
         daily['rows'] = [['代际名', '2026-11-01', '合计', '二级代际名'],
                          ['测试车型', 8, 8, '一期'], ['测试车型', 12, 12, '一期']]
-        self.assertEqual(module_import_edits(data, export_workbook(data), 'reporting'), [])
-        for changed in (16, 12):
-            with self.subTest(changed=changed):
-                raw = change_export(data, {}, [(DAILY, 'B2', changed)])
-                with self.assertRaisesRegex(ValueError, '2026-11-01.*匹配多条记录'):
+        daily['headerRows'] = [1]
+        for quantity in (8,16):
+            with self.subTest(quantity=quantity):
+                raw = quantity_workbook({DAILY:[['车型','发布阶段','D1'],['测试车型','一期',quantity]]})
+                with self.assertRaisesRegex(ValueError, '多条|重复|唯一'):
                     module_import_edits(data, raw, 'reporting')
 
 

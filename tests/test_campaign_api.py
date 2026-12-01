@@ -281,17 +281,19 @@ class CampaignApiTests(unittest.TestCase):
         template('schedule')  # The saved vehicle must not appear in a new template.
 
         report = template('reporting')
-        self.assertEqual(set(report.sheetnames), {SUMMARY,DAILY,*PROGRESS_FIELDS} - {GROSS})
+        self.assertEqual(report.sheetnames,[SUMMARY,DAILY,*(name for name in PROGRESS_FIELDS if name!=GROSS)])
         self.assertTrue(all(tuple(cell.value for cell in sheet[2][:2])==('车型甲','阶段一') for sheet in report))
-        self.assertEqual(report[DAILY]['C1'].value,'日期')
-        report[DAILY]['C2'] = datetime(2026,11,7)
-        report[DAILY]['D2'] = 0
+        for sheet in report:
+            self.assertEqual(sheet.freeze_panes,'C2')
+            if sheet.title!=SUMMARY:
+                self.assertEqual([cell.value for cell in sheet[1]], [*SUMMARY_FIELDS[:2],*[f'D{n}' for n in range(1,71)]])
+        self.assertIn('小订开始日期', report[DAILY]['C1'].comment.text)
+        report[DAILY]['H2'] = 0  # D6 with a 2 November preorder start
         for name in set(PROGRESS_FIELDS)-{GROSS}:
-            self.assertEqual(report[name]['C1'].value,'第几天')
-            report[name]['C2'],report[name]['D2'] = 1,5
+            report[name]['C2'] = 5
         review = report[SUMMARY]
         columns = list(next(review.values))
-        self.assertEqual(columns, ['车型','发布阶段',*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
+        self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
         review.cell(2,columns.index('首销期锁单')+1,7)
         state = fill_and_save('reporting',report)
         sheets = {item['name']:item['rows'] for item in state['sheets']}

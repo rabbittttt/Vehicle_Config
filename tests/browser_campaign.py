@@ -574,21 +574,22 @@ def check_grid_paste(browser):
         block = '0\t\t9\r\n3\t4\t5\r\n'
         expect(anchor).to_have_attribute('data-axis', '2026-11-05')
         preview = page.get_by_role('dialog', name='粘贴预览')
-        heading = '车型\t发布阶段\t日期\t小订量\n'
+        heading = '代际名\t二级代际名\tD2\tD1\n'
         search = page.locator('#search')
         search.fill('车型甲')
         expect(second).to_have_count(0)
-        paste(anchor, heading + '车型乙\t\t2026/11/8\t333')
+        paste(anchor, heading + '车型乙\t\t\t333')
         expect(page.locator('#error-notice')).to_contain_text('第 2 行')
         expect(preview).to_be_hidden()
         expect(page.locator('#save')).to_be_disabled()
         search.fill('')
         expect(second).to_be_visible()
-        paste(anchor, heading + '车型甲\t首发\t2026/11/1\t51')
+        paste(anchor, heading + '车型甲\t首发\t\t51\n车型乙\t\t8\t')
         expect(preview).to_contain_text('首发')
         confirm(page)
         stage.select_option('首发')
         expect(anchor).to_have_text('51')
+        expect(report_cell(second,'D2')).to_have_text('8')
         page.locator('#undo').click()
         expect(anchor).to_have_text('50')
         stage.select_option('焕新')
@@ -627,7 +628,7 @@ def check_grid_paste(browser):
         expect(report_cell(first,'D2')).to_have_text('4')
         expect(report_cell(second,'D1')).to_have_text('0')
         expect(report_cell(second,'D3')).to_have_text('13')
-        paste(report_cell(second,'D1'), '第几天\t直接大定量\nD2\t11')
+        paste(report_cell(second,'D1'), '代际名\t二级代际名\tD3\tD2\n车型乙\t\t\t11')
         confirm(page)
         expect(report_cell(second,'D2')).to_have_text('11')
         view(page, 'businessTotals')
@@ -718,16 +719,20 @@ def check_review_backfill(browser):
 def check_module_imports(browser):
     from datetime import date
 
-    def filled_template(page, filename, sheet, values, expected_headers=None):
+    def filled_template(page, filename, sheet, values, reporting=False):
         with page.expect_download() as received:
             page.locator('#template').click()
         assert received.value.suggested_filename == filename
         book = load_workbook(BytesIO(Path(received.value.path()).read_bytes()))
         try:
-            if expected_headers:
+            if reporting:
                 assert book.active.title == sheet
-                assert [cell.value for cell in book[sheet][1]] == expected_headers
+                assert set(book.sheetnames) == {'车型汇总','小订by天','小订期退订进度','小转大进度','直接大定进度','首销期退订进度'}
+                for title in set(book.sheetnames) - {'车型汇总'}:
+                    headers = [cell.value for cell in book[title][1]]
+                    assert headers[:5] == ['代际名','二级代际名','D1','D2','D3']
                 assert book[sheet]['A2'].value == '导入车型'
+                assert book[sheet]['A3'].value == '另一车型'
                 assert book[sheet]['C2'].value is None
             for address, value in values.items():
                 book[sheet][address] = value
@@ -737,11 +742,14 @@ def check_module_imports(browser):
         finally:
             book.close()
 
-    def upload(page, raw, filename='局部导出.xlsx'):
+    def upload(page, raw, filename='局部导出.xlsx', expected_error=None):
         with page.expect_file_chooser() as chooser:
             page.get_by_role('button', name='导入', exact=True).click()
         chooser.value.set_files({'name':filename,'mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':raw})
-        expect(page.get_by_role('heading',name='导入预览')).to_be_visible()
+        if expected_error:
+            expect(page.locator('#error-notice')).to_contain_text(expected_error)
+        else:
+            expect(page.get_by_role('heading',name='导入预览')).to_be_visible()
 
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -756,7 +764,9 @@ def check_module_imports(browser):
         page.locator('#cancel').click()
         expect(page.locator('#content')).not_to_contain_text('导入车型')
         schedule_template = '车型与日程-导入模板.xlsx'
-        raw = filled_template(page, schedule_template, '车型汇总', {'A2':'导入车型', 'C2':'模板档位'})
+        raw = filled_template(page, schedule_template, '车型汇总', {
+            'A2':'导入车型', 'C2':'模板档位', 'I2':date(2026,11,26),
+            'A3':'另一车型', 'B3':'首发', 'I3':date(2026,11,30)})
         upload(page, raw, schedule_template)
         confirm(page)
         expect(page.locator('#content')).to_contain_text('导入车型')
@@ -764,12 +774,11 @@ def check_module_imports(browser):
         tab(page, 'reporting')
         view(page, 'dailyOrders')
         raw = export_workbook(data, {'sheets':['小订by天'],'dateFrom':'2026-11-26'})
-        upload(page, raw)
-        expect(page.locator('#dialog-body')).to_contain_text('小订by天')
-        page.locator('#cancel').click()
+        upload(page, raw, expected_error='D1')
+        expect(page.get_by_role('heading',name='导入预览')).to_have_count(0)
         reporting_template = '小订首销填报-导入模板.xlsx'
         raw = filled_template(page, reporting_template, '小订by天',
-                              {'C2':date(2026,11,26), 'D2':0}, ['车型','发布阶段','日期','小订量'])
+                              {'C2':0, 'D3':3}, reporting=True)
         upload(page, raw, reporting_template)
         confirm(page)
         # The reporting import previews against the unsaved stage and can be undone separately.
@@ -786,7 +795,14 @@ def check_module_imports(browser):
         saved = {s['name']: s for s in campaign.get()['sheets']}
         assert saved['车型汇总']['rows'][1][:3] == ['导入车型', None, '模板档位']
         daily = saved['小订by天']
-        assert daily['rows'][1][daily['rows'][0].index('2026-11-26')]==0
+        records = {}
+        for n,row in enumerate(daily['rows'],1):
+            if n in daily['headerRows']:
+                headers = row
+            elif row:
+                records[row[0]] = dict(zip(headers,row))
+        assert records['导入车型']['2026-11-26']==0
+        assert records['另一车型']['2026-12-01']==3
         page.close()
 
 
