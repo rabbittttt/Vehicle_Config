@@ -150,6 +150,7 @@ function renderKeepingScroll() {
   if(selector)$('#content')?.querySelector(selector)?.focus({preventScroll:true});
   if(top||left)$('#content .scroll')?.scrollTo(left,top);
 }
+// Campaign names start in schedule order. Keep that order when appending models from other sources.
 function allProductNames() {
   const profileNames=typeof productProfiles==='undefined'?[]:productProfiles.modelNames();
   return [...new Set([...campaignEditor.modelNames(),...orderRules.modelNames(),...profileNames])];
@@ -207,7 +208,7 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   notice();
   render();
   revealView();
-  if(view==='rivals' && !orderRules.ready()) return run(async()=>{
+  if(isProfileView() && !orderRules.ready()) return run(async()=>{
     if (!productProfiles.ready()) await productProfiles.load();
     await orderRules.load(); render();
   },'正在读取车型…');

@@ -8,7 +8,7 @@ from catalog import Conflict, now
 
 EMPTY = {'benefits': [], 'rivals': []}
 FIELDS = {
-    'benefits': ('model', 'name', 'version', 'start', 'end', 'details'),
+    'benefits': ('model', 'version', 'start', 'end', 'details'),
     'rivals': ('name', 'version', 'price'),
 }
 
@@ -22,19 +22,25 @@ def validate(data):
             raise ValueError('车型资料条数无效')
         ids, names = set(), set()
         for row in rows:
+            if not isinstance(row, dict):
+                raise ValueError('资料字段不完整')
             keys = {'id', *fields}
             if table == 'rivals':
                 keys.add('models')
-            if not isinstance(row, dict) or row.keys() != keys:
+            elif 'name' in row:
+                keys.add('name')  # Older benefit snapshots may contain a title.
+            if row.keys() != keys:
                 raise ValueError('资料字段不完整')
-            for field in ('id', *fields):
+            for field in keys - {'models'}:
                 value = row[field]
                 if not isinstance(value, str) or len(value) > (4000 if field == 'details' else 256) or value != value.strip():
                     raise ValueError('资料字段内容无效')
-            if not row['id'] or row['id'] in ids or not row['name']:
-                raise ValueError('名称不能为空，记录编号须唯一')
+            if not row['id'] or row['id'] in ids:
+                raise ValueError('记录编号不能为空或重复')
             ids.add(row['id'])
             if table == 'benefits':
+                if not (row['details'] or row.get('name')):
+                    raise ValueError('请填写权益内容')
                 if not row['model'] or not row['start']:
                     raise ValueError('请选择适用车型和生效日期')
                 for field in ('start', 'end'):
@@ -43,6 +49,8 @@ def validate(data):
                 if row['end'] and row['start'] > row['end']:
                     raise ValueError('结束日期不能早于生效日期')
             else:
+                if not row['name']:
+                    raise ValueError('请填写竞品名称')
                 key = (row['name'].casefold(), row['version'].casefold())
                 if key in names:
                     raise ValueError('该竞品车型和版本已存在，请直接关联')

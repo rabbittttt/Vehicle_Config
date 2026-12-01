@@ -18,6 +18,10 @@ def check_header_actions(page, tab):
     assert all(box['y'] <= center_y <= box['y'] + box['height'] for box in boxes), tab
     assert all(left['x'] + left['width'] <= right['x'] + 1 for left, right in zip(boxes, boxes[1:])), tab
     assert boxes[0]['x'] >= 0 and boxes[-1]['x'] + boxes[-1]['width'] <= page.viewport_size['width'] + 1, tab
+    reference = actions.first.evaluate("b => [b.offsetHeight, getComputedStyle(b).borderRadius, getComputedStyle(b).fontSize]")
+    for button in page.locator('#actions > button:visible').all():
+        actual = button.evaluate("b => [b.offsetHeight, getComputedStyle(b).borderRadius, getComputedStyle(b).fontSize]")
+        assert actual == reference, (tab, button.inner_text(), actual, reference)
     if page.viewport_size['width'] > 700:
         nav = page.locator('header nav').bounding_box()
         assert nav['y'] <= center_y <= nav['y'] + nav['height'], tab

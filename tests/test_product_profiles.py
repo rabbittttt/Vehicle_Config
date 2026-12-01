@@ -30,3 +30,15 @@ class ProductProfilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 save(store.connect, duplicate, current['revision'], '维护人', True)
             self.assertEqual(read(store.connect), current)
+
+    def test_new_benefit_has_content_only_and_old_title_still_loads(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            new = dict(id='new',model='甲',version='',start='2026-01-01',end='',details='终身质保')
+            legacy = {**new,'id':'old','details':'','name':'首销礼'}
+            data = {'benefits':[new,legacy],'rivals':[]}
+            save(store.connect, data, 0, '验收', True)
+            self.assertEqual(read(store.connect)['published'], data)
+            with self.assertRaisesRegex(ValueError, '请填写权益内容'):
+                save(store.connect, {'benefits':[{**new,'details':''}],'rivals':[]}, 1, '验收', True)
+            self.assertEqual(read(store.connect)['published'], data)
