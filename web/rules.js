@@ -125,18 +125,6 @@ const orderRules = (() => {
     accept(await api('rules/state'));
   }
 
-  function reload() {
-    const refresh = async () => {
-      await load();
-      notice();
-    };
-    if (isDirty()) {
-      modal('放弃未保存的规则修改？', '<div class="selection-summary">重新载入已保存的脚本规则草稿</div>', refresh, '重新载入草稿');
-    } else {
-      run(refresh);
-    }
-  }
-
   function change(next, redraw = true) {
     const before = JSON.stringify(draft);
     const after = JSON.stringify(next);
@@ -508,6 +496,6 @@ const orderRules = (() => {
 
   return {
     titles, modelNames, yearNames, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
-    handleClick, save, preparePublish, reload, syncFromScript, undo, redo, openExport, template, importFiles,
+    handleClick, save, preparePublish, syncFromScript, undo, redo, openExport, template, importFiles,
   };
 })();

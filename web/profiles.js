@@ -60,10 +60,6 @@ const productProfiles = (() => {
     if (isProfileView()) renderKeepingScroll(); else flags();
   }
   async function load() { accept(await api('profiles/state')); }
-  function reload() {
-    if (dirty()) modal('放弃未保存的车型资料修改？','',load,'重新载入草稿');
-    else run(load);
-  }
   function change(key, rows) {
     const next={...draft,[key]:rows};
     if (same(next,draft)) return;
@@ -296,6 +292,6 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,reload,save:()=>write('save'),preparePublish,
+  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
 })();

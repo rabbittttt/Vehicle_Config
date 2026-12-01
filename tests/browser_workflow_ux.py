@@ -10,9 +10,12 @@ from campaign_store import CampaignStore
 
 def check_header_actions(page, tab):
     actions = page.locator('header .top-actions :is(#template, #import, #export, #data-tools):visible')
-    expected = ['data-tools'] if tab == 'history' else ['template', 'import', 'export', 'data-tools']
+    expected = ['template', 'import', 'export', 'data-tools']
     expect(actions).to_have_count(len(expected))
     assert actions.evaluate_all('buttons => buttons.map(button => button.id)') == expected
+    if tab == 'history':
+        for name in ('template', 'import', 'export'):
+            expect(page.locator('#'+name)).to_be_disabled()
     boxes = [button.bounding_box() for button in actions.all()]
     center_y = boxes[0]['y'] + boxes[0]['height'] / 2
     assert all(box['y'] <= center_y <= box['y'] + box['height'] for box in boxes), tab
@@ -135,6 +138,88 @@ def test_editor(browser):
         page.close()
 
 
+def test_reload_drafts(browser):
+    with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
+        campaign = CampaignStore(store.root)
+        campaign.save(0, [dict(sheet="车型汇总", row=2, col=1, value="问界 M9 2026款")], "验收", publish=True)
+        page = browser.new_page(viewport={"width": 1120, "height": 820})
+        page.route("**/api/session", lambda route: route.fulfill(status=503, json={"error":"会话暂不可用"}), times=1)
+        page.goto(url)
+        reload_button = page.locator("footer #reload")
+        expect(page.locator("#error-notice")).to_have_text("会话暂不可用")
+        reload_button.click()
+        ready(page)
+        expect(page.locator("#content")).to_contain_text("问界 M9 2026款")
+
+        add_vehicle(page)
+        switch_view(page, "schedule", "rivals")
+        rival = page.get_by_label("问界 M9的竞品车型", exact=True)
+        rival.fill("待定竞品")
+        switch_view(page, "generation", "gen_names")
+        page.locator('[data-rule-action="edit"]').click()
+        page.locator('[name="target"]').fill("待定代际名")
+        page.locator("#confirm").click()
+        ready(page)
+
+        def prompt(group):
+            reload_button.click()
+            dialog = page.get_by_role("dialog", name="放弃未保存的修改？")
+            expect(dialog).to_contain_text(group)
+            expect(dialog.get_by_role("button", name="取消", exact=True)).to_be_focused()
+            return dialog
+
+        switch_view(page, "schedule", "benefits")
+        dialog = prompt("购车权益与竞品车型")
+        dialog.get_by_role("button", name="取消", exact=True).click()
+        switch_view(page, "schedule", "rivals")
+        expect(rival).to_have_value("待定竞品")
+        for tab, view, group in [
+            ("schedule", "benefits", "购车权益与竞品车型"),
+            ("options", "battery_rules", "代际规则、电池与选配"),
+            ("reporting", "dailyOrders", "车型与日程、小订首销填报"),
+        ]:
+            switch_view(page, tab, view)
+            expect(page.locator("#save")).to_be_enabled()
+            dialog = prompt(group)
+            dialog.get_by_role("button", name="放弃修改并载入").click()
+            expect(dialog).to_be_hidden()
+            expect(page.locator("#notice")).to_have_text("已重新载入草稿")
+            expect(page.locator("#save")).to_be_disabled()
+        switch_view(page, "schedule", "rivals")
+        expect(rival).to_have_value("")
+        switch_view(page, "generation", "gen_names")
+        expect(page.locator("#content")).not_to_contain_text("待定代际名")
+        switch_view(page, "schedule", "schedule")
+        expect(page.locator("#content")).not_to_contain_text("未保存车型甲")
+
+        button_during_request = []
+        def observe_reload(route):
+            button_during_request.append((reload_button.is_visible(), reload_button.is_disabled()))
+            route.continue_()
+        page.route("**/api/campaign/state", observe_reload, times=1)
+        reload_button.click()
+        ready(page)
+        assert button_during_request == [(True, True)]
+
+        page.set_viewport_size({"width": 320, "height": 740})
+        for tab, view in [("schedule","schedule"), ("schedule","benefits"), ("schedule","rivals"),
+                          ("reporting","dailyOrders"), ("generation","gen_names"), ("options","battery_rules")]:
+            switch_view(page, tab, view)
+            expect(reload_button).to_have_accessible_name("重新载入草稿")
+            expect(reload_button).to_be_in_viewport(ratio=1)
+            expect(reload_button).to_be_enabled()
+        switch_view(page, "history")
+        expect(reload_button).to_have_accessible_name("刷新记录")
+        expect(reload_button).to_be_in_viewport(ratio=1)
+        expect(page.locator("#content")).to_contain_text("验收")
+        draft = rules.get()["draft"]
+        draft["data"]["gen_names"][0]["target"] = "刚保存的代际"
+        rules.save(draft["data"], draft["revision"], "另一位维护人")
+        reload_button.click()
+        expect(page.locator("#content")).to_contain_text("另一位维护人")
+        page.close()
+
+
 def test_global_tools(browser):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, source):
         original = rules.get()["draft"]
@@ -247,6 +332,8 @@ def test_readonly(browser):
         page.goto(url)
         ready(page)
         expect(page.locator("#status")).to_contain_text("只读")
+        page.get_by_role("button", name="重新载入草稿", exact=True).click()
+        expect(page.locator("#notice")).to_have_text("已重新载入草稿")
         page.locator("#data-tools").click()
         expect(page.locator("#reload-rules")).to_be_hidden()
         page.get_by_role("button", name="运行路径").click()
@@ -265,7 +352,8 @@ def test_readonly(browser):
         switch_view(page, "history")
         for source_name in ("日程与填报", "脚本规则"):
             expect(page.get_by_role("cell", name=source_name)).to_be_visible()
-        page.get_by_role("button", name="查看差异").click()
+        rules_record = page.get_by_role("row").filter(has=page.get_by_role("cell", name="脚本规则"))
+        rules_record.get_by_role("button", name="查看差异").click()
         expect(page.locator("#dialog")).to_contain_text("历史名称")
         expect(page.get_by_role("button", name="恢复到编辑区")).to_have_count(0)
         expect(page.locator("#cancel")).to_have_text("关闭")
@@ -386,6 +474,7 @@ if __name__ == "__main__":
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="msedge")
         test_editor(browser)
+        test_reload_drafts(browser)
         test_global_tools(browser)
         test_publication_retry(browser)
         test_publication_retry(browser, lose_campaign_response=True)

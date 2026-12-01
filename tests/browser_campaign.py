@@ -702,7 +702,8 @@ def check_concurrent_editors(browser):
             page.locator('#data-tools').click()
             page.get_by_label('维护人', exact=True).fill(owner)
             page.locator('#data-tools').click()
-            expect(page.locator('#reload')).to_be_hidden()
+            expect(page.locator('#reload')).to_be_enabled()
+            expect(page.locator('#reload')).to_be_visible()
             expect(page.locator('#save')).to_be_visible()
             expect(page.locator('#publish')).to_be_visible()
 
@@ -724,7 +725,7 @@ def check_concurrent_editors(browser):
         expect(second.locator('#content')).to_contain_text('原能源')
         tab(second, 'reporting')
         view(second, 'dailyOrders')
-        expect(second.locator('#reload')).to_be_hidden()
+        expect(second.locator('#reload')).to_be_visible()
         row = report_row(second, model)
         expect(report_cell(row, 'D3')).to_have_text('3')
         edit_daily(second, [(dates[0],0), (dates[1],8)])
@@ -774,6 +775,9 @@ def check_concurrent_editors(browser):
         expect(self_view).to_contain_text('原能源')
         expect(self_view).not_to_contain_text('甲的新能')
         assert campaign.published()['sheets'][0]['rows'][1][2:6] == ['乙档位','甲的新能源','乙发布','下午']
+        second.locator('#reload').click()
+        expect(second.locator('#notice')).to_have_text('已重新载入草稿')
+        expect(self_view).to_contain_text('甲的新能源')
         tab(second, 'generation')
         expect(second.locator('#reload')).to_have_text('重新载入草稿')
         expect(second.locator('#reload')).to_be_visible()

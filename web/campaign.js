@@ -42,10 +42,6 @@ const campaignEditor = (() => {
     else flags();
   }
   async function load() { accept(await api('campaign/state')); }
-  function reload() {
-    if (isDirty()) modal('放弃未保存的车型日程与填报修改？','<p>将重新读取已保存的草稿。</p>', load, '重新载入草稿');
-    else run(load);
-  }
   async function apply(changes) {
     if (!changes.length) return;
     const next = edits.concat(changes);
@@ -1029,5 +1025,5 @@ const campaignEditor = (() => {
   }
   return {ready,isDirty,reportMetrics,modelNames,reportStages,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(true),redo:()=>step(false),
-    render:renderView,load,reload,hasPendingProjection,handle,save,preparePublish,openExport,importFiles,importModule};
+    render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,importFiles,importModule};
 })();

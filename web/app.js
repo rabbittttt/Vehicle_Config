@@ -99,8 +99,9 @@ function flags() {
   $('#undo').disabled=readonly || history || !editor.canUndo();
   $('#redo').disabled=readonly || history || !editor.canRedo();
   updateDraftStatus();
-  $('#reload').hidden=isCampaignView() && (busy || (Boolean(csrf) && ready && !campaignEditor.hasPendingProjection()));
-  setText($('#reload'),tab==='history'?'刷新记录':'重新载入草稿');
+  $('#reload').disabled=busy;
+  if (csrf) setText($('#reload'),history?'刷新记录':'重新载入草稿');
+  else if (!busy) setText($('#reload'),'重新连接');
   document.body.setAttribute('aria-busy',String(busy));
   if(busy) document.querySelectorAll('button,input,select,textarea').forEach(e=>{e.dataset.requestDisabled=String(e.disabled);e.disabled=true;});
 }
@@ -298,8 +299,9 @@ function paginator(total, rowsPerPage=pageSize) {
   return [(page-1)*rowsPerPage,page*rowsPerPage];
 }
 let historyRequest=0;
-async function renderHistory(search=searchValue()) {
+async function renderHistory(search=searchValue(),notifyRefresh=false) {
   const request=++historyRequest, requestedView=view;
+  if (notifyRefresh) notice();
   const content=$('#content');
   content.setAttribute('aria-busy','true');
   if(content.dataset.historyView!==requestedView) {
@@ -323,6 +325,7 @@ async function renderHistory(search=searchValue()) {
     });
     const empty=search?'<strong>没有匹配的变更记录</strong><button data-clear>清空搜索</button>':'<strong>暂无变更记录</strong>';
     content.innerHTML=rows.length?`<div class="scroll"><table><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
+    if (notifyRefresh) notice('已刷新变更记录');
   } catch(error) {
     if(request!==historyRequest || view!==requestedView)return;
     $('#count').textContent='';
@@ -540,7 +543,19 @@ $('#save').onclick=()=>{
 };
 $('#error-detail').onclick=()=>modal('操作未完成',`<p class="error">${esc($('#error-notice').textContent)}</p>`);
 $('#publish').onclick=()=>run(()=>reviewPublication(),'正在核对发布差异…');
-$('#reload').onclick=()=>!csrf?run(start):tab==='history'?render():activeEditor().reload();
+$('#reload').onclick=()=>{
+  if (!csrf) return run(async()=>{await start(); notice('已重新连接');},'正在连接…');
+  if (tab==='history') return run(()=>renderHistory(searchValue(),true),'正在刷新记录…');
+  const editor=activeEditor();
+  const load=async()=>{
+    await editor.load();
+    notice(editor===campaignEditor && editor.hasPendingProjection()?'草稿已载入，报表数据仍待同步':'已重新载入草稿');
+  };
+  if (!editor.isDirty()) return run(load,'正在重新载入草稿…');
+  const group=publishGroups.find(group=>group.editor===editor);
+  modal('放弃未保存的修改？',`<p>「${esc(group.title)}」将恢复到最近保存的草稿。</p>`,load,'放弃修改并载入');
+  $('#cancel').focus();
+};
 $('#undo').onclick=()=>activeEditor().undo();
 $('#redo').onclick=()=>activeEditor().redo();
 $('#export').onclick=()=>{
