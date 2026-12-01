@@ -16,6 +16,13 @@ def check_shared_header(page):
         page.set_viewport_size({"width":width, "height":900})
         if width == 390:
             page.locator(".mobile-filter-toggle").click()
+        # Measure both controls in the same layout frame, after the breakpoint switch.
+        page.wait_for_function("""width => {
+            const brand = document.querySelector('#brand').getBoundingClientRect();
+            const model = document.querySelector('#model').getBoundingClientRect();
+            return innerWidth === width && brand.width > 0 && model.width > 0 &&
+                   brand.right <= model.left;
+        }""", arg=width)
         reference = None
         for tab in page.locator("header [data-tab]").all():
             tab.click()
@@ -26,8 +33,10 @@ def check_shared_header(page):
                 ready(page)
                 for item in controls.all():
                     expect(item).to_be_visible()
-                positions = [(round(box["x"]), round(box["y"])) for box in
-                             (item.bounding_box() for item in controls.all())]
+                positions = controls.evaluate_all("""items => items.map(item => {
+                    const box = item.getBoundingClientRect();
+                    return [Math.round(box.x), Math.round(box.y)];
+                })""")
                 if reference is None:
                     reference = positions
                 assert positions == reference, (width, tab.inner_text(), positions, reference)
@@ -67,7 +76,7 @@ def check(browser):
             rivals = [dict(id=key, name=key, version="", price="", models=[name])
                       for key, name in [("竞品甲",m9), ("竞品乙",m9_ultra), ("竞品丙","享界 S9T")]]
             save_profiles(campaign.connect, {"benefits":benefits, "rivals":rivals}, 0, "权益验收", False)
-            page = browser.new_page(viewport={"width":1440, "height":900})
+            page = browser.new_page(viewport={"width":1440, "height":900}, reduced_motion="reduce")
             page.goto(url)
             ready(page)
             check_shared_header(page)
@@ -76,7 +85,6 @@ def check(browser):
             expect(brand).to_have_value("")
             brands = brand.locator("option").all_text_contents()
             assert set(brands) == {"全部品牌", "问界", "智界", "享界", "尊界", "尚界", "其他"}
-            assert brand.bounding_box()["x"] < model.bounding_box()["x"]
             page.locator("[data-view=benefits]").click()
             assert brand.locator("option").all_text_contents() == brands
             assert "2029款" in year.locator("option").all_text_contents()
@@ -156,7 +164,6 @@ def check(browser):
             page.locator(".mobile-filter-toggle").click()
             expect(brand).to_be_in_viewport()
             expect(model).to_be_in_viewport()
-            assert brand.bounding_box()["x"] < model.bounding_box()["x"]
             brand.select_option(label="其他")
             expect(content).to_contain_text(other)
             expect(content).not_to_contain_text(s7)
