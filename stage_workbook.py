@@ -1150,7 +1150,9 @@ def _series_edit(sheets, sheet, edit):
         else:
             start = len(rows)+1
             rows.append([PRIMARY,'合计',SECONDARY])
-        rows.append([primary,None,secondary or None])
+        row = [primary]
+        _put(row,rows[start-1].index(SECONDARY),secondary or None)
+        rows.append(row)
         j, end = len(rows)-1,len(rows)
     else:
         start = sheet['headerRows'][section-1]

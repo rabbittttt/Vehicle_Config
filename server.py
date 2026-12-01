@@ -274,8 +274,9 @@ def main():
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
     store=Store(root);rules=RuleStore(root,source);server=make_server(store,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
-    print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
-    try:server.serve_forever()
+    try:
+        print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
+        server.serve_forever()
     except KeyboardInterrupt:pass
     finally:server.server_close();store.db.close();lock.close()
 if __name__=='__main__':main()
