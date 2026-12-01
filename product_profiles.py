@@ -16,7 +16,7 @@ FIELDS = {
 MODEL_YEAR = re.compile(r'(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])')
 BRAND = re.compile(r'^(问界|智界|享界|尊界|尚界)\s*(.*)$')
 MODEL_CODE = re.compile(
-    r'(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*)'
+    r'(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*|rx)'
     r'(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*',
     re.IGNORECASE | re.ASCII,
 )

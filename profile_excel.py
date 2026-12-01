@@ -107,8 +107,10 @@ def import_rows(scope, file):
                     value = value.date()
                 values.append(value.isoformat() if isinstance(value,date) else str(value).strip() if value is not None else '')
             if i == 1:
-                if tuple(values) == headers or (scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS):
-                    fields = BENEFIT_FIELDS if scope == 'benefits' else ('model','rivals')
+                if tuple(values) == headers:
+                    fields = BENEFIT_FIELDS if scope == 'benefits' else ('series','rivals')
+                elif scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS:
+                    fields = ('model','rivals')
                 elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
                     fields = LEGACY_BENEFIT_FIELDS
                 else:
@@ -201,14 +203,14 @@ def preview(scope, file, data, models):
             for m in r['models']:
                 existing.setdefault(m, {})[r['name'].casefold()] = r['name']
         for i,record in import_rows(scope,file):
-            model = record['model']
+            model = record['series'] if 'series' in record else record['model']
             names = rival_names(record['rivals'])
             if not names:
                 continue
             members = series_members(model)
             if any(series not in allowed for series in members):
                 raise ValueError(f'第 {i} 行车型不存在：{model}')
-            if len(members) == 1 and model == members[0]:
+            if 'series' in record and len(members) == 1 and model == members[0]:
                 explicit.add(members[0])
             for series in members:
                 add_rival_names(targets, series, names)

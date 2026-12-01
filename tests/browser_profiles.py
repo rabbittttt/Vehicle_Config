@@ -22,7 +22,7 @@ def check(browser):
         campaign = CampaignStore(store.root)
         combined='尚界 Z7&Z7T 2026款'
         models=['车型乙 2027款','车型甲 2026款','问界 M9 2025款','问界 M9 Ultra 2026款','问界 M9 2027款',
-                combined,'尚界 Z7 2027款']
+                combined,'尚界 Z7 2027款','智界RX 2027款','智界 RX 2028款']
         campaign.save(0, [dict(sheet='车型汇总',row=i,col=1,value=name)
                           for i,name in enumerate(models,2)], '验收', publish=True)
         page = browser.new_page()
@@ -59,7 +59,8 @@ def check(browser):
         assert schedule_order==models
         page.get_by_role('button',name='竞品车型',exact=True).click()
         families=content.locator('tbody th').all_text_contents()
-        assert families[:5]==['车型乙','车型甲','问界 M9','尚界 Z7','尚界 Z7T']
+        assert families[:6]==['车型乙','车型甲','问界 M9','尚界 Z7','尚界 Z7T','智界 RX']
+        assert '智界RX' not in families
         assert '尚界 Z7&Z7T' not in families
         assert len(families)==len(set(families))
         assert all('202' not in family for family in families)

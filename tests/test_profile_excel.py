@@ -20,6 +20,19 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_legacy_model_header_adds_to_same_named_series_but_new_header_can_replace(self):
+        existing = {'benefits':[], 'rivals': [
+            dict(id='legacy', name='往年竞品', version='', price='', models=['智界RX 2025款'])]}
+        source = [['智界 RX','新竞品']]
+        old_file = legacy_file('竞品车型', ['车型','竞品车型'], source)
+        legacy = preview('rivals', old_file, existing, ['智界RX'])
+        self.assertEqual(legacy['changes'], [['智界 RX','往年竞品','往年竞品、新竞品']])
+        self.assertEqual([row['models'] for row in legacy['rows']], [['智界 RX'],['智界 RX']])
+        new_file = {'raw':workbook('rivals', source)}
+        modern = preview('rivals', new_file, existing, ['智界RX'])
+        self.assertEqual(modern['changes'], [['智界 RX','往年竞品','新竞品']])
+        self.assertEqual([row['models'] for row in modern['rows']], [[],['智界 RX']])
+
     def test_rival_import_merges_model_years_and_export_has_one_row_per_series(self):
         old_rows = [
             ['问界 M9 2024款', '外部甲、外部乙'],

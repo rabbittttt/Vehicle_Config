@@ -213,10 +213,6 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   content.removeAttribute('aria-busy');
   tab=nextTab;
   view=nextView;
-  if (view==='rivals' && model) {
-    const series=productProfiles.seriesMembers(model);
-    rivalSeries=series.length===1?series[0]:'';
-  }
   page=1;
   $('#search').value=searchValue();
   notice();
@@ -514,7 +510,13 @@ $('#clear-filters').onclick=clearSearch;
 $('#brand').onchange=e=>{brand=e.target.value;page=1;render();};
 $('#model').onchange=e=>{
   if (view==='rivals') rivalSeries=e.target.value;
-  else model=e.target.value;
+  else {
+    model=e.target.value;
+    if (typeof productProfiles!=='undefined') {
+      const series=model?productProfiles.seriesMembers(model):[];
+      rivalSeries=series.length===1?series[0]:'';
+    }
+  }
   page=1;render();
 };
 $('#year').onchange=e=>{year=e.target.value;page=1;render();};

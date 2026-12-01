@@ -21,7 +21,7 @@ const productProfiles = (() => {
     for (let part of label.slice(brand.length).split(/[&＆]/)) {
       part=part.trim();
       if (part.startsWith(brand)) part=part.slice(brand.length).trim();
-      const match=part.match(/^(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*)(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*$/i);
+      const match=part.match(/^(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*|RX)(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*$/i);
       if (!match) return [label];
       const code=match[1].toUpperCase();
       codes.add(brand==='问界' && ['M9U','M9ULTIMATE','M9ULTRA'].includes(code)?'M9':code);
