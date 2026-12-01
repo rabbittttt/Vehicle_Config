@@ -87,6 +87,40 @@ class CampaignApiTests(unittest.TestCase):
         with self.post('save', body) as response:
             return json.load(response)
 
+    def test_history_detail_uses_the_selected_edition_and_publish_baseline(self):
+        from campaign_store import CampaignStore
+        from product_profiles import save
+        store = CampaignStore(self.root)
+        def detail(source, ident, page=1):
+            with urlopen(self.base + f'{source}/history/{ident}?page={page}') as response:
+                return json.load(response)
+        store.save(0, [stage_field(2,1,'车型甲'),stage_field(2,4,'纯电')], '甲', publish=True)
+        store.save(1, [stage_field(2,4,'增程')], '甲', publish=True)
+        store.save(2, [stage_field(2,4,'其他')], '乙')
+        self.assertIn([SUMMARY,'车型甲','修改','能源类型','纯电','增程'], detail('campaign',2)['changes'])
+        one = dict(id='0',model='车型甲',version='',start='2026-01-01',end='',details='原权益')
+        original = dict(benefits=[one],rivals=[])
+        save(store.connect,original,0,'甲',True)
+        draft = dict(benefits=[{**one,'details':'草稿权益'}],rivals=[])
+        save(store.connect,draft,1,'甲',False)
+        final = dict(benefits=[{**one,'details':'正式权益','version':['Pro','Max']}],rivals=[])
+        save(store.connect,final,2,'乙',True)
+        self.assertEqual(detail('profiles',2)['changes'][0][-2:], ['原权益','草稿权益'])
+        changes = detail('profiles',3)['changes']
+        self.assertIn(['原权益','正式权益'], [r[-2:] for r in changes])
+        self.assertIn(['全部版本',['Pro','Max']], [r[-2:] for r in changes])
+        many = dict(benefits=[{**one,'id':str(i),'details':str(i)} for i in range(25)],rivals=[])
+        save(store.connect,many,3,'甲',False)
+        first, second = detail('profiles',4), detail('profiles',4,2)
+        self.assertTrue(first['hasMore'])
+        self.assertEqual(len(first['changes']),40)
+        self.assertNotEqual(first['changes'][0],second['changes'][0])
+        for source in ('profiles','campaign'):
+            with self.assertRaises(HTTPError) as failed:
+                detail(source,999)
+            with failed.exception as response:
+                self.assertEqual(response.code,400)
+
     def conflicts(self, base, edits, **options):
         with self.assertRaises(HTTPError) as failed:
             self.save_edits(base, edits, **options)

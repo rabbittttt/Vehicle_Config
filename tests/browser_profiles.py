@@ -239,6 +239,12 @@ def check(browser):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         page.get_by_role('button',name='变更记录',exact=True).click()
         expect(content.locator('tbody tr').first).to_contain_text('车型资料')
+        content.locator('tbody tr').first.get_by_role('button',name='查看差异').click()
+        expect(dialog).to_contain_text('购车权益')
+        expect(dialog.get_by_role('cell',name='长续航版、四驱旗舰版',exact=True)).to_be_visible()
+        expect(dialog).to_contain_text('竞品车型')
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
+        dialog.locator('#cancel').click()
         page.close()
 
 

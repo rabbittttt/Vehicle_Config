@@ -1,9 +1,10 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from itertools import islice
 import argparse, json, os, secrets, sys, zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from excel_io import excel, read_excel, preview_import
-from catalog import CATALOG_DB, Store, Conflict, PUBLISH_REQUIRED, IDENTITY_FIELDS, identity, combined_history_page, validate as validate_catalog
+from catalog import CATALOG_DB, HISTORY_PAGE_SIZE, Store, Conflict, PUBLISH_REQUIRED, IDENTITY_FIELDS, identity, combined_history_page, validate as validate_catalog
 from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
 import profile_excel
@@ -140,6 +141,16 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     owner={'/api/history':store,'/api/rules/history':rules,'/api/campaign/history':campaigns}[path]
                     return self.send(200,owner.history_page(page,query))
                 if path.startswith('/api/rules/history/'):return self.send(200,rules.history(int(path.rsplit('/',1)[1])))
+                if path.startswith(('/api/campaign/history/', '/api/profiles/history/')):
+                    ident = int(path.rsplit('/',1)[1])
+                    page = int(parse_qs(urlsplit(self.path).query).get('page',['1'])[0])
+                    if page < 1:
+                        raise ValueError('历史页码必须为正整数')
+                    changes = (campaigns.history_changes(ident) if path.startswith('/api/campaign/') else
+                               product_profiles.history_changes(campaigns.connect, ident))
+                    start = (page-1)*HISTORY_PAGE_SIZE
+                    rows = list(islice(changes, start, start+HISTORY_PAGE_SIZE+1))
+                    return self.send(200,{'changes':rows[:HISTORY_PAGE_SIZE], 'hasMore':len(rows)>HISTORY_PAGE_SIZE})
                 if path=='/api/rules/template':return self.send(200,rules_excel(rules.get()['draft']['data'],template=True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path.startswith('/api/history/'):return self.send(200,store.history(int(path.rsplit('/',1)[1])))
                 if path=='/api/template':return self.send(200,excel(store.get()['draft']['data'],template=True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')

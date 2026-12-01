@@ -10,7 +10,7 @@ from tempfile import NamedTemporaryFile
 from catalog import Conflict, now, read_history_page
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
-    DAILY, HEADER_ALIASES, NO_PREORDER, PREORDER_CANCEL_RATE, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    DAILY, HEADER_ALIASES, IMPORT_SHEETS, NO_PREORDER, PREORDER_CANCEL_RATE, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
 )
 
@@ -200,6 +200,49 @@ def publication_changes(published, candidate):
     return changes
 
 
+def _history_value(value):
+    if isinstance(value, tuple):
+        value, tags = value
+        labels = {'reportedTotals':'上报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
+        return f"{value if value is not None else '—'}（{'、'.join(labels[t] for t in tags)}）"
+    return value
+
+
+def publication_details(before, after):
+    previous = {s['name']:s for s in before['sheets']}
+    current = {s['name']:s for s in after['sheets']}
+    for name in IMPORT_SHEETS:
+        old, new = previous.get(name), current.get(name)
+        if old == new:
+            continue
+        old_heads, new_heads = ([s['rows'][n-1] for n in s['headerRows']] if s else [] for s in (old,new))
+        for i in range(max(len(old_heads), len(new_heads))):
+            a = old_heads[i] if i < len(old_heads) else []
+            b = new_heads[i] if i < len(new_heads) else []
+            if a != b:
+                yield [name, f'第 {i+1} 段', '修改', '表头', a, b]
+        left, right = _publication_rows(old), _publication_rows(new)
+        old_order = {key:i for i,key in enumerate(left,1)}
+        new_order = {key:i for i,key in enumerate(right,1)}
+        reordered = left.keys() == right.keys() and old_order != new_order
+        for key in dict.fromkeys([*right,*left]):
+            block, stage, occurrence = key
+            label = ' · '.join(v for v in stage if v)
+            if max(len(old_heads),len(new_heads)) > 1:
+                label += f' · 第 {block+1} 段'
+            if occurrence:
+                label += f' · 同名第 {occurrence+1} 行'
+            if reordered and old_order[key] != new_order[key]:
+                yield [name, label, '修改', '行序', old_order[key], new_order[key]]
+            if left.get(key) == right.get(key):
+                continue
+            a, b = _publication_fields(left.get(key)), _publication_fields(right.get(key))
+            action = '新增' if key not in left else '移除' if key not in right else '修改'
+            for field in dict.fromkeys([*b,*a]):
+                if field and a.get(field) != b.get(field):
+                    yield [name, label, action, field, _history_value(a.get(field)), _history_value(b.get(field))]
+
+
 class CampaignStore:
     def __init__(self, root):
         self.root = Path(root) / 'campaigns'
@@ -335,6 +378,16 @@ class CampaignStore:
     def history_page(self, page=1, query=''):
         with closing(self.connect()) as db:
             return read_history_page(db, page, query)
+
+    def history_changes(self, edition):
+        if edition < 1:
+            raise ValueError('发布记录不存在')
+        with closing(self.connect()) as db:
+            rows = db.execute('SELECT revision,data FROM publications WHERE revision<=? ORDER BY revision DESC LIMIT 2',
+                              (edition,)).fetchall()
+        if not rows or rows[0]['revision'] != edition:
+            raise ValueError('发布记录不存在')
+        return publication_details(decode_workbook(rows[1]['data']), decode_workbook(rows[0]['data']))
 
     def published(self, revision=None, *, editor=False):
         with closing(self.connect()) as db:

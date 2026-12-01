@@ -316,7 +316,9 @@ async function renderHistory(search=searchValue()) {
     $('#count').textContent=result.total ? `${result.total} 条记录` : '';
     const rows=result.history.map(record=>{
       const rules=record.source==='rules';
-      const link=rules?`<button class="link" data-rule-action="history" data-rule-id="${esc(record.id)}">查看差异</button>`:'';
+      const action=rules?`data-rule-action="history" data-rule-id="${esc(record.id)}"`:
+        `data-history-source="${esc(record.source)}" data-history-id="${esc(record.id)}"`;
+      const link=`<button class="link" ${action}>查看差异</button>`;
       return `<tr><td>${rules?'脚本规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
     });
     const empty=search?'<strong>没有匹配的变更记录</strong><button data-clear>清空搜索</button>':'<strong>暂无变更记录</strong>';
@@ -329,6 +331,20 @@ async function renderHistory(search=searchValue()) {
   } finally {
     if(request===historyRequest && view===requestedView)content.removeAttribute('aria-busy');
   }
+}
+async function showHistoryDetails(button) {
+  const {historySource:source,historyId:id,detailPage='1'}=button.dataset;
+  const n=Number(detailPage);
+  const {changes,hasMore}=await api(source+'/history/'+id+'?page='+n);
+  const value=v=>Array.isArray(v)?v.filter(x=>x!=null).join('、'):v==null || v===''?'—':v;
+  const rows=changes.map(([section,item,action,field,before,after])=>
+    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(field)}</td><td>${esc(value(before))}</td><td>${esc(value(after))}</td></tr>`).join('');
+  const nav=(p,label,disabled)=>`<button data-history-source="${esc(source)}" data-history-id="${esc(id)}" data-detail-page="${p}" ${disabled?'disabled':''}>${label}</button>`;
+  const pages=n>1 || hasMore ? `<div class="pagination">${nav(n-1,'上一页',n===1)}第 ${n} 页${nav(n+1,'下一页',!hasMore)}</div>` : '';
+  modal((source==='campaign'?'日程与填报':'车型资料')+' #'+id, rows?
+    `<div class="scroll"><table class="diff"><thead><tr><th>变更项目</th><th>字段</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${rows}</tbody></table></div>${pages}`:
+    '<div class="empty">没有字段变更</div>');
+  $('#cancel').textContent='关闭';
 }
 let initialForm=null, discardPrompt=null, lastOpener='', returnFocus='';
 document.addEventListener('click',event=>{
@@ -487,6 +503,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.profileAction && isProfileView())return productProfiles.handle(b);
   if(b.dataset.campaignAction && isCampaignView())return campaignEditor.handle(b);
   if(b.dataset.ruleAction && (isRuleView() || tab==='history'))return orderRules.handleClick(b,view);
+  if(b.dataset.historySource && tab==='history')return run(()=>showHistoryDetails(b));
   if(b.dataset.page){page=Number(b.dataset.page);render();}
   if(b.hasAttribute('data-clear'))clearSearch();
 });

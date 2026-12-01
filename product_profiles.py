@@ -163,6 +163,37 @@ def read(connect):
         return state(db)
 
 
+def history_changes(connect, ident):
+    with closing(connect()) as db:
+        current = db.execute('SELECT kind,data FROM profile_versions WHERE id=?', (ident,)).fetchone()
+        if not current:
+            raise ValueError('车型资料记录不存在')
+        previous = db.execute("""SELECT data FROM profile_versions WHERE id<?
+            AND (? != '发布' OR kind='发布') ORDER BY id DESC LIMIT 1""", (ident, current['kind'])).fetchone()
+    before = json.loads(previous['data']) if previous else EMPTY
+    after = json.loads(current['data'])
+    labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容',
+              'name':'名称','models':'关联车型','price':'指导价'}
+    for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
+        old = {r['id']:r for r in before[table]}
+        new = {r['id']:r for r in after[table]}
+        for key in dict.fromkeys([*new,*old]):
+            a, b = old.get(key, {}), new.get(key, {})
+            if a == b:
+                continue
+            row = b or a
+            item = (row['model'] + ' · ' + (row['details'] or row.get('name',''))) if table == 'benefits' else row['name']
+            action = '新增' if not a else '移除' if not b else '修改'
+            for field in labels:
+                left, right = a.get(field), b.get(field)
+                if field == 'version' and table == 'benefits':
+                    left = (left or '全部版本') if a else None
+                    right = (right or '全部版本') if b else None
+                if left != right and (left or right):
+                    label = '版本' if field == 'version' and table == 'rivals' else labels[field]
+                    yield [title, item, action, label, left, right]
+
+
 def save(connect, data, revision, actor, publish):
     validate(data)
     data = series_profiles(data)
