@@ -2,12 +2,15 @@
 from contextlib import closing
 from datetime import date
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 import json
 import re
+from openpyxl import load_workbook
 
 from catalog import Conflict, now
 
 EMPTY = {'benefits': [], 'rivals': []}
+LOCK_WORKBOOK = '鸿蒙智行锁单选配比例分析.xlsx'
 FIELDS = {
     'benefits': ('model', 'version', 'start', 'end', 'details'),
     'rivals': ('name', 'version', 'price'),
@@ -20,6 +23,41 @@ MODEL_CODE = re.compile(
     r'(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*',
     re.IGNORECASE | re.ASCII,
 )
+
+
+@lru_cache(maxsize=128)
+def _lock_versions(path, model_key, file_identity):
+    """Use the SOP monthly workbook's 版本 / 数量 block; merged labels carry forward."""
+    versions = {}
+    book = load_workbook(path, read_only=True, data_only=True, keep_links=False)
+    try:
+        for sheet in book.worksheets:
+            if not sheet.title.endswith('by月') or ' ' not in sheet.title:
+                continue
+            if ''.join(sheet.title[:-3].split()).casefold() != model_key:
+                continue
+            rows = sheet.iter_rows(max_col=3, values_only=True)
+            if next(rows, ()) != ('指标', '统计类型', '分类'):
+                continue
+            section = statistic = None
+            for metric, kind, category in rows:
+                if metric is not None:
+                    section = metric
+                if kind is not None:
+                    statistic = kind
+                if section == '版本' and statistic == '数量' and category is not None:
+                    version = str(category).strip()
+                    if version:
+                        versions[version] = None
+    finally:
+        book.close()
+    return tuple(versions)
+
+
+def benefit_versions(path, model):
+    stat = path.stat()
+    key = ''.join(model.split()).casefold()
+    return _lock_versions(path, key, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
 
 
 def series_members(value):

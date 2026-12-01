@@ -2,6 +2,8 @@
 from tempfile import TemporaryDirectory
 from io import BytesIO
 from pathlib import Path
+import os
+from unittest.mock import patch
 
 from openpyxl import Workbook, load_workbook
 
@@ -9,6 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import SOURCE, isolated_server, ready
 from campaign_store import CampaignStore
+from product_profiles import LOCK_WORKBOOK
 
 
 def rule_fixture(directory):
@@ -19,8 +22,22 @@ def rule_fixture(directory):
     return source
 
 
+def lock_fixture(directory, first_version):
+    book = Workbook()
+    for index, (name, version) in enumerate([
+        ('车型甲 2026款by月', first_version), ('车型甲 2027款by月', '其他年款'),
+        ('车型甲 2026款by天', '日表版本')]):
+        sheet = book.create_sheet() if index else book.active
+        sheet.title = name
+        for row in [('指标','统计类型','分类'), ('版本','数量',version), (None,None,'四驱旗舰版'),
+                    (None,None,version), (None,'占比','占比专用'), ('电池','数量','电池类型')]:
+            sheet.append(row)
+    book.save(Path(directory) / LOCK_WORKBOOK)
+
+
 def check(browser):
-    with TemporaryDirectory() as directory, isolated_server(directory,source=rule_fixture(directory)) as (url, store, _, _):
+    with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory,source=rule_fixture(directory)) as (url, store, _, _):
+        lock_fixture(directory, '长续航版')
         campaign = CampaignStore(store.root)
         combined='尚界 Z7&Z7T 2026款'
         models=['车型乙 2027款','车型甲 2026款','问界 M9 2025款','问界 M9 Ultra 2026款','问界 M9 2027款',
@@ -152,7 +169,7 @@ def check(browser):
         content.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True)).get_by_role('button',name='新增权益').click()
         expect(dialog.get_by_label('权益名称')).to_have_count(0)
         versions=dialog.get_by_role('combobox',name='适用版本')
-        assert set(versions.locator('option').all_text_contents())=={'全部版本','长续航版','长续航','Ultra'}
+        expect(versions.locator('option')).to_have_text(['全部版本','长续航版','四驱旗舰版'])
         versions.select_option('长续航版')
         dialog.get_by_label('生效日期').fill('2020-01-01')
         dialog.get_by_label('结束日期').fill('2020-01-31')
@@ -167,6 +184,14 @@ def check(browser):
         assert table.evaluate('table=>table.clientWidth <= table.parentElement.clientWidth')
         container=table.locator('..').bounding_box()
         group=table.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True))
+        lock_fixture(directory, '焕新版')
+        group.get_by_role('button',name='编辑',exact=True).click()
+        expect(versions).to_have_value('长续航版')
+        expect(versions.locator('option')).to_have_text(['全部版本','焕新版','四驱旗舰版','长续航版'])
+        page.locator('#cancel').click()
+        group.get_by_role('button',name='新增权益').click()
+        expect(versions.locator('option')).to_have_text(['全部版本','焕新版','四驱旗舰版'])
+        page.locator('#cancel').click()
         for label in ('新增权益','编辑'):
             action=group.get_by_role('button',name=label,exact=True)
             expect(action).to_be_visible()

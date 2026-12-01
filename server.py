@@ -52,6 +52,24 @@ def import_preview(body, draft, preview, validate, conflict_message):
             raise ValueError(errors[0])
     return {**preview(base, body.get('files')), 'revision': draft['revision']}
 
+def lock_workbook_path(data_dir):
+    if os.environ.get('SOP_SOURCE_DIR'):
+        return (ROOT.parent/'SOP维护'/os.environ['SOP_SOURCE_DIR']).resolve()/product_profiles.LOCK_WORKBOOK
+    if os.environ.get('SHARED_DATA_ROOT'):
+        shared = ROOT/os.environ['SHARED_DATA_ROOT']
+    elif os.environ.get('PLANHUB_DATA_ROOT'):
+        shared = ROOT/os.environ['PLANHUB_DATA_ROOT']/'shared'
+    elif data_dir.parent.name == 'database':
+        shared = data_dir.parent.parent/'shared'
+    elif data_dir.name == '车型配置':
+        shared = data_dir.parent
+    else:
+        shared = ROOT.parent/'工作台数据'/'shared'
+    if not shared.exists() and not os.environ.get('SHARED_DATA_ROOT'):
+        return ROOT.parent/'SOP维护'/'input_file'/product_profiles.LOCK_WORKBOOK
+    return shared/'订单汇总'/product_profiles.LOCK_WORKBOOK
+
+
 def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
     token=secrets.token_urlsafe(32)
     rules=rules or RuleStore(store.root,None)
@@ -94,6 +112,15 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(store.root,rules.source_path,path_sources or {}))
                 if path=='/api/profiles/state':return self.send(200,product_profiles.read(campaigns.connect))
+                if path=='/api/profiles/benefit-versions':
+                    model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
+                    source = lock_workbook_path(store.root)
+                    try:
+                        versions = product_profiles.benefit_versions(source, model)
+                    except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
+                        print(f'购车权益版本来源 {source}: {exc}',file=sys.stderr)
+                        return self.send(200,{'versions':[], 'error':'无法读取《鸿蒙智行锁单选配比例分析.xlsx》，请检查订单汇总目录中的文件。'})
+                    return self.send(200,{'versions':versions})
                 if path=='/api/rules/state':return self.send(200,rules.get())
                 if path=='/api/campaign/state':return self.send(200,campaigns.get())
                 if path=='/api/campaign/template':

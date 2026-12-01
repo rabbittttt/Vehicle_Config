@@ -52,38 +52,6 @@ const orderRules = (() => {
     ].filter(Boolean))];
   }
 
-  function versionsForModel(product) {
-    if (!draft || !product) return [];
-    const normalize=name=>name.replace(/\s+/g,'').toLowerCase();
-    const names=new Set([normalize(product)]);
-    for (const stage of campaignEditor.reportStages()) {
-      if (stage.model===product && stage.secondary) names.add(normalize(stage.secondary));
-    }
-    const originals=new Set(names);
-    for (const {source,target} of draft.gen_names) {
-      if (originals.has(normalize(source)) || originals.has(normalize(target))) {
-        names.add(normalize(source));
-        names.add(normalize(target));
-      }
-    }
-    const versions=new Set();
-    for (const rule of draft.option_prices) {
-      if (!names.has(normalize(rule.generation))) continue;
-      for (const version of [...rule.match_versions,...rule.versions]) versions.add(version);
-    }
-    for (const rule of draft.battery_rules) {
-      if (rule.generation.length && [...names].some(n=>rule.generation.every(k=>n.includes(normalize(k))))) {
-        for (const keyword of rule.version) if (isTrim(keyword)) versions.add(keyword);
-      }
-    }
-    return [...versions];
-  }
-
-  // Battery conditions also contain propulsion, seat and drive keywords.
-  function isTrim(keyword) {
-    return /^(?:Pro|Max|Ultra|Ultimate|Plus)(?:[+＋]|\s+(?:Pro|Max|Ultra|Plus))?$/i.test(keyword) || keyword.endsWith('版');
-  }
-
   function yearNames() {
     if (!draft) return [];
     return [
@@ -539,7 +507,7 @@ const orderRules = (() => {
   }
 
   return {
-    titles, modelNames, yearNames, versionsForModel, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
+    titles, modelNames, yearNames, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
     handleClick, save, preparePublish, reload, syncFromScript, undo, redo, openExport, template, importFiles,
   };
 })();

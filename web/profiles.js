@@ -95,10 +95,11 @@ const productProfiles = (() => {
     for (const row of draft.benefits) groups.get(row.model).push(row);
     return groups;
   }
-  function editBenefit(modelName,row) {
-    const versions=new Set(orderRules.versionsForModel(modelName));
-    for (const item of draft.benefits) if (item.model===modelName && item.version) versions.add(item.version);
+  async function editBenefit(modelName,row) {
+    const source=await api('profiles/benefit-versions?model='+encodeURIComponent(modelName));
+    const versions=new Set(source.versions);
     const selected=row?.version || '';
+    if (selected) versions.add(selected);
     const options=option('','全部版本',selected)+[...versions].filter(Boolean).map(v=>option(v,v,selected)).join('');
     const html=`<form class="form campaign-form"><label>适用车型<output>${esc(modelName)}</output></label>
       <label>适用版本<select name="version">${options}</select></label>
@@ -116,6 +117,7 @@ const productProfiles = (() => {
       if (!allDates && (start>onDate || end && end<onDate)) notice('权益已应用，可在「全部日期」查看');
     },'应用');
     $('#dialog-body form').onsubmit=e=>{e.preventDefault();$('#confirm').click();};
+    if (source.error) $('#dialog-error').textContent=source.error;
   }
   function rivalIndex() {
     const byModel=new Map();
@@ -251,10 +253,10 @@ const productProfiles = (() => {
   function handle(b) {
     if (!ready() || readonly || busy || view!=='benefits') return;
     const action=b.dataset.profileAction;
-    if (action==='new') return editBenefit(b.dataset.model);
+    if (action==='new') return run(()=>editBenefit(b.dataset.model));
     const row=draft.benefits.find(r=>r.id===b.dataset.id);
     if (!row) return;
-    if (action==='edit') return editBenefit(row.model,row);
+    if (action==='edit') return run(()=>editBenefit(row.model,row));
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
