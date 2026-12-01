@@ -102,7 +102,7 @@ def download(page):
 
 def check_configuration(page):
     expect(page.locator('[data-tab=schedule]')).to_have_attribute('aria-current', 'page')
-    expect(page.locator('#view-tabs button')).to_have_text(['车型与日程','购车权益','竞品车型'])
+    expect(page.locator('#view-tabs button')).to_have_text(['车型与日程','竞品车型','购车权益'])
     expect(page.locator('#content thead th')).to_have_text(['车型与阶段', '车型资料', '发布信息', '小订期', '首销期', '操作'])
     row = page.locator('#content tbody tr')
     for value in ['历史车型', '纯电版', '中型', '纯电', '标准发布', '2026-11-01']:

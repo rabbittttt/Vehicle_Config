@@ -3,7 +3,7 @@ const $ = s => document.querySelector(s);
 const frameAccount = window.vehicleConfigFrameAccount;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sections = {
-  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule','benefits','rivals'],
+  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule','rivals','benefits'],
   generation: ['gen_names', 'merge_groups'],
   options: ['battery_rules', 'option_names', 'option_prices'],
   reporting: ['businessTotals', ...Object.keys(campaignEditor.reportMetrics)],

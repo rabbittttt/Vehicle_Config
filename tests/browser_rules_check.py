@@ -202,7 +202,7 @@ def main():
         title = header.get_by_role('heading', level=1)
         expect(title).to_have_text('车型配置')
         primary_nav = header.locator('nav [data-tab]')
-        nav_labels = ['车型资料', '小订首销填报', '代际规则', '电池与选配', '变更记录']
+        nav_labels = ['车型资料', '小订首销填报', '电池与选配', '代际规则', '变更记录']
         expect(primary_nav).to_have_text(nav_labels)
         expect(header.get_by_role('link', name='订单配置规则')).to_have_count(0)
         title_box = title.bounding_box()
