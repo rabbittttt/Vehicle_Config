@@ -487,17 +487,18 @@ const orderRules = (() => {
     };
   }
 
-  const openExport = () => download('rules/export', {data: draft}, '脚本规则-当前编辑.xlsx');
-  const template = () => download('rules/template?'+new URLSearchParams({view}), undefined, '脚本规则-导入模板.xlsx');
+  const openExport = () => download('rules/export', {scope:tab,data:draft}, excelLabels[tab]+'-当前编辑.xlsx');
+  const template = () => download('rules/template?'+new URLSearchParams({scope:tab}), undefined, excelLabels[tab]+'-导入模板.xlsx');
 
   async function importFiles(files) {
+    const scope = tab;
     const payload = await encodeWorkbooks(files);
-    const result = await api('rules/import', {files: payload, revision: state.draft.revision, ...(modified ? {editor:draft} : {})});
+    const result = await api('rules/import', {scope, files: payload, revision: state.draft.revision, ...(modified ? {editor:draft} : {})});
     const {summary, issues, changes, errors} = result;
     const problemList = issues.length ? `<div class="scroll"><table class="diff"><thead><tr><th>文件 / 工作表</th><th>位置</th><th>问题</th></tr></thead><tbody>${issues.map(issue => `
       <tr><td>${esc(issue.file)}<small>${esc(issue.sheet)}</small></td><td>${issue.row ? '第 ' + esc(issue.row) + ' 行' : ''} ${esc(issue.field)}</td><td class="error">${esc(issue.message)}</td></tr>`
     ).join('')}</tbody></table></div>` : '';
-    modal('脚本规则导入预览', `<div class="file-list">${files.map(file => `<span>${esc(file.name)}</span>`).join('')}</div>
+    modal(excelLabels[scope]+'导入预览', `<div class="file-list">${files.map(file => `<span>${esc(file.name)}</span>`).join('')}</div>
       <div class="import-summary"><span>新增 <b>${summary.added}</b></span><span>更新 <b>${summary.updated}</b></span><span>未变更 <b>${summary.unchanged}</b></span><span>问题 <b>${issues.length}</b></span></div>
       ${problemList}${diffHTML(changes)}`, errors.length || !changes.length ? null : async () => {
         const fresh = await api('rules/state');
@@ -505,7 +506,7 @@ const orderRules = (() => {
           throw Error('规则草稿已被其他人修改，请重新载入草稿后再次导入');
         }
         change(result.data);
-        notice('脚本规则已导入编辑区，尚未保存');
+        notice(excelLabels[scope]+'已导入编辑区，尚未保存');
       }, '应用到编辑区');
   }
 

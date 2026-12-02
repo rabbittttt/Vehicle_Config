@@ -3,7 +3,8 @@ from io import BytesIO
 from unittest import TestCase
 
 from openpyxl import Workbook, load_workbook
-from profile_excel import preview, workbook
+from profile_excel import category_preview, preview, workbook
+from stage_workbook import empty_workbook
 
 
 def legacy_file(title, headers, rows):
@@ -20,6 +21,28 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_category_import_recognizes_partial_workbooks_and_names_invalid_sheets(self):
+        empty = {'benefits':[], 'rivals':[]}
+        models = {'benefits':['甲'], 'rivals':['甲']}
+        base = empty_workbook()
+        file = legacy_file('竞品车型', ['车型','竞品车型'], [['甲','竞品一']])
+        result = category_preview(base,file,empty,models)
+        self.assertEqual(result['edits'],[])
+        self.assertEqual(set(result['profiles']),{'rivals'})
+        self.assertEqual(result['profiles']['rivals']['changes'],[['甲','','竞品一']])
+        book = load_workbook(BytesIO(file['raw']))
+        benefits = book.create_sheet('购车权益')
+        benefits.append(['车型','适用版本','生效日期','结束日期','权益内容','编号'])
+        benefits.append(['未知车型','','2026-12-01','','权益',''])
+        output = BytesIO()
+        book.save(output)
+        book.close()
+        with self.assertRaisesRegex(ValueError,'购车权益.*第 2 行车型不存在'):
+            category_preview(base,{'raw':output.getvalue()},empty,models)
+        self.assertEqual(empty, {'benefits':[], 'rivals':[]})
+        with self.assertRaisesRegex(ValueError,'车型资料文件需要'):
+            category_preview(base,legacy_file('选配金',['车型'],[['甲']]),empty,models)
+
     def test_benefit_version_set_matches_without_id_and_can_be_reset(self):
         row = dict(id='old', model='甲', version='Max', start='2026-01-01', end='', details='购车礼')
         def imported(old, value, ident):

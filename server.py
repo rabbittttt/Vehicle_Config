@@ -158,8 +158,8 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     rows = list(islice(changes, start, start+HISTORY_PAGE_SIZE+1))
                     return self.send(200,{'changes':rows[:HISTORY_PAGE_SIZE], 'hasMore':len(rows)>HISTORY_PAGE_SIZE})
                 if path=='/api/rules/template':
-                    view=parse_qs(urlsplit(self.path).query).get('view',[''])[0]
-                    return self.send(200,rules_excel(rules.get()['draft']['data'],template=True,active_table=view),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                    params=parse_qs(urlsplit(self.path).query)
+                    return self.send(200,rules_excel(rules.get()['draft']['data'],template=True,active_table=params.get('view',[None])[0],scope=params.get('scope',[None])[0]),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path.startswith('/api/history/'):return self.send(200,store.history(int(path.rsplit('/',1)[1])))
                 if path=='/api/template':return self.send(200,excel(store.get()['draft']['data'],template=True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path=='/api/export':return self.send(200,excel(store.get()['draft']['data']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -186,12 +186,13 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
                 if not secrets.compare_digest(self.headers.get('X-CSRF-Token',''),token):raise PermissionError('请求校验失败，请刷新页面')
                 path=self.route()
-                if readonly and path not in ['/api/export','/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook']:raise PermissionError('服务维护中，暂不可写入')
+                if readonly and path not in ['/api/export','/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
                 # A preview can include both a full editor snapshot and encoded workbooks.
                 limit_mb = 16 if path in ('/api/profiles/import-preview','/api/import-batch', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
-                if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview'):
+                if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
+                            '/api/campaign/profile-import-preview','/api/campaign/profile-save','/api/profiles/category-workbook'):
                     limit_mb = 64
                 if size <= 0 or size > limit_mb * 1_000_000:
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
@@ -200,6 +201,19 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     state=store.get()['draft']
                     return self.send(200,{**preview_import(state['data'],[{'name':'导入文件.xlsx','raw':raw}]),'revision':state['revision']})
                 body=json.loads(raw)
+                if path=='/api/profiles/category-workbook':
+                    if not isinstance(body,dict):raise ValueError('车型资料请求格式无效')
+                    template=body.get('template') is True
+                    source=body.get('source','draft')
+                    if template:
+                        schedule=None
+                    elif source=='editor':
+                        schedule=campaigns.preview(body['revision'],body['edits'],merge=body.get('merge') is True,
+                                                   view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'))
+                    else:
+                        schedule=campaigns.export_data(source,profile_versions=(body.get('campaignRevision'),body.get('profileRevision')))
+                    raw=profile_excel.category_workbook(schedule,body['rows'],body.get('models',[]),template)
+                    return self.send(200,raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path=='/api/profiles/workbook':
                     return self.send(200,profile_excel.workbook(body['scope'],body['rows'],template=body.get('template') is True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path=='/api/profiles/import-preview':
@@ -213,6 +227,15 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                         return self.campaign_template(body)
                     merge_args = dict(merge=body.get('merge') is True,view_token=body.get('viewToken'),
                                       base_sheets=body.get('baseSheets'))
+                    if path=='/api/campaign/profile-import-preview':
+                        base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
+                        return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models']))
+                    if path=='/api/campaign/profile-save':
+                        result=campaigns.save_merged(body['revision'],body['edits'],operation_owner(frame_user,body),
+                                    view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
+                                    resolutions=body.get('resolutions'),
+                                    profiles={'data':body['profileData'],'revision':body['profileRevision']})
+                        return self.send(200,result)
                     if path=='/api/campaign/module-import-preview':
                         _,content=WorkbookBatch([body]).decode(body)
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
@@ -244,14 +267,15 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     if not isinstance(body,dict):raise ValueError('规则请求格式无效')
                     action=path.rsplit('/',1)[1]
                     if action=='validate':return self.send(200,{'errors':validate_rules(body['data'])})
-                    if action=='export':return self.send(200,rules_excel(body['data']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                    if action=='export':return self.send(200,rules_excel(body['data'],scope=body.get('scope')),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     if action=='save':return self.send(200,rules.save(body['data'],body['revision'],operation_owner(frame_user, body)))
                     if action=='preview':return self.send(200,rules.preview(body['data'],body['revision']))
                     if action=='publish':return self.send(200,rules.publish(body['data'],body['revision'],body['source_hash'],operation_owner(frame_user, body)))
                     if action=='reload':return self.send(200,rules.reload(body['revision'],body['source_hash'],operation_owner(frame_user, body),body.get('pending_token')))
                     if action=='import':
                         state=rules.get()['draft']
-                        return self.send(200,import_preview(body,state,preview_rules_import,validate_rules,'规则草稿已被其他人修改，请重新载入草稿后导入'))
+                        preview=lambda data,files: preview_rules_import(data,files,scope=body.get('scope'))
+                        return self.send(200,import_preview(body,state,preview,validate_rules,'规则草稿已被其他人修改，请重新载入草稿后导入'))
                     return self.send(404,{'error':'未找到'})
                 if path=='/api/check-name':
                     rows=body['others']

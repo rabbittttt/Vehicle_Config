@@ -13,6 +13,7 @@ from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 from product_profiles import series_members, series_profiles, validate
+from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
 COLUMNS = {
@@ -42,7 +43,7 @@ def layout(scope):
     return COLUMNS[scope]
 
 
-def workbook(scope, rows, template=False):
+def append_profile_sheet(book, scope, rows, template=False):
     title, headers = layout(scope)
     if not isinstance(rows, list) or len(rows) > MAX_ROWS:
         raise ValueError('导出最多支持 10000 行')
@@ -63,7 +64,6 @@ def workbook(scope, rows, template=False):
         rows = [[model, '、'.join(names.values())] for model, names in grouped.items()]
         if any(len(names) > 32767 for _, names in rows):
             raise ValueError('导出数据超出 Excel 单元格限制')
-    book = Workbook(write_only=True)
     sheet = book.create_sheet(title)
     sheet.freeze_panes = 'B2'
     for i, header in enumerate(headers, 1):
@@ -84,45 +84,69 @@ def workbook(scope, rows, template=False):
             cell.alignment = alignment
             cells.append(cell)
         sheet.append(cells)
+
+
+def workbook(scope, rows, template=False):
+    book = Workbook(write_only=True)
+    append_profile_sheet(book, scope, rows, template)
     output = BytesIO()
     book.save(output)
     return output.getvalue()
 
 
+def category_workbook(schedule, rows, models, template=False):
+    book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models})
+    try:
+        for scope in ('rivals', 'benefits'):
+            append_profile_sheet(book, scope, rows[scope], template)
+        output = BytesIO()
+        book.save(output)
+        return output.getvalue()
+    finally:
+        book.close()
+
+
 def import_rows(scope, file):
-    title, headers = layout(scope)
+    title, _ = layout(scope)
     batch = WorkbookBatch([file])
     _, raw = batch.decode(file)
     book, cached = batch.open_selected(raw, lambda name: name == title)
     with closing(book), closing(cached):
-        if title not in book.sheetnames:
-            raise ValueError('缺少工作表「'+title+'」')
-        width = len(LEGACY_BENEFIT_HEADERS) if scope == 'benefits' else len(headers)
-        rows = batch.worksheet_value_rows(book[title], cached[title], MAX_ROWS+1, width, (MAX_ROWS+1)*width)
-        for i,(cells,_) in enumerate(rows,1):
-            values = []
-            for cell in cells:
-                value = cell.value
-                if cell.data_type in ('f','e'):
-                    raise ValueError(f'{title} 第 {i} 行请填写值')
-                if isinstance(value, datetime):
-                    value = value.date()
-                values.append(value.isoformat() if isinstance(value,date) else str(value).strip() if value is not None else '')
-            if i == 1:
-                if tuple(values) == headers:
-                    fields = BENEFIT_FIELDS if scope == 'benefits' else ('series','rivals')
-                elif scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS:
-                    fields = ('model','rivals')
-                elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
-                    fields = LEGACY_BENEFIT_FIELDS
-                else:
-                    raise ValueError('表头与当前模块的模板不一致')
-            elif any(values):
-                if any(values[len(fields):]):
-                    raise ValueError(f'{title} 第 {i} 行含表头外的数据')
-                yield i, dict(zip(fields, values + ['']*len(fields)))
-        if not batch.cells:
-            raise ValueError('缺少表头')
+        yield from sheet_records(scope, book, cached, batch)
+
+
+def sheet_records(scope, book, cached, batch):
+    title, headers = layout(scope)
+    if title not in book.sheetnames:
+        raise ValueError('缺少工作表「'+title+'」')
+    width = len(LEGACY_BENEFIT_HEADERS) if scope == 'benefits' else len(headers)
+    limit = batch.cells + (MAX_ROWS+1)*width
+    rows = batch.worksheet_value_rows(book[title], cached[title], MAX_ROWS+1, width, limit)
+    i = 0
+    for i,(cells,_) in enumerate(rows,1):
+        values = []
+        for cell in cells:
+            value = cell.value
+            if cell.data_type in ('f','e'):
+                raise ValueError(f'{title} 第 {i} 行请填写值')
+            if isinstance(value, datetime):
+                value = value.date()
+            values.append(value.isoformat() if isinstance(value,date) else str(value).strip() if value is not None else '')
+        if i == 1:
+            if tuple(values) == headers:
+                fields = BENEFIT_FIELDS if scope == 'benefits' else ('series','rivals')
+            elif scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS:
+                fields = ('model','rivals')
+            elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
+                fields = LEGACY_BENEFIT_FIELDS
+            else:
+                raise ValueError('表头与当前模块的模板不一致')
+        elif any(values):
+            if any(values[len(fields):]):
+                raise ValueError(f'{title} 第 {i} 行含表头外的数据')
+            yield i, dict(zip(fields, values + ['']*len(fields)))
+    if not i:
+        raise ValueError('缺少表头')
 
 
 def version_names(value):
@@ -212,6 +236,10 @@ def merge_benefits(rows, incoming, allowed):
 
 
 def preview(scope, file, data, models):
+    return preview_rows(scope, import_rows(scope,file), data, models)
+
+
+def preview_rows(scope, incoming, data, models):
     layout(scope)
     validate(data)
     if not isinstance(models,list) or any(not isinstance(n,str) for n in models):
@@ -230,7 +258,7 @@ def preview(scope, file, data, models):
         for r in rows:
             for m in r['models']:
                 existing.setdefault(m, {})[r['name'].casefold()] = r['name']
-        for i,record in import_rows(scope,file):
+        for i,record in incoming:
             model = record['series'] if 'series' in record else record['model']
             names = rival_names(record['rivals'])
             if not names:
@@ -261,6 +289,41 @@ def preview(scope, file, data, models):
     else:
         data = {**data, scope:deepcopy(data[scope])}
         rows = data['benefits']
-        changes = merge_benefits(rows, import_rows(scope,file), set(models))
+        changes = merge_benefits(rows, incoming, set(models))
     validate(data)
     return {'rows':rows,'changes':changes}
+
+
+def category_preview(base, file, data, models):
+    batch = WorkbookBatch([file])
+    _, raw = batch.decode(file)
+    profile_titles = {title for title,_ in COLUMNS.values()}
+    def includes(title):
+        name = title.strip()
+        return title in profile_titles or SHEET_ALIASES.get(name, name) == SUMMARY
+    book, cached = batch.open_selected(raw, includes)
+    with closing(book), closing(cached):
+        if not book.sheetnames:
+            raise ValueError('车型资料文件需要车型汇总、竞品车型或购车权益工作表')
+        edits = []
+        if any(title not in profile_titles for title in book.sheetnames):
+            edits = module_import_edits(base, raw, 'schedule')
+            if edits:
+                base = apply_edits(base, edits)
+        stages = next(sheet for sheet in base['sheets'] if sheet['name']==SUMMARY)
+        scheduled = {row[0] for row in stages['rows'][1:] if row and row[0]}
+        profiles = {}
+        for scope in ('rivals','benefits'):
+            title = layout(scope)[0]
+            if title not in book.sheetnames:
+                continue
+            if not isinstance(models,dict) or not isinstance(models.get(scope),list) or any(
+                    not isinstance(n,str) for n in models[scope]):
+                raise ValueError('车型列表无效')
+            allowed = list(scheduled.union(models[scope]))
+            incoming = sheet_records(scope,book,cached,batch)
+            try:
+                profiles[scope] = preview_rows(scope,incoming,data,allowed)
+            except ValueError as exc:
+                raise ValueError(f'{title}：{exc}') from exc
+        return {'edits':edits, 'profiles':profiles}

@@ -74,7 +74,7 @@ class ProductProfilesTests(unittest.TestCase):
             edited = copy.deepcopy(state['draft'])
             edited['rivals'][0]['models'].remove('问界 M9')
             self.assertEqual(save(store.connect, edited, 2, '维护人', False),
-                             {'revision':3, 'draft':edited, 'published':state['published']})
+                             {'revision':3, 'draft':edited, 'published':state['published'], 'publishedRevision':1})
             with closing(store.connect()) as db:
                 raw = [r['data'] for r in db.execute('SELECT data FROM profile_versions ORDER BY id')]
             self.assertEqual(raw[:2], history)
@@ -102,6 +102,10 @@ class ProductProfilesTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 save(store.connect, duplicate, current['revision'], '维护人', True)
             self.assertEqual(read(store.connect), current)
+            empty = {'rivals':[], 'benefits':[]}
+            cleared = save(store.connect, empty, current['revision'], '维护人', True)
+            self.assertEqual(cleared['published'], empty)
+            self.assertEqual(cleared['publishedRevision'], current['revision'] + 1)
 
     def test_new_benefit_has_content_only_and_old_title_still_loads(self):
         with TemporaryDirectory() as directory:

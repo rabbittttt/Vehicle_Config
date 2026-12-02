@@ -23,6 +23,8 @@ FIELDS = {
     'option_prices': ['id', 'generation', 'category', 'name', 'price', 'default', 'versions', 'match_versions', 'seat'],
 }
 SHEETS = {'gen_names':'代际显示名称', 'merge_groups':'代际合并', 'battery_rules':'电池包规则', 'option_names':'选配名称合并', 'option_prices':'选配金'}
+SCOPE_TABLES = {'generation': ('gen_names', 'merge_groups'),
+                'options': ('battery_rules', 'option_names', 'option_prices')}
 LABELS = {'id':'编号', 'source':'原名称', 'target':'标准名称', 'name':'名称', 'members':'源代际（每行一项）',
           'priority':'优先级', 'generation':'代际', 'version':'动力和版本关键词（每行一项）', 'sku':'SKU关键词（每行一项）',
           'capacity':'电池容量', 'category':'选配分类', 'price':'金额', 'default':'默认选配',
@@ -39,11 +41,21 @@ def label(table, field):
     return '代际关键词（每行一项）' if table == 'battery_rules' and field == 'generation' else LABELS[field]
 
 
-def rules_excel(data, template=False, active_table=None):
+def tables_for_scope(scope):
+    if scope is None:
+        return tuple(SHEETS)
+    if not isinstance(scope, str) or scope not in SCOPE_TABLES:
+        raise ValueError('请选择代际规则或电池与选配')
+    return SCOPE_TABLES[scope]
+
+
+def rules_excel(data, template=False, active_table=None, scope=None):
+    tables = tables_for_scope(scope)
     errors = validate(data)
     if errors: raise ValueError('\n'.join(errors))
     wb = Workbook(); wb.remove(wb.active)
-    for table, schema in FIELDS.items():
+    for table in tables:
+        schema = FIELDS[table]
         fields = [f for f in schema if f != 'id']
         if not template:
             fields.append('id')  # Preserve row identity when a business key is edited and reimported.
@@ -89,7 +101,7 @@ def rules_excel(data, template=False, active_table=None):
             dv = DataValidation(type=kind, formula1=first, operator='greaterThanOrEqual' if kind != 'list' else None, allow_blank=True)
             dv.showErrorMessage = True; dv.errorTitle = '值无效'; dv.error = '请填写有效值'
             ws.add_data_validation(dv); col = get_column_letter(fields.index(field)+1); dv.add(f'{col}2:{col}10001')
-    if active_table in SHEETS:
+    if scope is None and active_table in SHEETS:
         wb.active = wb[SHEETS[active_table]]
     out = io.BytesIO(); wb.save(out); return out.getvalue()
 
@@ -142,7 +154,8 @@ def _key(table, row):
     return json.dumps([row.get(f, [] if is_list(table, f) else '') for f in fields], ensure_ascii=False)
 
 
-def preview_rules_import(base, files):
+def preview_rules_import(base, files, scope=None):
+    tables = tables_for_scope(scope)
     result = copy.deepcopy(base); issues = []; records = []; batch = WorkbookBatch(files)
     def issue(source, field, message):
         issues.append({**source, 'field':field, 'message':message})
@@ -152,10 +165,14 @@ def preview_rules_import(base, files):
         try:
             source['file'],raw=batch.decode(file)
             wb=batch.open(raw)
+            if scope is not None and not any(key in wb.sheetnames or SHEETS[key] in wb.sheetnames for key in tables):
+                issue(source, '', '请选择含以下任一工作表的文件：' + '、'.join(SHEETS[key] for key in tables))
+                continue
             for ws in wb:
                 source = {**source, 'sheet':ws.title, 'row':1}
                 table = next((t for t, title in SHEETS.items() if ws.title in [t, title]), None)
                 if not table: issue(source, '', '未知规则工作表'); continue
+                if table not in tables: continue
                 if ws.max_column and ws.max_column > len(FIELDS[table])+8: issue(source, '', '列数超出模板范围'); continue
                 rows = ws.iter_rows(); headers = header_values(rows)
                 aliases = {label(table,f):f for f in FIELDS[table]} | {f:f for f in FIELDS[table]}

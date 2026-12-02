@@ -27,6 +27,23 @@ const isProfileView=()=>view==='benefits' || view==='rivals';
 const isCampaignView=()=>view==='schedule' || isReportingView();
 const isRuleView=()=>Object.hasOwn(orderRules.titles,view);
 const activeEditor=()=>isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
+const draftControls=()=>(tab==='schedule' || tab==='reporting') && typeof scheduleExcel!=='undefined'
+  ?scheduleExcel.controls(activeEditor()):activeEditor();
+const excelLabels={schedule:'车型资料',reporting:'小订首销填报',options:'电池与选配',generation:'代际规则'};
+const reportingExcel={
+  openExport:campaignEditor.openExport,
+  importFiles:files=>campaignEditor.importModule(files,'reporting'),
+  template:()=>{
+    const stages=campaignEditor.reportStages().filter(s=>s.hasSummary && matchesModelAndYear(s.model,s.secondary))
+      .map(({model,secondary,noSmallOrders})=>({model,secondary,noSmallOrders}));
+    return download('campaign/template?scope=reporting',{stages},'小订首销填报-导入模板.xlsx');
+  },
+};
+function excelTools(group) {
+  if (group==='schedule') return scheduleExcel;
+  if (group==='reporting') return reportingExcel;
+  if (group==='generation' || group==='options') return orderRules;
+}
 const publishGroups = [
   {title:'车型与日程、小订首销填报', editor:campaignEditor},
   {title:'代际规则、电池与选配', editor:orderRules},
@@ -106,12 +123,14 @@ async function writeApi(path, body) {
 // Disable all live inputs for the entire request, including dialogs. Never let a save response replace newer edits.
 function flags() {
   document.querySelectorAll('[data-request-disabled]').forEach(e=>{e.disabled=e.dataset.requestDisabled==='true';delete e.dataset.requestDisabled;});
-  const editor=activeEditor(), ready=editor.ready(), history=tab==='history';
+  const editor=draftControls(), ready=editor.ready(), history=tab==='history';
   $('#save').disabled=readonly || history || !ready || !editor.isDirty();
   $('#publish').disabled=readonly || !csrf || !publishGroups.some(({editor})=>!editor.ready() || editor.hasPendingPublish());
   for(const id of ['save','undo','redo']) $('#'+id).hidden=history;
-  $('#import').disabled=history || readonly || !ready;
-  $('#export').disabled=$('#template').disabled=history || !ready;
+  const excelReady=tab==='schedule' && scheduleToolsAvailable
+    ?campaignEditor.ready() && typeof productProfiles!=='undefined' && productProfiles.ready():ready;
+  $('#import').disabled=history || readonly || !excelReady;
+  $('#export').disabled=$('#template').disabled=history || !excelReady;
   $('#clear-filters').disabled=!searchValue();
   $('#campaign-import').hidden=$('#reload-rules').hidden=readonly;
   $('#campaign-import').disabled=$('#reload-rules').disabled=readonly || !csrf;
@@ -270,7 +289,7 @@ filterToggle.onclick = () => {
 };
 const viewTabs = $('#view-tabs');
 function updateExcelActions() {
-  const scope = isProfileView() ? viewLabels[view] : isRuleView() ? '脚本规则' : isReportingView() ? '小订与首销' : '车型与日程';
+  const scope = excelLabels[tab];
   for (const [id, description] of [
     ['template', '下载' + scope + '模板（Excel）'],
     ['import', '导入' + scope + '（Excel）'],
@@ -287,6 +306,7 @@ tabSizes.observe(viewTabs);
 function render() {
   filters();
   if (nav.dataset.active !== tab) {
+    updateExcelActions();
     nav.querySelectorAll('[data-tab]').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');});
     nav.dataset.active = tab;
     viewTabs.hidden = sections[tab].length === 1;
@@ -294,7 +314,6 @@ function render() {
     revealActiveTab(nav);
   }
   if (viewTabs.dataset.active !== view) {
-    updateExcelActions();
     for (const button of viewTabs.children) {
       const active = button.dataset.view === view;
       button.classList.toggle('active', active);
@@ -486,7 +505,10 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
 function formSelect(field,values,current,mandatory=false) {return `<select name="${field}" ${mandatory?'required':''}>${option('','请选择',current)+values.map(([id,text])=>option(id,text,current)).join('')}</select>`;}
 async function download(path,body,filename) {
   const response=await serviceFetch(path,body);
-  if(!response.ok)throw Error((await response.json()).error);
+  if (!response.ok) {
+    const result=await response.json();
+    throw Object.assign(new Error(result.error || '下载失败'),{status:response.status,details:result});
+  }
   const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function fileBase64(file) {return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('读取文件失败：'+file.name));reader.readAsDataURL(file);});}
@@ -558,44 +580,39 @@ function updateSearch() {
 $('#search').oninput=e=>{if(!e.isComposing)updateSearch();};
 $('#search').addEventListener('compositionend',updateSearch);
 $('#save').onclick=()=>{
-  if (!sessionUser && !$('#owner').value.trim()) writeModal('保存草稿','',activeEditor().save,'保存草稿');
-  else run(activeEditor().save,'正在保存草稿…');
+  const editor=draftControls();
+  if (!sessionUser && !$('#owner').value.trim()) writeModal('保存草稿','',editor.save,'保存草稿');
+  else run(editor.save,'正在保存草稿…');
 };
 $('#error-detail').onclick=()=>modal('操作未完成',`<p class="error">${esc($('#error-notice').textContent)}</p>`);
 $('#publish').onclick=()=>run(()=>reviewPublication(),'正在核对发布差异…');
 $('#reload').onclick=()=>{
   if (!csrf) return run(async()=>{await start(); notice('已重新连接');},'正在连接…');
   if (tab==='history') return run(()=>renderHistory(searchValue(),true),'正在刷新记录…');
-  const editor=activeEditor();
+  const editor=draftControls();
   const load=async()=>{
     await editor.load();
     notice(editor===campaignEditor && editor.hasPendingProjection()?'草稿已载入，报表数据仍待同步':'已重新载入草稿');
   };
   if (!editor.isDirty()) return run(load,'正在重新载入草稿…');
-  const group=publishGroups.find(group=>group.editor===editor);
-  modal('放弃未保存的修改？',`<p>「${esc(group.title)}」将恢复到最近保存的草稿。</p>`,load,'放弃修改并载入');
+  const title=editor!==activeEditor()?'车型资料':publishGroups.find(group=>group.editor===editor).title;
+  modal('放弃未保存的修改？',`<p>「${esc(title)}」将恢复到最近保存的草稿。</p>`,load,'放弃修改并载入');
   $('#cancel').focus();
 };
-$('#undo').onclick=()=>activeEditor().undo();
-$('#redo').onclick=()=>activeEditor().redo();
+$('#undo').onclick=()=>draftControls().undo();
+$('#redo').onclick=()=>draftControls().redo();
 $('#export').onclick=()=>{
-  if(view==='schedule' && !scheduleToolsAvailable) return notice('重启车型配置服务后可导出 A–N 列。',true);
-  run(activeEditor().openExport,'正在导出…');
+  if(tab==='schedule' && !scheduleToolsAvailable) return notice('重启车型配置服务后可导出车型资料。',true);
+  run(excelTools(tab).openExport,'正在导出…');
 };
-$('#template').onclick=()=>run(()=>{
-  if(isProfileView() || isRuleView()) return activeEditor().template();
-  const name=isReportingView()?'小订首销填报':'车型与日程';
-  const stages=isReportingView()?campaignEditor.reportStages().filter(s=>s.hasSummary && matchesModelAndYear(s.model,s.secondary))
-    .map(({model,secondary,noSmallOrders})=>({model,secondary,noSmallOrders})):null;
-  return download('campaign/template?'+new URLSearchParams({scope:tab,view}),stages?{stages}:undefined,name+'-导入模板.xlsx');
-});
+$('#template').onclick=()=>run(excelTools(tab).template);
 $('#import').onclick=()=>{
-  $('#file').multiple=isRuleView();
+  $('#file').multiple=tab==='generation' || tab==='options';
   $('#file').click();
 };
 $('#file').onchange=e=>{
   const files=[...e.target.files];e.target.value='';
-  if(files.length)run(()=>isCampaignView()?campaignEditor.importModule(files,tab):activeEditor().importFiles(files),'正在预览导入…');
+  if(files.length)run(()=>excelTools(tab).importFiles(files),'正在预览导入…');
 };
 $('#campaign-file').onchange=event=>{
   const files=[...event.target.files];event.target.value='';
@@ -611,7 +628,7 @@ window.addEventListener('keydown',event=>{
   }
   if(busy||$('#dialog').open||event.target.isContentEditable||event.target.closest('textarea,input:not([type=checkbox])'))return;
   const action=key==='z'?(event.shiftKey?'redo':'undo'):key==='y'?'redo':'';
-  if(action&&!$('#'+action).disabled){event.preventDefault();activeEditor()[action]();}
+  if(action&&!$('#'+action).disabled){event.preventDefault();draftControls()[action]();}
 });
 window.addEventListener('beforeunload',e=>{
   if(frameAccount && !frameAccount.current)return;
@@ -654,6 +671,7 @@ async function start() {
   render();
   if (readonly) {
     await campaignEditor.load();
+    if (scheduleToolsAvailable && typeof productProfiles!=='undefined') await productProfiles.load();
   } else {
     const loads = await Promise.allSettled(publishGroups.map(group=>group.editor.load()));
     filters();

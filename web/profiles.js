@@ -11,11 +11,10 @@ const productProfiles = (() => {
   const ready = () => Boolean(state);
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
-  const modelNames = () => draft ? draft.benefits.map(row=>row.model) : [];
-  function filterNames(known) {
-    const names=new Set([...known,...modelNames()]);
+  function filterNames(known,data=draft) {
+    const names=new Set([...known,...(data?.benefits || []).map(row=>row.model)]);
     const represented=new Set([...names].flatMap(seriesMembers));
-    for (const row of draft?.rivals || []) {
+    for (const row of data?.rivals || []) {
       for (const series of row.models.flatMap(seriesMembers)) {
         if (!represented.has(series)) names.add(series);
       }
@@ -39,10 +38,10 @@ const productProfiles = (() => {
     }
     return [...codes].map(code=>brand+' '+code);
   }
-  function namesFor(scope) {
-    let names=[...campaignEditor.modelNames(),...modelNames()];
+  function namesFor(scope,data=draft,known=campaignEditor.modelNames()) {
+    let names=[...known,...(data?.benefits || []).map(row=>row.model)];
     if (scope==='rivals') {
-      const linked=draft?.rivals.flatMap(row=>row.models) || [];
+      const linked=data?.rivals.flatMap(row=>row.models) || [];
       names=[...names,...linked].flatMap(seriesMembers);
     }
     // Order Analysis's full model selector sorts by brand and compact subject name.
@@ -61,14 +60,18 @@ const productProfiles = (() => {
   }
   async function load() { accept(await api('profiles/state')); }
   function change(key, rows) {
-    const next={...draft,[key]:rows};
+    replace({...draft,[key]:rows});
+  }
+  function replace(next,group) {
     if (same(next,draft)) return;
-    undo.push(draft); if (undo.length>30) undo.shift();
+    undo.push({data:draft,group:group ?? scheduleExcel.nextStep()}); if (undo.length>30) undo.shift();
     redo=[]; draft=next; renderKeepingScroll();
   }
-  function step(from,to) {
-    if (!from.length || readonly || busy) return;
-    to.push(draft); draft=from.pop(); renderKeepingScroll();
+  function stepLocal(back) {
+    const from=back?undo:redo, to=back?redo:undo;
+    if (!from.length) return;
+    const entry=from.pop();
+    to.push({data:draft,group:entry.group}); draft=entry.data; renderKeepingScroll();
   }
   async function write(action) {
     accept(await writeApi('profiles/'+action,{data:draft,revision:state.revision}));
@@ -143,9 +146,9 @@ const productProfiles = (() => {
     form.onsubmit=e=>{e.preventDefault();$('#confirm').click();};
     if (source.error) $('#dialog-error').textContent=source.error;
   }
-  function rivalIndex() {
+  function rivalIndex(data=draft) {
     const byModel=new Map();
-    for(const r of draft.rivals) for(const m of r.models) {
+    for(const r of data.rivals) for(const m of r.models) {
       if (!byModel.has(m)) byModel.set(m,new Map());
       byModel.get(m).set(r.name.toLowerCase(),r.name);
     }
@@ -281,7 +284,7 @@ const productProfiles = (() => {
         const rows=linkedRows(base.rivals,field.dataset.rivalModel,names,ids);
         if (same(rows,draft.rivals)) return;
         if (draft===base) {
-          undo.push(base); if (undo.length>30) undo.shift();
+          undo.push({data:base,group:scheduleExcel.nextStep()}); if (undo.length>30) undo.shift();
           redo=[];
         }
         if (same(rows,base.rivals)) { undo.pop(); draft=base; }
@@ -290,20 +293,16 @@ const productProfiles = (() => {
       };
     }
   }
-  async function excel(template=false) {
-    const scope=view, index=rivalIndex();
-    const rows=scope==='rivals'?namesFor(scope).map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]):
-      template?namesFor(scope).map(m=>[m,'','','','','']):
-        [...benefitGroups().values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
-    await download('profiles/workbook',{scope,rows,template},viewLabels[scope]+(template?'模板':'')+'.xlsx');
-  }
-  async function importFiles(files) {
-    const scope=view, [file]=await encodeWorkbooks(files);
-    const result=await api('profiles/import-preview',{scope,file,data:draft,models:namesFor(scope)});
-    if (!result.changes.length) return notice('与当前资料一致');
-    const rows=result.changes.map(([label,before,after])=>`<tr><td>${esc(label)}</td><td>${esc(before)}</td><td>${esc(after)}</td></tr>`);
-    modal('导入'+viewLabels[scope]+' · '+rows.length+' 项变更','<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>'+rows.join('')+'</tbody></table></div>',
-      ()=>change(scope,result.rows),'应用到编辑区');
+  function workbookRows(template,data,known,models=[]) {
+    const selected=new Set(models), series=new Set(models.flatMap(seriesMembers));
+    const index=rivalIndex(data);
+    const rivals=namesFor('rivals',data,known).filter(m=>!series.size || series.has(m))
+      .map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]);
+    const groups=new Map(namesFor('benefits',data,known).filter(m=>!selected.size || selected.has(m)).map(m=>[m,[]]));
+    for (const r of data.benefits) groups.get(r.model)?.push(r);
+    const benefits=template?[...groups.keys()].map(m=>[m,'','','','','']):
+      [...groups.values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
+    return {rivals,benefits};
   }
 
   function render() {
@@ -361,6 +360,137 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {openExport:()=>excel(),template:()=>excel(true),importFiles,ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
-    canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(undo,redo),redo:()=>step(redo,undo),render,handle};
+  return {ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
+    namesFor,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
+    historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
+    canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};
+})();
+
+const scheduleExcel = (() => {
+  let sequence=0, firstImport=0;
+  const editors=()=>[campaignEditor,productProfiles];
+  const ready=()=>editors().every(e=>e.ready());
+  const inHistory=(editor,back)=>Boolean(firstImport && (editor.historyStep(back) || 0)>=firstImport);
+  function nextStep(importing=false) {
+    if (firstImport) {
+      const stillApplied=editors().some(e=>inHistory(e,true));
+      for (const editor of editors()) editor.clearRedo();
+      if (!stillApplied) firstImport=0;
+    }
+    sequence++;
+    if (importing && !firstImport) firstImport=sequence;
+    return sequence;
+  }
+
+  // One workbook can touch both editor histories. Matching step numbers are undone together.
+  function controls(local) {
+    if (!firstImport || !editors().some(e=>inHistory(e,true) || inHistory(e,false))) return local;
+    function targets(back) {
+      const eligible=editors().filter(e=>e===local || inHistory(e,back));
+      const steps=eligible.map(e=>e.historyStep(back)).filter(Number.isFinite);
+      const next=back?Math.max(...steps):Math.min(...steps);
+      return eligible.filter(e=>e.historyStep(back)===next);
+    }
+    const step=back=>run(async()=>{
+      for (const editor of targets(back)) await editor.stepLocal(back);
+    });
+    async function save() {
+      const changed=editors().filter(e=>e.isDirty());
+      if (changed.length===2) {
+        return campaignEditor.saveWithProfiles({profileRevision:productProfiles.revision(),profileData:productProfiles.editing()});
+      }
+      if (changed.length) return changed[0].save();
+    }
+    async function load() {
+      const [campaign,profiles]=await Promise.all([api('campaign/state'),api('profiles/state')]);
+      campaignEditor.accept(campaign);
+      productProfiles.accept(profiles);
+      firstImport=0;
+    }
+    return {ready,isDirty:()=>editors().some(e=>e.isDirty()),save,load,
+      canUndo:()=>targets(true).length>0,canRedo:()=>targets(false).length>0,
+      undo:()=>step(true),redo:()=>step(false)};
+  }
+  async function writeBook(source,template,models,data,known,revisions={}) {
+    const filename=template?'车型资料-导入模板.xlsx':'车型资料.xlsx';
+    const body={source,template,models,rows:productProfiles.workbookRows(template,data,known,models),...revisions};
+    const path='profiles/category-workbook';
+    if (!template && source==='editor') {
+      return campaignEditor.categoryRequest(path,body,(url,payload)=>download(url,payload,filename));
+    }
+    return download(path,body,filename);
+  }
+  function template() {
+    return writeBook('draft',true,[],productProfiles.editing(),campaignEditor.modelNames());
+  }
+  async function openExport() {
+    const [campaign,profiles]=await Promise.all([api('campaign/state'),api('profiles/state')]);
+    const hasPublished=Boolean(campaign.publishedRevision || profiles.publishedRevision);
+    const published=campaign.publishedRevision?await api('campaign/published'):null;
+    function modelsIn(snapshot) {
+      const names=new Set();
+      for (const sheet of snapshot?.sheets || []) {
+        const headers=new Set(sheet.headerRows);
+        sheet.rows.forEach((row,i)=>{
+          if (row[0] && !headers.has(i+1) && !['合计','总计'].includes(row[0])) names.add(row[0]);
+        });
+      }
+      return [...names];
+    }
+    const editions={
+      editor:{data:productProfiles.editing(),known:campaignEditor.modelNames()},
+      draft:{data:profiles.draft,known:modelsIn(campaign),
+        revisions:{campaignRevision:campaign.revision,profileRevision:profiles.revision}},
+      published:{data:profiles.published,known:modelsIn(published),
+        revisions:{campaignRevision:published?.revision || 0,profileRevision:profiles.publishedRevision}},
+    };
+    const choices=key=>{
+      const {data,known}=editions[key];
+      return productProfiles.filterNames(known,data).map(name=>
+        `<label><input type="checkbox" name="models" value="${esc(name)}">${esc(name)}</label>`).join('');
+    };
+    const options=choices('editor');
+    modal('导出车型资料',`<form class="campaign-export"><label>数据版本<select name="source">
+      <option value="editor">当前编辑区</option><option value="draft">已保存草稿</option>${hasPublished?'<option value="published">已发布数据</option>':''}</select></label>
+      <details class="campaign-export-models" ${options?'':'hidden'}><summary>筛选车型（默认全部）</summary><div class="members">${options}</div></details></form>`,values=>{
+      const key=values.get('source'), {data,known,revisions}=editions[key];
+      return writeBook(key,false,values.getAll('models'),data,known,revisions);
+    },'下载 Excel');
+    $('[name="source"]').onchange=e=>{
+      const area=$('.campaign-export-models');
+      const selected=new Set(new FormData(e.target.form).getAll('models'));
+      const options=choices(e.target.value);
+      area.querySelector('.members').innerHTML=options; area.hidden=!options;
+      for (const field of area.querySelectorAll('[name=models]')) field.checked=selected.has(field.value);
+    };
+  }
+  async function importFiles(files) {
+    if (files.length!==1) throw Error('请选择一份车型资料工作簿');
+    const [file]=await encodeWorkbooks(files);
+    const data=productProfiles.editing();
+    const scopes=['rivals','benefits'];
+    const models=Object.fromEntries(scopes.map(key=>[key,productProfiles.namesFor(key)]));
+    const result=await campaignEditor.categoryRequest('campaign/profile-import-preview',{...file,data,models});
+    const changes=scopes.filter(key=>result.profiles[key]?.changes.length);
+    if (!result.edits.length && !changes.length) return notice('与当前资料一致');
+    const next={...data}, groups=[];
+    const rows=campaignEditor.describeScheduleChanges(result.edits);
+    if (rows.length) groups.push(`<dt>车型与日程</dt><dd>${rows.length} 处更改</dd>`);
+    for (const key of changes) {
+      const entries=result.profiles[key];
+      next[key]=entries.rows;
+      groups.push(`<dt>${viewLabels[key]}</dt><dd>${entries.changes.length} 处更改</dd>`);
+      rows.push(...entries.changes);
+    }
+    const detailRows=rows.map(cells=>'<tr>'+cells.map(cell=>`<td>${esc(cell)}</td>`).join('')+'</tr>').join('');
+    const details=`<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${detailRows}</tbody></table></div>`;
+    modal('导入预览',`<div class="file-list"><span>${esc(file.name)}</span></div><dl>${groups.join('')}</dl>${details}`,async()=>{
+      // The campaign preview can fail. Complete it before replacing either profile table.
+      const group=sequence+1;
+      if (result.edits.length) await campaignEditor.apply(result.edits,group);
+      nextStep(true);
+      if (changes.length) productProfiles.replace(next,group);
+    },'应用到编辑区');
+  }
+  return {ready,controls,nextStep,template,openExport,importFiles};
 })();

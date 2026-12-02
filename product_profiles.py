@@ -155,7 +155,8 @@ def state(db):
         ORDER BY id DESC""").fetchall()
     versions = [(row['kind'], series_profiles(json.loads(row['data']))) for row in rows]
     return {'revision': rows[0]['id'] if rows else 0, 'draft': versions[0][1] if versions else EMPTY,
-            'published': next((data for kind, data in versions if kind == '发布'), EMPTY)}
+            'published': next((data for kind, data in versions if kind == '发布'), EMPTY),
+            'publishedRevision': next((row['id'] for row in rows if row['kind'] == '发布'), 0)}
 
 
 def read(connect):
@@ -195,14 +196,18 @@ def history_changes(connect, ident):
 
 
 def save(connect, data, revision, actor, publish):
-    validate(data)
-    data = series_profiles(data)
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        current = state(db)
-        if current['revision'] != revision:
-            raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
-        if data != current['draft'] or (publish and data != current['published']):
-            db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
-                       ('发布' if publish else '保存草稿', actor, now(), json.dumps(data, ensure_ascii=False)))
-        return state(db)
+        return save_in_transaction(db,data,revision,actor,publish)
+
+
+def save_in_transaction(db, data, revision, actor, publish=False):
+    validate(data)
+    data = series_profiles(data)
+    current = state(db)
+    if current['revision'] != revision:
+        raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
+    if data != current['draft'] or (publish and data != current['published']):
+        db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
+                   ('发布' if publish else '保存草稿', actor, now(), json.dumps(data, ensure_ascii=False)))
+    return state(db)

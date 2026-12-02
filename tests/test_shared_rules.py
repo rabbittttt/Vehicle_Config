@@ -59,6 +59,32 @@ class RuleTests(unittest.TestCase):
         p=preview_rules_import(data,[{'raw':rules_excel(data)},{'raw':rules_excel(other)}]);self.assertTrue(any('冲突' in x for x in p['errors']))
         p=preview_rules_import(data,[{'raw':rules_excel(data,True)}]);self.assertEqual(p['data'],data)
 
+    def test_excel_scope_controls_download_and_mixed_workbook_import(self):
+        base = self.changed()
+        edited = copy.deepcopy(base)
+        edited['gen_names'].append({'id':'g2','source':'旧传播名','target':'标准传播名'})
+        edited['option_prices'][0]['price'] = 300
+        old_export = {'raw':rules_excel(edited)}
+        for scope, titles, changed_table in (
+            ('generation',['代际显示名称','代际合并'],'gen_names'),
+            ('options',['电池包规则','选配名称合并','选配金'],'option_prices')
+        ):
+            with self.subTest(scope=scope):
+                for template in (True,False):
+                    raw = rules_excel(edited,template=template,active_table='option_prices',scope=scope)
+                    book = load_workbook(BytesIO(raw))
+                    self.assertEqual(book.sheetnames,titles)
+                    self.assertEqual(book.active.title,titles[0])
+                    book.close()
+                result = preview_rules_import(base,[old_export],scope)
+                expected = dict(base)
+                expected[changed_table] = edited[changed_table]
+                self.assertEqual(result['issues'],[])
+                self.assertEqual(result['data'],expected)
+        wrong = preview_rules_import(base,[{'raw':rules_excel(edited,scope='generation')}],'options')
+        self.assertIn('电池包规则', wrong['errors'][0])
+        self.assertEqual(wrong['data'],base)
+
     def test_excel_fixed_and_conditional_prices_roundtrip(self):
         data = self.changed()
         prices = data['option_prices']

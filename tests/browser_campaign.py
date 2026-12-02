@@ -140,8 +140,8 @@ def check_configuration(page):
     ready(page)
     expect(page.locator('[name=sheets], [name=dateFrom]')).to_have_count(0)
     sheets = download(page)
-    assert len(sheets) == 1
-    headers, row = next(iter(sheets.values()))
+    assert set(sheets) == {'车型汇总','竞品车型','购车权益'}
+    headers, row = sheets['车型汇总']
     assert list(headers) == SUMMARY_FIELDS[:14]
     assert headers[5] == '小订发布时段' and row[5] == '晚上'
     assert row[2] == '中大型' and row[12] == 3
@@ -726,7 +726,7 @@ def check_module_imports(browser):
         book = load_workbook(BytesIO(Path(received.value.path()).read_bytes()))
         try:
             if reporting:
-                assert book.active.title == sheet
+                assert book.active.title == '车型汇总'
                 assert set(book.sheetnames) == {'车型汇总','小订by天','小订期退订进度','小转大进度','直接大定进度','首销期退订进度'}
                 for title in set(book.sheetnames) - {'车型汇总'}:
                     headers = [cell.value for cell in book[title][1]]
@@ -763,7 +763,7 @@ def check_module_imports(browser):
         upload(page, raw)
         page.locator('#cancel').click()
         expect(page.locator('#content')).not_to_contain_text('导入车型')
-        schedule_template = '车型与日程-导入模板.xlsx'
+        schedule_template = '车型资料-导入模板.xlsx'
         raw = filled_template(page, schedule_template, '车型汇总', {
             'A2':'导入车型', 'C2':'模板档位', 'I2':date(2026,11,26),
             'A3':'另一车型', 'B3':'首发', 'I3':date(2026,11,30)})

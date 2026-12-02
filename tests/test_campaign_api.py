@@ -50,6 +50,66 @@ class CampaignApiTests(unittest.TestCase):
         with urlopen(self.base + 'campaign/state') as response:
             return json.load(response)
 
+    def test_vehicle_profile_workbook_previews_new_model_and_saves_both_drafts_atomically(self):
+        def download(**options):
+            body = {'rows':{'benefits':[], 'rivals':[]}, **options}
+            request = Request(self.base+'profiles/category-workbook', data=json.dumps(body).encode(),
+                              headers={'X-CSRF-Token':self.token})
+            with urlopen(request) as response:
+                return load_workbook(BytesIO(response.read()))
+
+        book = download(template=True)
+        self.assertEqual(book.sheetnames, [SUMMARY,'竞品车型','购车权益'])
+        self.assertEqual(list(next(book.active.values)),SUMMARY_FIELDS[:14])
+        self.assertTrue(book['购车权益'].column_dimensions['F'].hidden)
+        model = '问界 M9 2026款'
+        book[SUMMARY].append([model,'首销','高配'])
+        book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
+        book['购车权益'].append([model,'','2026-12-01','','购车礼'])
+        raw = BytesIO()
+        book.save(raw)
+        book.close()
+        empty = {'benefits':[], 'rivals':[]}
+        preview_body = dict(revision=0,edits=[],merge=True,name='资料.xlsx',
+                            content=base64.b64encode(raw.getvalue()).decode(), data=empty, models=empty)
+        with self.post('profile-import-preview',preview_body) as response:
+            result = json.load(response)
+        self.assertEqual(self.draft()['revision'],0)
+        data = {scope:value['rows'] for scope,value in result['profiles'].items()}
+        self.assertEqual([r['name'] for r in data['rivals']],['竞品甲','竞品乙'])
+        self.assertEqual(data['benefits'][0]['model'],model)
+        edits = result['edits']
+        for source, expected_name in [('editor',model),('draft',None),('published',None)]:
+            book = download(source=source,revision=0,edits=edits,campaignRevision=0,profileRevision=0)
+            self.assertEqual(book.active['A2'].value,expected_name)
+            book.close()
+        body = dict(revision=0,merge=True,edits=edits,owner='联合验收',profileData=data,profileRevision=19)
+        with self.assertRaises(HTTPError) as stale:
+            self.post('profile-save',body)
+        with stale.exception as response:
+            self.assertEqual(response.code,409)
+        self.assertEqual(self.draft()['revision'],0)
+        body['profileRevision']=0
+        with self.post('profile-save',body) as response:
+            saved=json.load(response)
+        self.assertEqual(saved['campaign']['sheets'][0]['rows'][1][:3],[model,'首销','高配'])
+        self.assertEqual(saved['profiles']['draft'],data)
+        self.assertEqual(saved['profiles']['revision'],1)
+        self.assertEqual(saved['profiles']['publishedRevision'],0)
+        for campaign_revision, profile_revision in [(0,1),(1,0)]:
+            with self.assertRaises(HTTPError) as stale:
+                download(source='draft',campaignRevision=campaign_revision,profileRevision=profile_revision)
+            with stale.exception as response:
+                self.assertEqual(response.code,409)
+                self.assertIn('重新打开导出',json.load(response)['error'])
+        book = download(source='draft',campaignRevision=1,profileRevision=1)
+        self.assertEqual(book.active['A2'].value,model)
+        book.close()
+        # Changes confined to either draft don't invalidate the published snapshot.
+        book = download(source='published',campaignRevision=0,profileRevision=0)
+        self.assertIsNone(book.active['A2'].value)
+        book.close()
+
     def test_combined_history_filters_and_paginates_both_sources_together(self):
         def history(**params):
             with urlopen(self.base + 'change-history?' + urlencode(params)) as response:

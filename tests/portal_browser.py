@@ -95,7 +95,7 @@ def check_imports(page, app, account, model):
         assert identity and json.loads(unquote(identity))['account'] == account
 
     template = apply_edits(empty_workbook(), [{'sheet':'车型汇总', 'row':2, 'col':1, 'value':model}])
-    submit(app.locator('#import'), '日程.xlsx', export_workbook(template, {'scope':'schedule'}), 'module-import-preview')
+    submit(app.locator('#import'), '日程.xlsx', export_workbook(template, {'scope':'schedule'}), 'profile-import-preview')
     expect(app.get_by_role('heading', name='导入预览')).to_be_visible()
     app.locator('#cancel').click()
     expect(app.locator('#content')).not_to_contain_text(model)

@@ -42,26 +42,25 @@ const campaignEditor = (() => {
     else flags();
   }
   async function load() { accept(await api('campaign/state')); }
-  async function apply(changes) {
+  async function apply(changes,group) {
     if (!changes.length) return;
     const next = edits.concat(changes);
     const result = await draftRequest('campaign/preview',next);
-    undo.push(edits.length);
+    undo.push({offset:edits.length,group:group ?? scheduleExcel.nextStep()});
     if (undo.length > 30) undo.shift();
     redo = [];
     edits = next;
     current = result;
     renderKeepingScroll();
   }
-  function step(back) {
-    if (busy || readonly || (back ? !undo.length : !redo.length)) return;
-    run(async () => {
-      const next = back ? edits.slice(0,undo.at(-1)) : edits.concat(redo.at(-1));
-      const result = next.length ? await draftRequest('campaign/preview',next) : saved;
-      if (back) redo.push(edits.slice(undo.pop()));
-      else { undo.push(edits.length); redo.pop(); }
-      edits = next; current = result; renderKeepingScroll();
-    });
+  async function stepLocal(back) {
+    const entry=(back?undo:redo).at(-1);
+    if (!entry) return;
+    const next = back ? edits.slice(0,entry.offset) : edits.concat(entry.changes);
+    const result = next.length ? await draftRequest('campaign/preview',next) : saved;
+    if (back) { redo.push({changes:edits.slice(entry.offset),group:entry.group}); undo.pop(); }
+    else { undo.push({offset:edits.length,group:entry.group}); redo.pop(); }
+    edits = next; current = result; renderKeepingScroll();
   }
   function conflictValue(value) {
     if (value===null || value===undefined || value==='') return '（空）';
@@ -72,7 +71,7 @@ const campaignEditor = (() => {
     if (typeof value==='object') return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）');
     return String(value);
   }
-  function chooseConflicts(conflicts,previous,owner) {
+  function chooseConflicts(conflicts,previous,owner,profiles) {
     const fields=conflicts.map((item,i)=>{
       const heading=[item.sheet,item.model,item.secondary,item.field].filter(Boolean).map(esc).join(' · ');
       const choice=(key,label,value)=>`<label><input type="radio" name="c${i}" value="${key}" required><span>${label}<strong>${esc(conflictValue(value))}</strong></span></label>`;
@@ -87,20 +86,24 @@ const campaignEditor = (() => {
     writeModal('解决保存冲突',`<form data-save-conflicts>${fields}</form>`,values=>{
       const choices={...previous};
       conflicts.forEach((item,i)=>{choices[item.id]={choice:values.get('c'+i),current:item.current};});
-      return saveWithChoices(choices);
+      return saveWithChoices(choices,profiles);
     },'保存所选结果');
     if (owner && !sessionUser) $('#write-owner').value=owner;
   }
-  async function saveWithChoices(resolutions) {
+  async function saveWithChoices(resolutions,profiles) {
     const owner=($('#dialog[open] #write-owner') || $('#owner')).value.trim();
     try {
-      accept(await draftRequest('campaign/save',edits,{resolutions},writeApi));
+      if (profiles) {
+        const result=await draftRequest('campaign/profile-save',edits,{...profiles,resolutions},writeApi);
+        accept(result.campaign);
+        productProfiles.accept(result.profiles);
+      } else accept(await draftRequest('campaign/save',edits,{resolutions},writeApi));
     } catch(error) {
       if (error.status!==409 || !error.details?.conflicts?.length) throw error;
-      chooseConflicts(error.details.conflicts,resolutions,owner);
+      chooseConflicts(error.details.conflicts,resolutions,owner,profiles);
       return false;
     }
-    notice(draftName+'已保存');
+    notice((profiles?'车型资料草稿':draftName)+'已保存');
   }
   const save=()=>saveWithChoices({});
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
@@ -235,6 +238,17 @@ const campaignEditor = (() => {
   }
   function stageLabel(primary,secondary) {
     return secondary && !String(secondary).startsWith(primary) ? primary+' · '+secondary : secondary || primary;
+  }
+  function describeScheduleChanges(changes) {
+    const {rows}=sheet(summaryName);
+    const stages=new Map();
+    for (const {row,col,value} of changes) {
+      if (!stages.has(row)) stages.set(row,(rows[row-1] || []).slice(0,2));
+      if (col<=2) stages.get(row)[col-1]=value;
+    }
+    return changes.map(({row,col,value})=>[
+      stageLabel(...stages.get(row))+' · '+rows[0][col-1],rows[row-1]?.[col-1] ?? '',value,
+    ]);
   }
   function periodSummary(start,end,period,days) {
     const dates = start && end ? `${start} 至 ${end}` : start ? `${start} 起` : end ? `截至 ${end}` : '';
@@ -1115,49 +1129,45 @@ const campaignEditor = (() => {
   }
   async function openExport() {
     if(!ready())return;
-    const reporting=isReportingView();
     const check=(name,value,label)=>`<label><input type="checkbox" name="${name}" value="${esc(value)}" ${name==='sheets'?'checked':''}>${esc(label)}</label>`;
     const publishedData=saved.publishedRevision?await api('campaign/published'):null;
     const exportData=publishedData||saved;
     const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name)).join('');
     const modelBoxes=dataset=>{
       const rows=dataset.sheets.find(s=>s.name===summaryName).rows.slice(1);
-      return [...new Set(rows.filter(r=>r[0]).map(r=>reporting ? r[1]||r[0] : r[0]))].map(m=>check('models',m,m)).join('');
+      return [...new Set(rows.filter(r=>r[0]).map(r=>r[1]||r[0]))].map(m=>check('models',m,m)).join('');
     };
     const models=modelBoxes(exportData);
-    const sheetOptions=reporting ? `<fieldset><legend>工作表</legend><div class="members campaign-export-sheets">${sheetBoxes(exportData)}</div></fieldset>
+    const sheetOptions=`<fieldset><legend>工作表</legend><div class="members campaign-export-sheets">${sheetBoxes(exportData)}</div></fieldset>
       <fieldset class="campaign-window"><legend>小订日期范围</legend><div class="form">
-        <label>开始日期<input type="date" name="dateFrom"></label><label>截止日期<input type="date" name="dateTo"></label></div></fieldset>` : '';
-    modal(reporting?'导出小订与首销':'导出车型与日程',`<form class="campaign-export"><label>数据版本<select name="source">
+        <label>开始日期<input type="date" name="dateFrom"></label><label>截止日期<input type="date" name="dateTo"></label></div></fieldset>`;
+    modal('导出小订首销填报',`<form class="campaign-export"><label>数据版本<select name="source">
       ${saved.publishedRevision ? '<option value="published">已发布数据</option>':''}<option value="draft">已保存草稿</option></select></label>
       ${sheetOptions}
       <details class="campaign-export-models" ${models?'':'hidden'}><summary>筛选车型（默认全部）</summary><div class="members">${models}</div></details></form>`,async values=>{
-      const sheets=reporting?values.getAll('sheets'):[summaryName];
+      const sheets=values.getAll('sheets');
       if(!sheets.length)throw Error('请至少选择一个工作表');
       const selection={models:values.getAll('models'),source:values.get('source')};
-      if(!reporting)selection.scope='schedule';
       // A full export includes the derived sheets used by downstream reports.
-      else if(sheetArea.querySelector('input:not(:checked)'))selection.sheets=sheets;
+      if(sheetArea.querySelector('input:not(:checked)'))selection.sheets=sheets;
       if(sheets.includes(dailyName)) {
         const start=values.get('dateFrom'),end=values.get('dateTo');
         if(start && end && start>end)throw Error('小订截止日期不能早于开始日期');
         if(start)selection.dateFrom=start;
         if(end)selection.dateTo=end;
       }
-      await download('campaign/export',selection,reporting?'小订与首销.xlsx':'车型与日程.xlsx');
+      await download('campaign/export',selection,'小订首销填报.xlsx');
     },'下载 Excel');
     const sheetArea=$('.campaign-export-sheets');
     const updateWindow=()=>{$('.campaign-window').hidden=!sheetArea.querySelector('[value="小订by天"]').checked;};
-    if(sheetArea)sheetArea.onchange=updateWindow;
+    sheetArea.onchange=updateWindow;
     $('[name="source"]').onchange=e=>{
       const area=$('.campaign-export-models');
       const selected=e.target.value==='published'?publishedData:saved;
-      if(sheetArea) {
-        const unchecked=new Set([...sheetArea.querySelectorAll('input:not(:checked)')].map(input=>input.value));
-        sheetArea.innerHTML=sheetBoxes(selected);
-        for(const input of sheetArea.querySelectorAll('input'))input.checked=!unchecked.has(input.value);
-        updateWindow();
-      }
+      const unchecked=new Set([...sheetArea.querySelectorAll('input:not(:checked)')].map(input=>input.value));
+      sheetArea.innerHTML=sheetBoxes(selected);
+      for(const input of sheetArea.querySelectorAll('input'))input.checked=!unchecked.has(input.value);
+      updateWindow();
       const names=modelBoxes(selected);
       area.querySelector('.members').innerHTML=names;
       area.hidden=!names;
@@ -1218,6 +1228,9 @@ const campaignEditor = (() => {
     },'恢复草稿');
   }
   return {ready,isDirty,reportMetrics,modelNames,reportStages,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
-    canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>step(true),redo:()=>step(false),
+    canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
+    historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
+    apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),
+    categoryRequest:(path,extra,request)=>draftRequest(path,edits,extra,request),
     render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,importFiles,importModule};
 })();

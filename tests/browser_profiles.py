@@ -52,7 +52,7 @@ def check(browser):
         page.locator('#data-tools').click()
         dialog = page.get_by_role('dialog')
         content = page.locator('#content')
-        def tools_for(title):
+        def check_tools():
             for width in (390, 1440):
                 page.set_viewport_size({'width':width,'height':850})
                 for name in ('template','import','export','data-tools'):
@@ -60,12 +60,17 @@ def check(browser):
                 page.locator('#data-tools').click()
                 expect(page.get_by_role('button',name='运行路径')).to_be_visible()
                 page.locator('#data-tools').click()
-            expect(page.locator('#export')).to_have_attribute('title','导出'+title+'（Excel）')
+            expect(page.locator('#export')).to_have_attribute('title','导出车型资料（Excel）')
 
         def download(control):
             with page.expect_download() as event:
                 page.locator('#'+control).click()
-            return load_workbook(BytesIO(event.value.path().read_bytes()))
+                if control=='export':
+                    page.locator('#confirm').click()
+            book=load_workbook(BytesIO(event.value.path().read_bytes()))
+            assert book.active.title=='车型汇总'
+            assert set(book.sheetnames)=={'车型汇总','购车权益','竞品车型'}
+            return book
 
         def upload(book):
             raw=BytesIO()
@@ -82,7 +87,7 @@ def check(browser):
         assert families==['问界 M9','智界 RX','尚界 Z7','尚界 Z7T','车型乙','车型甲']
         assert page.locator('#model option').all_text_contents()==shared_models
         assert page.locator('#rival-series option').all_text_contents()==['全部车系',*families]
-        tools_for('竞品车型')
+        check_tools()
         first=content.get_by_label('车型甲的竞品车型',exact=True)
         second=content.get_by_label('车型乙的竞品车型',exact=True)
         m9=content.get_by_label('问界 M9的竞品车型',exact=True)
@@ -137,10 +142,9 @@ def check(browser):
         page.locator('#undo').click()
         expect(second).to_have_value('竞品一')
         expect(tiles).to_have_text(['竞品一','竞品二'])
-        assert dict(list(download('export').active.values)[1:])['车型甲']=='竞品一、竞品二'
+        assert dict(list(download('export')['竞品车型'].values)[1:])['车型甲']=='竞品一、竞品二'
         book=download('template')
-        assert book.sheetnames==['竞品车型']
-        sheet=book.active
+        sheet=book['竞品车型']
         assert [cell.value for cell in sheet[1]]==['车系','竞品车型']
         assert [row[0] for row in list(sheet.values)[1:]]==families
         sheet.append(['尊界 V800','竞品预告'])
@@ -174,14 +178,14 @@ def check(browser):
         expect(first).to_have_value('竞品二')
         page.locator('#undo').click()
         expect(m9).to_have_value('竞品三、竞品四、竞品五')
-        exported=list(download('export').active.values)
+        exported=list(download('export')['竞品车型'].values)
         assert exported[0]==('车系','竞品车型')
         assert [row[0] for row in exported[1:]]==families
         by_family=dict(exported[1:])
         assert by_family['车型乙']=='竞品一' and by_family['车型甲']=='竞品二'
         assert by_family['问界 M9']=='竞品三、竞品四、竞品五'
         page.get_by_role('button',name='购车权益',exact=True).click()
-        tools_for('购车权益')
+        check_tools()
         expect(content.get_by_text('车型甲 2026款',exact=True)).to_be_visible()
         benefit_order=['问界 M9 2025款','问界 M9 2027款','问界 M9 Ultra 2026款','智界RX 2027款',
                        '智界 RX 2028款',combined,'尚界 Z7 2027款','车型乙 2027款','车型甲 2026款']
@@ -189,19 +193,19 @@ def check(browser):
         assert page.locator('#model option').all_text_contents()==shared_models
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
-        assert book.sheetnames==['购车权益']
-        assert book.active.column_dimensions['F'].hidden
-        assert [c.value for c in book.active[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
-        assert [row[0] for row in list(book.active.values)[1:]]==benefit_order
-        book.active.append(['尊界 V800 2030款','','','','预告权益',''])
+        sheet=book['购车权益']
+        assert sheet.column_dimensions['F'].hidden
+        assert [c.value for c in sheet[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
+        assert [row[0] for row in list(sheet.values)[1:]]==benefit_order
+        sheet.append(['尊界 V800 2030款','','','','预告权益',''])
         upload(book)
         expect(page.locator('#error-notice')).to_contain_text('车型不存在')
-        book.active.delete_rows(book.active.max_row)
-        book.active['E2']='质保'
-        book.active['E3']='充电'
+        sheet.delete_rows(sheet.max_row)
+        sheet['E2']='质保'
+        sheet['E3']='充电'
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
-        assert [(r[0],r[4]) for r in list(download('export').active.values)[1:]]==[
+        assert [(r[0],r[4]) for r in list(download('export')['购车权益'].values)[1:]]==[
             ('问界 M9 2025款','质保'),('问界 M9 2027款','充电')]
         content.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True)).get_by_role('button',name='新增权益').click()
         expect(dialog.get_by_label('权益名称')).to_have_count(0)
@@ -229,7 +233,7 @@ def check(browser):
         expect(content).to_contain_text('首年保养')
         expect(content).to_contain_text('长续航版、四驱旗舰版')
         exported = download('export')
-        assert next(r[1] for r in list(exported.active.values)[1:] if r[4]=='首年保养')=='长续航版\n四驱旗舰版'
+        assert next(r[1] for r in list(exported['购车权益'].values)[1:] if r[4]=='首年保养')=='长续航版\n四驱旗舰版'
         upload(exported)
         expect(page.get_by_text('与当前资料一致',exact=True)).to_be_visible()
         page.set_viewport_size({'width':390,'height':844})
@@ -280,6 +284,35 @@ def check(browser):
         expect(dialog).to_contain_text('竞品车型')
         assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
         dialog.locator('#cancel').click()
+        # Start from benefits, import a vehicle and both profiles together, then undo and save from other subpages.
+        page.locator('[data-tab=schedule]').click()
+        page.locator('[data-view=benefits]').click()
+        bundled=download('template')
+        bundled['车型汇总'].append(['问界 M6 2030款','首发'])
+        bundled['购车权益'].append(['问界 M6 2030款','','','','跨页权益',''])
+        bundled['竞品车型'].append(['问界 M6','跨页竞品'])
+        upload(bundled)
+        expect(dialog).to_contain_text('跨页权益')
+        page.locator('#confirm').click()
+        expect(content).to_contain_text('跨页权益')
+        page.locator('[data-view=rivals]').click()
+        rival=content.get_by_label('问界 M6的竞品车型',exact=True)
+        expect(rival).to_have_value('跨页竞品')
+        page.locator('#undo').click()
+        expect(rival).to_have_count(0)
+        page.locator('[data-view=schedule]').click()
+        expect(content).not_to_contain_text('问界 M6 2030款')
+        page.locator('#redo').click()
+        expect(content).to_contain_text('问界 M6 2030款')
+        page.locator('#save').click()
+        ready(page)
+        page.reload()
+        ready(page)
+        expect(content).to_contain_text('问界 M6 2030款')
+        page.locator('[data-view=benefits]').click()
+        expect(content).to_contain_text('跨页权益')
+        page.locator('[data-view=rivals]').click()
+        expect(rival).to_have_value('跨页竞品')
         page.close()
 
 

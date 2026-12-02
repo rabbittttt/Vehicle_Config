@@ -8,6 +8,7 @@ import sqlite3
 from tempfile import NamedTemporaryFile
 
 from catalog import Conflict, now, read_history_page
+import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
     DAILY, HEADER_ALIASES, IMPORT_SHEETS, NO_PREORDER, PREORDER_CANCEL_RATE, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
@@ -460,7 +461,7 @@ class CampaignStore:
                    (revision, edition, data))
         db.execute('INSERT INTO activity VALUES (?, ?, ?, ?)', (revision, action, actor, timestamp))
 
-    def _save_merged(self, revision, edits, actor, view_token, resolutions, base_sheets):
+    def save_merged(self, revision, edits, actor, view_token=None, resolutions=None, base_sheets=None, *, profiles=None):
         if resolutions is not None and not isinstance(resolutions,dict):
             raise ValueError('冲突处理选择无效')
         with self._write() as db:
@@ -472,16 +473,20 @@ class CampaignStore:
                 self._update(db,row,encode(merged),'草稿',actor,previous=current)
                 row = self._current(db)
             token = None if visible==merged else remember_base(db,row['revision'],visible,private=True)
+            if profiles is not None:
+                profile_state = product_profiles.save_in_transaction(db,profiles['data'],profiles['revision'],actor)
         error = self._project() if self._needs_projection(row) else ''
         result = self._response(row,visible,error,shared=merged)
         if token:
             result['viewToken'] = token
+        if profiles is not None:
+            return {'campaign':result, 'profiles':profile_state}
         return result
 
     def save(self, revision, edits, actor, publish=False, *, merge=False, view_token=None,
              resolutions=None, base_sheets=None):
         if merge and not publish:
-            return self._save_merged(revision,edits,actor,view_token,resolutions,base_sheets)
+            return self.save_merged(revision,edits,actor,view_token,resolutions,base_sheets)
         with self._write() as db:
             row = self._current(db)
             if publish and view_token is not None:
@@ -539,11 +544,25 @@ class CampaignStore:
         return self.get()
 
     def export(self, selection, source='published'):
-        with closing(self.connect()) as db:
-            row = self._current(db)
-        if source == 'published' and not row['published_revision']:
-            raise ValueError('车型日程与填报数据尚未发布')
+        return export_workbook(self.export_data(source), selection)
+
+    def export_data(self, source, *, profile_versions=None):
         if source not in ('draft', 'published'):
             raise ValueError('未知的导出来源')
-        data = backfill_totals(decode_workbook(row['data'])) if source == 'draft' else decode_workbook(row['published_data'])
-        return export_workbook(data, selection)
+        with closing(self.connect()) as db:
+            db.execute('BEGIN')
+            row = self._current(db)
+            if profile_versions is not None:
+                if any(type(value) is not int or value < 0 for value in profile_versions):
+                    raise ValueError('缺少导出版本，请重新打开导出')
+                published = source == 'published'
+                condition = " WHERE kind='发布'" if published else ''
+                profiles = db.execute('SELECT COALESCE(MAX(id),0) FROM profile_versions'+condition).fetchone()[0]
+                revision = row['published_revision'] if published else row['revision']
+                if profile_versions != (revision,profiles):
+                    raise Conflict('车型资料已更新，请重新打开导出')
+        if source == 'published' and not row['published_revision']:
+            if profile_versions is not None:
+                return empty_workbook()
+            raise ValueError('车型日程与填报数据尚未发布')
+        return backfill_totals(decode_workbook(row['data'])) if source == 'draft' else decode_workbook(row['published_data'])

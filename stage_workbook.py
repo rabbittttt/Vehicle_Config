@@ -1863,7 +1863,7 @@ def module_template(scope, stages=None, view=None):
                     if col in PREORDER_TOTAL_COLUMNS:
                         ws.cell(row_number,j).fill = PatternFill('solid',fgColor='E5E7EB')
         ws.freeze_panes = 'C2'
-    book.active = book[REPORT_VIEWS.get(view,DAILY)]
+    book.active = book[REPORT_VIEWS.get(view,SUMMARY)]
     stream = BytesIO()
     book.save(stream)
     book.close()
@@ -1871,6 +1871,14 @@ def module_template(scope, stages=None, view=None):
 
 
 def export_workbook(data, selection=None):
+    book = build_export_workbook(data, selection)
+    stream = BytesIO()
+    book.save(stream)
+    book.close()
+    return stream.getvalue()
+
+
+def build_export_workbook(data, selection=None):
     selection = {} if selection is None else selection
     if not isinstance(selection,dict):
         raise ValueError('导出条件无效')
@@ -1924,7 +1932,4 @@ def export_workbook(data, selection=None):
         for j,title in enumerate(sheet['rows'][0][1:],2):
             ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
         ws.freeze_panes = 'B2'
-    stream = BytesIO()
-    book.save(stream)
-    book.close()
-    return stream.getvalue()
+    return book
