@@ -136,6 +136,8 @@ textarea{font:inherit;background:var(--surface);resize:vertical;border:1px solid
 .heading{gap:12px}
 .save-actions button{border-radius:var(--control-radius)}
 .view-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:6px 18px;border-bottom:1px solid var(--border)}
+#report-priority{flex-basis:100%;margin:0;line-height:1.5}
+header:not(:has([data-tab="reporting"][aria-current="page"])) + main #report-priority{display:none}
 .view-toolbar:has(> .view-tabs[hidden]):has(> #actions:empty){display:none}
 .view-tabs{display:flex;gap:4px;max-width:100%;min-width:0;overflow-x:auto;padding:4px;scrollbar-width:thin}
 .view-tabs button{flex:none}
