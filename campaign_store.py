@@ -13,7 +13,7 @@ from campaign_merge import merge_workbooks, recalled_base, remember_base, rename
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
-    normalize_daily_identities, validate_publication,
+    anchor_historical_days, normalize_daily_identities, validate_publication,
 )
 
 
@@ -126,7 +126,7 @@ def decode_workbook(payload):
                 summary[field] = [v for v in summary[field] if v.rsplit(':',1)[-1] not in ('24','25')]
     if header[5] == '小订发布时间':
         header[5] = SUMMARY_FIELDS[5]
-    return prune_progress_data(data)
+    return anchor_historical_days(prune_progress_data(data))
 
 
 def _edited_workbook(draft, edits, *, observe=None):

@@ -113,26 +113,23 @@ def batch_timing(page):
     return round(elapsed, 2)
 
 
-def check_calendar_scroll(page):
-    axis = page.locator('#report-axis')
-    axis.select_option('date')
+def check_day_scroll(page):
     matrix = page.locator('.report-matrix')
     expect(page.locator('#actions')).not_to_contain_text('范围')
-    first_date = (LAST_DATE - timedelta(days=CALENDAR_DAYS - 1)).isoformat()
     last_model = matrix.locator(f'tr[data-model="测量车型 {MODELS - 1:02d}"]')
     first_model = matrix.locator(f'tr[data-model="{FIRST_MODEL}"]')
     heading_x = first_model.locator('th').bounding_box()['x']
     matrix.evaluate('el => el.scrollLeft = 0')
-    expect(last_model.locator(f'[data-key="{first_date}"]')).to_have_text(str(MODELS))
+    expect(last_model.locator('[data-key="D1"]')).to_have_text(str(MODELS))
     span, visible = matrix.evaluate('el => [el.scrollWidth, el.clientWidth]')
-    assert span > visible * 10, (span, visible)
+    assert span > visible, (span, visible)
     # Sample a continuous sideways scroll, then drag the thumb to the far edge.
     frames = matrix.evaluate("""async el => {
         const tick = () => new Promise(requestAnimationFrame);
         const frames = [];
         let last = await tick();
         for (let i = 1; i <= 60; ++i) {
-            el.scrollLeft += 48;
+            el.scrollLeft = (el.scrollWidth - el.clientWidth) * i / 60;
             const now = await tick();
             frames.push(now - last);
             last = now;
@@ -140,18 +137,17 @@ def check_calendar_scroll(page):
         return frames;
     }""")
     matrix.evaluate('el => el.scrollLeft = el.scrollWidth')
-    far_cell = first_model.locator(f'[data-key="{LAST_DATE.isoformat()}"]')
+    far_cell = first_model.locator(f'[data-key="D{DAYS}"]')
     expect(far_cell).to_have_text(str(DAYS))
     assert abs(first_model.locator('th').bounding_box()['x'] - heading_x) <= 1
     far_cell.click()
-    expect(page.get_by_label('日期', exact=True)).to_have_value(LAST_DATE.isoformat())
+    expect(page.get_by_label('日序', exact=True)).to_have_value(str(DAYS))
     page.locator('#cancel').click()
     far_cell.press('Home')
-    first_cell = first_model.locator(f'[data-key="{first_date}"]')
+    first_cell = first_model.locator('[data-key="D1"]')
     expect(first_cell).to_be_focused()
     first_cell.press('End')
     expect(far_cell).to_be_focused()
-    axis.select_option('day')
     return percentile(frames, 95)
 
 
@@ -177,15 +173,14 @@ def main():
             if width <= 700:
                 page.get_by_role('button', name='筛选', exact=True).click()
             expect(page.locator('.report-matrix tbody tr[data-model]')).to_have_count(MODELS)
-            expect(page.locator('#report-axis')).to_have_value('day')
             page.evaluate('document.fonts.ready')
-            scroll_p95 = check_calendar_scroll(page)
+            scroll_p95 = check_day_scroll(page)
             sample = page.evaluate(SAMPLE, dict(model=FIRST_MODEL, total=MODELS))
             assert sample['focused'], 'Rerender interrupted typing'
             assert not page.evaluate('document.documentElement.scrollWidth > innerWidth')
             assert not errors, errors
             results.append(dict(browser=browser.version, viewport=f'{width}x{height}', theme=theme, motion=motion,
-                                calendarColumns=CALENDAR_DAYS, horizontalScrollFrameP95Ms=scroll_p95,
+                                dayColumns=DAYS, horizontalScrollFrameP95Ms=scroll_p95,
                                 dailyEntries=MODELS * DAYS, frames=len(sample['intervals']), searches=len(sample['searches']),
                                 frameMedianMs=round(statistics.median(sample['intervals']), 2),
                                 frameP95Ms=percentile(sample['intervals'], 95), idleP95Ms=percentile(sample['idle'],95),

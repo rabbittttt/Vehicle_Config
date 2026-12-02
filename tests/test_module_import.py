@@ -5,7 +5,7 @@ import unittest
 from openpyxl import Workbook, load_workbook
 
 from stage_workbook import (
-    DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, module_import_edits, module_template,
+    DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, import_workbook, module_import_edits, module_template,
 )
 
 
@@ -78,6 +78,44 @@ class ModuleImportTests(unittest.TestCase):
         expected = apply_edits(self.data, expected_edits)
         self.assertEqual({s['name']: s['rows'] for s in actual['sheets']},
                          {s['name']: s['rows'] for s in expected['sheets']})
+
+    def test_historical_daily_stage_has_stable_independent_d1(self):
+        raw = export_workbook(empty_workbook())
+        book = load_workbook(BytesIO(raw))
+        daily = book[DAILY]
+        daily.title = '小订by天'
+        book[SUMMARY].title = '车型汇总'
+        daily.delete_rows(1, daily.max_row)
+        daily.append(['代际名','2026-11-01','2026-11-03','二级代际名'])
+        daily.append(['早开车型',9,None,None])
+        daily.append(['旧车型',None,0,'一期'])
+        daily.append(['代际名','2026-11-05','二级代际名'])
+        daily.append(['旧车型',11,'一期'])
+        daily.append(['旧车型',22,'二期'])
+        out = BytesIO()
+        book.save(out)
+        book.close()
+        data = import_workbook(out.getvalue())
+        selection = {'scope':'reporting','sheets':[DAILY]}
+        self.assertEqual(len(data['sheets'][0]['rows']), 1)
+        def exported(data, **filters):
+            raw = export_workbook(data, {**selection, **filters})
+            book = load_workbook(BytesIO(raw))
+            head, *rows = book[DAILY].values
+            book.close()
+            return {(r[0],r[1]):dict(zip(head,r)) for r in rows}
+        rows = exported(data)
+        first = rows['旧车型','一期']
+        self.assertEqual([first[d] for d in ('D1','D2','D3')], [0,None,11])
+        self.assertEqual(rows['旧车型','二期']['D1'], 22)
+        self.assertEqual(exported(data,dateFrom='2026-11-05')['旧车型','一期']['D3'], 11)
+        self.assertEqual(module_import_edits(data,export_workbook(data,selection),'reporting'), [])
+        updates = quantity_workbook({DAILY:[['代际名','二级代际名','D1'],['旧车型','一期',4]]})
+        edits = module_import_edits(data,updates,'reporting')
+        self.assertEqual(len(edits),1)
+        cleared = apply_edits(data,[{**edits[0],'value':None}])
+        self.assertEqual(exported(cleared)['旧车型','一期']['D3'], 11)
+        self.assertEqual(exported(apply_edits(cleared,module_import_edits(cleared,updates,'reporting')))['旧车型','一期']['D1'],4)
 
     def test_schedule_round_trip_matches_stage_and_preserves_reporting(self):
         selection = {'scope': 'schedule', 'models': ['二期']}

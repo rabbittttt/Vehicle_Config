@@ -367,7 +367,7 @@ const campaignEditor = (() => {
   }
   const reportVariants = new Map();
   const timelinePositions = new Map();
-  let reportAxis, indexedWorkbook, indexedReports, calendarTarget, dateSearchPosition, stopTimeline;
+  let indexedWorkbook, indexedReports, stopTimeline;
   function dateKey(value) {
     const stamp = dateText(value);
     return /^\d{4}-\d{2}-\d{2}$/.test(stamp) && Number.isFinite(Date.parse(stamp)) ? stamp : '';
@@ -377,14 +377,13 @@ const campaignEditor = (() => {
   }
   function reportIndex() {
     if (indexedWorkbook === current) return indexedReports;
-    const models = new Map(), dates = new Set(), metricDays = new Map(), dateStages = new Map();
+    const models = new Map(), metricDays = new Map();
     let lastDailyDay = 1;
-    let hasDaily = false, hasAligned = false;
     function findStage(model, secondary) {
       if (!models.has(model)) models.set(model, new Map());
       const variants = models.get(model);
       if (!variants.has(secondary)) variants.set(secondary, {
-        model, secondary, label:stageLabel(model,secondary), start:'', records:new Map(), observed:new Set(), lastDate:'',
+        model, secondary, label:stageLabel(model,secondary), start:'', records:new Map(), observed:new Set(),
       });
       return variants.get(secondary);
     }
@@ -400,6 +399,10 @@ const campaignEditor = (() => {
     }
     for (const info of reportingSheets()) {
       const daily = info.name === dailyName;
+      if (daily) for (const [model,secondary,anchor] of info.historicalDayStarts || []) {
+        const stage=findStage(model,secondary);
+        if (!stage.hasSummary) stage.start=dateKey(anchor);
+      }
       const headers = info.headerRows || [1];
       // Later progress blocks contain rates, not the reported quantities.
       for (const [i, head] of (daily ? headers : headers.slice(0,1)).entries()) {
@@ -410,8 +413,7 @@ const campaignEditor = (() => {
           const axis = daily ? dateKey(label) : /^D[1-9]\d*$/.test(label) ? label : '';
           if (axis) columns.set(axis,index+1);
         });
-        if (daily) for (const date of columns.keys()) dates.add(date);
-        else metricDays.set(info.name,[...columns.keys()]);
+        if (!daily) metricDays.set(info.name,[...columns.keys()]);
         const end = (headers[i+1] || info.rows.length+1)-1;
         for (let r = head; r < end; r++) {
           const row = info.rows[r], model = row[0];
@@ -423,22 +425,22 @@ const campaignEditor = (() => {
             if (!used(row[col-1])) continue;
             stage.observed.add(info.name);
             if (!daily) continue;
-            hasDaily = true;
-            if (!dateStages.has(key)) dateStages.set(key,new Set());
-            dateStages.get(key).add(stage);
-            if (key > stage.lastDate) stage.lastDate = key;
-            if (!stage.start || key < stage.start) continue;
-            hasAligned = true;
-            const day = dayNumber(key) - dayNumber(stage.start) + 1;
-            lastDailyDay = Math.max(lastDailyDay,day+(stage.openEnded ? 1 : 0));
+            if (!stage.firstDate || key<stage.firstDate) stage.firstDate=key;
+            if (!stage.lastDate || key>stage.lastDate) stage.lastDate=key;
           }
         }
       }
     }
     const stageList = Array.from(models.values()).flatMap(variants=>Array.from(variants.values()));
     indexedWorkbook = current;
-    indexedReports = {models,stageList,dates:[...dates].sort(),lastDailyDay,
-      metricDays,dateStages,defaultAxis:hasDaily && !hasAligned ? 'date' : 'day'};
+    for (const stage of stageList) {
+      if (!stage.hasSummary && !stage.start) stage.start=stage.firstDate || '';
+      if (stage.start && stage.lastDate) {
+        const day=dayNumber(stage.lastDate)-dayNumber(stage.start)+1;
+        lastDailyDay=Math.max(lastDailyDay,day+(stage.openEnded ? 1 : 0));
+      }
+    }
+    indexedReports = {models,stageList,lastDailyDay,metricDays};
     return indexedReports;
   }
   function reportStages() {
@@ -454,7 +456,7 @@ const campaignEditor = (() => {
         if (used(value)) entries.push({date,col,row:record.row,value});
       }
     }
-    return entries.sort((a,b)=>b.date.localeCompare(a.date) || a.row-b.row);
+    return entries.sort((a,b)=>a.date.localeCompare(b.date) || a.row-b.row);
   }
   function progressBlock(name=progressName) {
     const s = sheet(name);
@@ -494,21 +496,7 @@ const campaignEditor = (() => {
       };
     }
   }
-  function searchDates(index,query) {
-    if (progressName !== dailyName || !/^\d{4}(-\d{2}){0,2}$/.test(query)) return null;
-    if (query.length===4 && index.stageList.some(stage=>matchesModelAndYear(stage.model,stage.secondary) && (stage.hasSummary || stage.records.has(dailyName)) &&
-      matched([stage.model,stage.secondary],query))) return null;
-    return index.dates.filter(date=>date.startsWith(query) && index.dateStages.has(date));
-  }
-  function timelineAxis(index,axis,filteredDates) {
-    if (axis === 'date') {
-      let keys = filteredDates ?? index.dates;
-      if (!keys.length && !filteredDates) {
-        const today = new Date();
-        keys = [new Date(today.getTime()-today.getTimezoneOffset()*60000).toISOString().slice(0,10)];
-      }
-      return {length:keys.length, key:i=>keys[i], index:key=>keys.indexOf(key)};
-    }
+  function timelineDays(index) {
     let days = index.lastDailyDay, extra = [];
     if (progressName !== dailyName) {
       const keys = index.metricDays.get(progressName) || [];
@@ -519,9 +507,10 @@ const campaignEditor = (() => {
     return {length:days+extra.length, key:i=>i<days ? 'D'+(i+1) : extra[i-days],
       index:key=>Number(key.slice(1))<=days ? Number(key.slice(1))-1 : days+extra.indexOf(key)};
   }
-  function reportCell(stage,records,key,axis,colIndex) {
+  function reportCell(stage,records,key,colIndex) {
     let target = key;
-    if (progressName === dailyName && axis === 'day') {
+    if (progressName === dailyName) {
+      if (!stage.start) return `<td aria-colindex="${colIndex}">—</td>`;
       const time = (dayNumber(stage.start) + Number(key.slice(1)) - 1) * 86400000;
       target = new Date(time).toISOString().split('T')[0];
       if (!dateKey(target)) return `<td aria-colindex="${colIndex}">—</td>`;
@@ -534,35 +523,35 @@ const campaignEditor = (() => {
       const text = esc(numericText(value));
       const cls = 'report-value'+(used(value) ? '' : ' missing');
       if (readonly || !acceptsMetric(stage) || (!record && (!stage.hasSummary || records.length > 1))) return `<span class="${cls}">${text}</span>`;
-      const attributes = `data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}" data-axis="${esc(target)}" data-key="${esc(key)}"`;
+      const attributes = `data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}" data-key="${esc(key)}"`;
       const location = record ? `data-row="${record.row}" data-col="${col}"` : '';
-      const label = [stage.label, key, target !== key ? target : '', matches.length > 1 ? '第 '+record.row+' 行' : '',
+      const label = [stage.label, key, matches.length > 1 ? '第 '+record.row+' 行' : '',
         used(value) ? numericText(value) : '未填'].filter(Boolean).join(' · ');
       return action('report-cell',text,`class="${cls}" ${attributes} ${location} aria-label="${esc(label)}" title="${esc(label)}"`);
     });
     return `<td aria-colindex="${colIndex}">${buttons.join(' ')}</td>`;
   }
-  function showTimeline(groups,count,axis,times,query,filtered) {
-    const positionKey = filtered ? '' : progressName+'|'+axis;
+  function showTimeline(groups,count,times,query) {
+    const positionKey = progressName;
     const variants = groups.map(items=>activeVariant(items,query));
     const records = variants.map(stage=>stage.records.get(progressName) || []);
-    const needsCalendar = stage=>progressName===dailyName && axis==='day' && !stage.start;
     const spacer = '<td class="report-spacer" aria-hidden="true"></td>';
     const rows = groups.map((group,i)=>{
       const stage = variants[i], entries = records[i];
       const attrs = `class="link" data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}"`;
       const actions = [];
-      if (!readonly && stage.hasSummary && acceptsMetric(stage) && entries.length<=1) actions.push(action('report-add','填报',attrs));
+      const missingStart=progressName===dailyName && !stage.start;
+      if (!readonly && stage.hasSummary && acceptsMetric(stage) && !missingStart && entries.length<=1) actions.push(action('report-add','填报',attrs));
       if (progressName!==dailyName) entries.forEach((entry,n)=>actions.push(action('report-detail',entries.length>1?'明细 '+(n+1):'明细',`${attrs} data-row="${entry.row}"`)));
-      else if (entries.length) actions.push(action('report-detail','明细',attrs));
-      const calendarLink = needsCalendar(stage) ? `<button type="button" class="link" data-report-calendar="${esc(stage.lastDate)}" aria-label="${esc(stage.label+' · 按日期查看')}">按日期查看</button>` : '';
-      return `<tr data-model="${esc(stage.model)}">${reportIdentity(group,stage,calendarLink)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
+      else if (!missingStart && entries.length) actions.push(action('report-detail','明细',attrs));
+      const issue=missingStart && !stage.noSmallOrders?'<small>请核对小订开始日期</small>':'';
+      return `<tr data-model="${esc(stage.model)}">${reportIdentity(group,stage,issue)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
     }).join('');
     const blankHead = '<th class="report-spacer" aria-hidden="true"></th>';
-    $('#content').innerHTML = `<div class="report-matrix report-timeline scroll" data-axis="${axis}" tabindex="0" role="region" aria-label="填报时间表"><table aria-colcount="${times.length+2}"><colgroup></colgroup><thead><tr><th scope="col" aria-colindex="1">车型<span class="report-count">（${count}）</span></th>${blankHead}${blankHead}<th scope="col" aria-colindex="${times.length+2}">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    $('#content').innerHTML = `<div class="report-matrix report-timeline scroll" tabindex="0" role="region" aria-label="填报时间表"><table aria-colcount="${times.length+2}"><colgroup></colgroup><thead><tr><th scope="col" aria-colindex="1">车型<span class="report-count">（${count}）</span></th>${blankHead}${blankHead}<th scope="col" aria-colindex="${times.length+2}">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     wireReportStages();
     const grid = $('#content .report-timeline'), table = grid.firstElementChild;
-    if (!readonly) installPasteTable(grid,variants,groups,axis,times,filtered);
+    if (!readonly) installPasteTable(grid,variants,groups,'day',times);
     const columns = table.querySelector('colgroup');
     const bands = [...table.rows].map(row=>({before:row.cells[1], after:row.cells[2]}));
     let start=0, end=0, cellWidth=0, scale=1, track=0, available=0, modelWidth=0, actionsWidth=0, outerWidth, scrollFrame;
@@ -594,7 +583,7 @@ const campaignEditor = (() => {
           for(let i=from;i<to;i++) {
             const key=times.key(i);
             if (!r) html+=`<th scope="col" aria-colindex="${i+2}">${esc(key)}</th>`;
-            else html+=needsCalendar(variants[r-1]) ? `<td aria-colindex="${i+2}">—</td>` : reportCell(variants[r-1],records[r-1],key,axis,i+2);
+            else html+=reportCell(variants[r-1],records[r-1],key,i+2);
           }
           return html;
         };
@@ -616,28 +605,25 @@ const campaignEditor = (() => {
       modelWidth=px('--report-model-width',180);
       actionsWidth=px('--report-actions-width',80);
       available=Math.max(1,width-modelWidth-actionsWidth);
-      cellWidth=Math.max(px('--report-time-width',axis==='date'?98:68),available/times.length);
+      cellWidth=Math.max(px('--report-time-width',68),available/times.length);
       // Date arithmetic can span centuries. Stay inside the browser's maximum layout width.
       const full=cellWidth*times.length;
       track=Math.min(full,16000000);
       scale=track===full ? 1 : (track-available)/(full-available);
       outerWidth=width;
       table.style.width=(modelWidth+actionsWidth+track)+'px';
-      const initial=calendarTarget && axis==='date' ? times.index(calendarTarget) : null;
-      const old=filtered && dateSearchPosition?.query===query ? dateSearchPosition.at : timelinePositions.get(positionKey);
-      const target=at ?? (initial>=0 && initial!==null ? initial : old ?? (axis==='date' && !filtered ? times.length-1 : 0));
+      const target=at ?? timelinePositions.get(positionKey) ?? 0;
       grid.scrollLeft=target*cellWidth*scale;
       paint(true);
     }
     measure();
-    calendarTarget=null;
     const observer = new ResizeObserver(()=>{
       if (grid.isConnected) measure();
       else dispose();
     });
     observer.observe(grid);
     grid.onscroll=()=>{
-      if (positionKey) timelinePositions.set(positionKey,position());
+      timelinePositions.set(positionKey,position());
       if (!scrollFrame) scrollFrame=requestAnimationFrame(()=>{scrollFrame=0;paint();});
     };
     grid.onkeydown=event=>{
@@ -653,18 +639,9 @@ const campaignEditor = (() => {
       const target=row.querySelector('[data-key="'+CSS.escape(times.key(next))+'"]');
       (target || grid).focus({preventScroll:true});
     };
-    grid.onclick=event=>{
-      const control=event.target.closest('[data-report-calendar]');
-      if (!control || busy) return;
-      reportAxis='date';
-      calendarTarget=control.dataset.reportCalendar;
-      render();
-      $('#report-axis')?.focus({preventScroll:true});
-    };
     function dispose() {
       if (grid.isConnected && cellWidth) {
-        if (filtered) dateSearchPosition={query,at:position()};
-        else timelinePositions.set(positionKey,position());
+        timelinePositions.set(positionKey,position());
       }
       observer.disconnect();
       cancelAnimationFrame(scrollFrame);
@@ -675,31 +652,21 @@ const campaignEditor = (() => {
   function renderReport(query) {
     const index = reportIndex();
     const daily = progressName === dailyName;
-    const filteredDates = searchDates(index,query);
-    if (!filteredDates) dateSearchPosition=null;
-    const axis = filteredDates ? 'date' : daily ? reportAxis || index.defaultAxis : 'day';
-    const times = timelineAxis(index,axis,filteredDates);
-    const dateMatches = filteredDates && new Set(filteredDates.flatMap(key=>[...index.dateStages.get(key)]));
+    const times = timelineDays(index);
     const groups = Array.from(index.models.values(),variants=>[...variants.values()].filter(stage=>
       matchesModelAndYear(stage.model,stage.secondary) && (acceptsMetric(stage) || stage.observed.has(progressName)) &&
       (stage.hasSummary || stage.records.has(progressName)) &&
-      (dateMatches ? dateMatches.has(stage) : matched([stage.model,stage.secondary],query)))).filter(variants=>variants.length);
+      matched([stage.model,stage.secondary],query))).filter(variants=>variants.length);
     const toolbar = [];
-    if (daily) toolbar.push(`<label class="inline-label">横轴<select id="report-axis" ${filteredDates?'disabled':''}>${option('day','按日序',axis)}${option('date','按日期',axis)}</select></label>`);
     if (!readonly) {
-      if (groups.some(variants=>variants.some(acceptsMetric))) toolbar.push(action('batch','批量粘贴'));
+      if (groups.some(variants=>variants.some(stage=>acceptsMetric(stage) && (!daily || stage.start)))) toolbar.push(action('batch','批量粘贴'));
       else if (!index.stageList.some(stage=>stage.hasSummary)) toolbar.push(action('new-stage','新增发布日程'));
     }
     $('#actions').innerHTML = toolbar.join('');
-    if (daily && !filteredDates) $('#report-axis').onchange = e=>{
-      reportAxis=e.target.value;
-      render();
-      $('#report-axis').focus({preventScroll:true});
-    };
     const window = paginator(groups.length);
     $('#count').textContent = '';
-    if (!groups.length) { $('#content').innerHTML = empty(filteredDates ? '该日期范围暂无小订记录' : query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
-    showTimeline(groups.slice(...window),groups.length,axis,times,query,Boolean(filteredDates));
+    if (!groups.length) { $('#content').innerHTML = empty(query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
+    showTimeline(groups.slice(...window),groups.length,times,query);
   }
   function renderView(view,query) {
     stopTimeline?.();
@@ -809,9 +776,9 @@ const campaignEditor = (() => {
     dailyOrders:'小订量',smallOrderCancellations:'小订期退订量',conversions:'小转大量',
     directOrders:'直接大定量',launchCancellations:'首销期退订量',
   };
-  function installPasteTable(grid,rows,groups,axis,columns,filtered=false) {
+  function installPasteTable(grid,rows,groups,axis,columns) {
     const variantsByModel=new Map(groups.map(variants=>[variants[0].model,variants]));
-    const context={rows,variantsByModel,axis,columns,filtered};
+    const context={rows,variantsByModel,axis,columns};
     pasteTable=context;
     function anchor(event) {
       const cell=event.target.closest('[data-summary-col], [data-campaign-action="report-cell"]');
@@ -848,13 +815,13 @@ const campaignEditor = (() => {
     return value.toISOString().slice(0,10);
   }
   function matrixKey(context,start,offset) {
-    const {axis,columns,filtered}=context;
+    const {axis,columns}=context;
     const index=columns.index(start), visible=index>=0 && index<columns.length && columns.key(index)===start;
     if (visible && index+offset<columns.length) return columns.key(index+offset);
-    if (axis==='totals' || filtered) throw Error('超出当前表格的列范围');
+    if (axis==='totals') throw Error('超出当前表格的列范围');
     const base=visible?columns.key(columns.length-1):start;
     const step=visible?index+offset-columns.length+1:offset;
-    return axis==='day'?'D'+(Number(base.slice(1))+step):offsetDate(base,step);
+    return 'D'+(Number(base.slice(1))+step);
   }
   function pastedCount(raw) {
     const text=raw.trim();
@@ -871,6 +838,7 @@ const campaignEditor = (() => {
     }
     if (!acceptsMetric(stage)) throw Error('该车型阶段没有小订');
     const daily=progressName===dailyName;
+    if (daily && !stage.start) throw Error('请核对小订开始日期');
     const target=daily && axis==='day'?offsetDate(stage.start,Number(key.slice(1))-1):key;
     const records=stage.records.get(progressName) || [];
     const matches=records.filter(r=>r.columns.has(target) && (!sourceRow || r.row===Number(sourceRow)));
@@ -908,7 +876,7 @@ const campaignEditor = (() => {
     const explicit=!summary && !dayHead && (paired || keyedHead || (first.length===2 && /^(?:D\d+|第\d+天|\d{4}[-/]\d{1,2}[-/]\d{1,2})$/i.test(first[0].trim())));
     const datePairs=daily && (keyedHead?dataHeads[0]==='日期':/^\d{4}[-/]/.test(first[0]?.trim() || ''));
     const axis=dayHead?'day':explicit?(datePairs?'date':'day'):context.axis;
-    if (!explicit && !dayHead && !summary) startKey=normalizedAxis(startKey,axis==='date');
+    if (!explicit && !dayHead && !summary) startKey=normalizedAxis(startKey,false);
     const plan=[], seen=new Set();
     for (let r=header?1:0; r<cells.length; r++) {
       const line=cells[r].map(s=>s.trim()), values=named?line.slice(2):line;
@@ -926,10 +894,6 @@ const campaignEditor = (() => {
         try {
           const key=dayHead?dayKeys[c]:explicit?normalizedAxis(values[0],datePairs):summaryHead?dataHeads[c]:matrixKey(context,startKey,c);
           if (!key) throw Error('这一列没有对应的表头');
-          if (context.filtered && (explicit || dayHead)) {
-            const date=axis==='day'?offsetDate(stage.start,Number(key.slice(1))-1):key;
-            if (context.columns.index(date)<0) throw Error('日期不在当前筛选范围内');
-          }
           const item=pasteChange(stage,key,pastedCount(values[c]),axis,
             !named && stage===context.rows[startRow]?sourceRow:null);
           const id=JSON.stringify([stage.model,stage.secondary,item.label]);
@@ -969,9 +933,9 @@ const campaignEditor = (() => {
     const options=rows.map((s,i)=>option(String(i),stageLabel(s.model,s.secondary),String(Math.max(0,selected)))).join('');
     const start=lastFocus?.key || columns.key(0);
     const startInput=axis==='totals'?`<select name="start">${totalColumns.map((col,i)=>option(columns.key(i),columns.key(i),start)).join('')}</select>`:
-      `<input name="start" type="${axis==='date'?'date':'text'}" value="${esc(start)}">`;
+      `<input name="start" type="text" value="${esc(start)}">`;
     const mode=axis==='totals' || progressName===dailyName?'':'<label>粘贴格式<select name="format"><option value="auto">表格区域</option><option value="pairs">日序＋数量</option></select></label>';
-    const html=`<form class="form campaign-form"><label>起始车型与阶段<select name="stage">${options}</select></label><label>起始${axis==='date'?'日期':axis==='day'?'日序':'指标'}${startInput}</label>${mode}<label class="wide">Excel 数据<textarea name="rows" rows="5" required></textarea></label><div class="wide" data-paste-preview></div></form>`;
+    const html=`<form class="form campaign-form"><label>起始车型与阶段<select name="stage">${options}</select></label><label>起始${axis==='totals'?'指标':'日序'}${startInput}</label>${mode}<label class="wide">Excel 数据<textarea name="rows" rows="5" required></textarea></label><div class="wide" data-paste-preview></div></form>`;
     function plan(values) {return pastePlan(String(values.get('rows')),Number(values.get('stage')),String(values.get('start')),null,values.get('format')==='pairs');}
     modal('批量粘贴 · '+viewLabels[view],html,values=>applyPaste(plan(values).changes),'应用');
     const form=$('#dialog-body form'), preview=form.querySelector('[data-paste-preview]');
@@ -999,19 +963,19 @@ const campaignEditor = (() => {
     const info = sheet(progressName);
     const title = viewLabels[view];
     const amountName = daily?'小订量':'数量';
-    const axis = target?.axis;
-    const axisField = daily?'date':'day';
-    const axisInput = daily ? '<label>日期<input type="date" name="date"' : '<label>日序<input type="number" name="day" min="1" step="1"';
-    const inputs = `${axisInput} ${axis?'readonly':''} required></label><label>${amountName}<input name="amount" type="number" min="0" step="1"></label>`;
-    const block = daily ? null : progressBlock();
-    let records = [], sourceCell = null;
+    const stage=reportIndex().models.get(target.model)?.get(target.secondary);
+    if (!stage || daily && !stage.start) throw Error('请核对小订开始日期');
+    const records=(stage.records.get(info.name) || []).filter(r=>!target.row || r.row===Number(target.row));
+    const inputs = `<label>日序<input type="number" name="day" min="1" step="1" ${target.key?'readonly':''} required></label><label>${amountName}<input name="amount" type="number" min="0" step="1"></label>`;
+    let sourceCell=null;
+    const storageKey=raw=>daily?offsetDate(stage.start,Number(raw.slice(1))-1):raw;
     modal('填报 · '+title,`<form class="form campaign-form">${stageSelect(target)}${inputs}</form>`,async values=>{
       lastModel=values.get('stage');
       const [model,secondary]=JSON.parse(lastModel);
       const raw=String(values.get('amount')).trim();
       const value=raw===''?null:Number(raw);
       if (value!==null && (!Number.isSafeInteger(value) || value<0)) throw Error('数量须为非负整数');
-      const key=normalizedAxis(String(values.get(axisField)),daily);
+      const key=storageKey(normalizedAxis(String(values.get('day')),false));
       if (sourceCell) {
         if ((sourceCell.value ?? null)!==value) await apply([{sheet:info.name,row:sourceCell.row,col:sourceCell.col,value}]);
       } else {
@@ -1020,43 +984,34 @@ const campaignEditor = (() => {
       }
     },'应用');
     const form=$('#dialog-body form');
-    const control=form.elements[axisField], amount=form.elements.amount;
+    const control=form.elements.day, amount=form.elements.amount;
     function syncAmount() {
-      const label=daily?control.value:'D'+control.value;
+      let label;
+      if (control.validity.valid) {
+        try { label=storageKey(normalizedAxis(control.value,false)); }
+        catch { /* Invalid or out-of-range input is reported when submitted. */ }
+      }
       const found=[];
       for (const record of records) {
         const col=record.columns.get(label);
-        if(col && (!target?.col || col===Number(target.col))) found.push({row:record.row,col,value:record.values[col-1]});
+        if(col && (!target.col || col===Number(target.col))) found.push({row:record.row,col,value:record.values[col-1]});
       }
       sourceCell=found.length===1?found[0]:null;
       amount.value=sourceCell?.value ?? '';
       amount.required=!used(sourceCell?.value);
     }
-    function syncStage() {
-      const selection=form.elements.stage.value;
-      records=[];
-      if (selection) {
-        const [model,secondary]=JSON.parse(selection);
-        const stage=reportIndex().models.get(model)?.get(secondary);
-        records=stage?.records.get(info.name) || [];
-        if(target?.row) records=records.filter(record=>record.row===Number(target.row));
-      }
-      if(axis) control.value=daily?axis:axis.slice(1);
-      else if(daily) {
-        const now=new Date();
-        control.value=[now.getFullYear(),String(now.getMonth()+1).padStart(2,'0'),String(now.getDate()).padStart(2,'0')].join('-');
-      } else {
-        const record=records.length===1?records[0].values:[];
-        const last=block.days.filter(i=>used(record[i])).at(-1);
-        control.value=last===undefined?1:Number(block.labels[last].slice(1))+1;
-      }
-      syncAmount();
+    if (target.key) control.value=target.key.slice(1);
+    else if (daily) control.value=stage.lastDate ? Math.max(1,dayNumber(stage.lastDate)-dayNumber(stage.start)+2) : 1;
+    else {
+      const block=progressBlock();
+      const record=records.length===1?records[0].values:[];
+      const last=block.days.filter(i=>used(record[i])).at(-1);
+      control.value=last===undefined?1:Number(block.labels[last].slice(1))+1;
     }
     control.addEventListener('input',syncAmount);
-    form.elements.stage.addEventListener('change',syncStage);
-    syncStage();
-    if (axis) { amount.focus();amount.select(); }
+    syncAmount();
     if (target.key) {
+      amount.focus();amount.select();
       amount.onpaste=event=>{
         const text=event.clipboardData?.getData('text/plain');
         if (!text || !/[\t\r\n]/.test(text.replace(/\r?\n$/,''))) return;
@@ -1076,11 +1031,13 @@ const campaignEditor = (() => {
     const fields=entries.map(({date,row,value},i)=>{
       const repeated=entries[i-1]?.date===date || entries[i+1]?.date===date;
       const source=repeated?'第 '+row+' 行':'';
-      const dateCell=esc(date)+(repeated?`<small>${source}</small>`:'');
-      const input=`<input type="number" name="n${i}" aria-label="${esc([date,source,'小订量'].filter(Boolean).join(' '))}" min="0" step="1" value="${esc(value)}">`;
-      return `<tr><td>${dateCell}</td><td>${readOnly?esc(numericText(value)):input}</td></tr>`;
+      const offset=dayNumber(date)-dayNumber(stage.start);
+      const day=offset<0?'开始前 '+(-offset)+' 天':'D'+(offset+1);
+      const dayCell=esc(day)+(repeated?`<small>${source}</small>`:'');
+      const input=`<input type="number" name="n${i}" aria-label="${esc([day,source,'小订量'].filter(Boolean).join(' '))}" min="0" step="1" value="${esc(value)}">`;
+      return `<tr><td>${dayCell}</td><td>${readOnly?esc(numericText(value)):input}</td></tr>`;
     }).join('');
-    modal(title,`<form class="campaign-form">${table(['日期','小订量'],fields)}</form>`,readOnly?null:async values=>{
+    modal(title,`<form class="campaign-form">${table(['日序','小订量'],fields)}</form>`,readOnly?null:async values=>{
       const changes=[];
       entries.forEach(({row,col,value},i)=>{
         const raw=values.get('n'+i);

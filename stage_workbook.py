@@ -305,6 +305,41 @@ def _detail_rows(sheet):
             yield n,row,head,secondary
 
 
+def _historical_daily_starts(daily, scheduled):
+    """Keep imported D1 stable even if its quantity is later cleared."""
+    saved = {(model, stage):stamp for model, stage, stamp in daily.get('historicalDayStarts', ())}
+    starts = {}
+    for _, row, head, secondary in _detail_rows(daily):
+        key = _key(row, secondary)
+        if key in scheduled or key[0] == '总计':
+            continue
+        if key in saved:
+            starts[key] = saved[key]
+            continue
+        dates = (stamp for stamp, value in zip(head, row) if value is not None and value != '' and _is_date(stamp))
+        first = min(dates, default=None)
+        if first and (key not in starts or first < starts[key]):
+            starts[key] = first
+    return starts
+
+
+def anchor_historical_days(data):
+    by_name = {s['name']:s for s in data['sheets']}
+    daily = by_name.get(DAILY)
+    if daily is None or SUMMARY not in by_name:
+        return data
+    scheduled = {_key(row,1) for row in by_name[SUMMARY]['rows'][1:]}
+    starts = [[*key, stamp] for key,stamp in sorted(_historical_daily_starts(daily, scheduled).items())]
+    if starts == daily.get('historicalDayStarts', []):
+        return data
+    replacement = dict(daily)
+    if starts:
+        replacement['historicalDayStarts'] = starts
+    else:
+        replacement.pop('historicalDayStarts', None)
+    return {**data,'sheets':[replacement if s is daily else s for s in data['sheets']]}
+
+
 def _normalize_input(sheet, number, col, value):
     if value is None or value == '':
         return None
@@ -1118,6 +1153,7 @@ def _report_import_edits(target, source, stages):
         current.setdefault(key,[]).append((n,row,axes))
     seen = {}
     roster = _DailyStages(stages) if daily else None
+    historical_starts = _historical_daily_starts(target, stages) if daily else {}
     entries = source['entries'] if 'entries' in source else wide_entries(source)
     for input_key,source_row,axis,value in entries:
         where = f'{source["name"]} 第 {source_row} 行「{" / ".join(filter(None,input_key))}」'
@@ -1137,12 +1173,12 @@ def _report_import_edits(target, source, stages):
                 original = {_get(r,a[stamp]) for _,r,a in current.get(key,[]) if stamp in a}
                 if original - {None} == {value}:
                     continue
-                raise ValueError(f'{where} 的 {stamp} 是只读日期。请在网页按实际日期核对，或补齐日程后按日序导入')
+                raise ValueError(f'{where} 的 {stamp} 是只读日期。请核对小订开始日期后按日序导入')
             if _is_date(axis):
                 raise ValueError(f'{where}：{DAILY_DATE_IMPORT_HINT}')
             if no_orders:
                 raise ValueError(f'{where} 为无小订阶段，不能填报小订量')
-            start = _get(stage_rows[0],8) if stage_rows else None
+            start = _get(stage_rows[0],8) if stage_rows else historical_starts.get(key)
             if not _is_date(start):
                 raise ValueError(f'{where} 请先在车型与日程中填写小订开始日期，再导入 {axis}')
             try:
@@ -1321,7 +1357,7 @@ def prune_progress_data(data):
 
 
 def backfill_totals(data):
-    data = prune_progress_data(data)
+    data = anchor_historical_days(prune_progress_data(data))
     sheets = {sheet['name']:sheet for sheet in data['sheets']}
     summary = sheets[SUMMARY]
     _reconcile_totals(sheets,None,set(summary.get('reportedTotals',[])))
@@ -1474,7 +1510,7 @@ def apply_edits(data, edits, *, observe=None):
     size = sum(len(row) for s in result['sheets'] for row in s['rows'])
     if size > MAX_CELLS or any(len(s['rows'])>MAX_ROWS for s in result['sheets']):
         raise ValueError('数据表超出大小限制')
-    return result
+    return anchor_historical_days(result)
 
 
 def validate_publication(data):
@@ -1570,6 +1606,8 @@ def reporting_workbook(data, selection, template=False):
     source = {sheet['name']:sheet for sheet in data['sheets']} if data else {}
     summary = source[SUMMARY]['rows'][1:] if source else []
     starts = {_key(row,1):_get(row,8) for row in summary}
+    if DAILY in sheets and DAILY in source:
+        starts.update(_historical_daily_starts(source[DAILY], starts))
     book = Workbook()
     book.remove(book.active)
     remaining = MAX_CELLS

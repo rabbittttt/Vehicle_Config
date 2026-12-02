@@ -148,8 +148,6 @@ header:not(:has([data-tab="reporting"][aria-current="page"])) + main #report-pri
 .view-tabs .active{background:var(--selected);color:var(--blue);}
 .bulkbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:12px 22px;background:var(--surface);border-bottom:1px solid var(--border);font-size:13px}
 .bulkbar button:last-child{margin-left:auto}
-.inline-label{display:flex;align-items:center;gap:8px;font-size:13px}
-.inline-label select{min-height:36px;padding:6px 10px;max-width:180px}
 .check-label{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
 input[type=checkbox],input[type=radio]{width:18px;height:18px;min-height:18px;padding:0;accent-color:var(--blue);flex-shrink:0;cursor:pointer}
 .check-label{min-height:32px;cursor:pointer}
@@ -211,8 +209,6 @@ footer>div{align-items:center;display:flex;gap:20px}
 .view-toolbar{padding:4px 8px;gap:4px 6px}
 .view-tabs button{padding:6px 10px}
 .bulkbar{padding:12px;gap:10px}
-.bulkbar .inline-label{flex:1}
-.bulkbar .inline-label select{max-width:100%;width:100%}
 .bulkbar button:last-child{margin-left:0}
 .matrix-scroll{max-height:65vh}
 footer{padding:10px 12px;gap:8px}
@@ -228,8 +224,6 @@ main{padding-bottom:156px}
 .sticky-col{max-width:160px!important;min-width:140px!important}
 nav{scrollbar-width:thin}}
 @media(max-width:700px){.bulkbar{display:grid;grid-template-columns:1fr 1fr;align-items:center}
-.bulkbar .inline-label{display:grid;gap:4px;min-width:0}
-.bulkbar .inline-label select{min-width:0}
 .bulkbar button:last-child{grid-column:1/-1;width:100%}
 .bulkbar .check-label{white-space:nowrap}
 .bulkbar #selection-count{text-align:right}}
@@ -598,7 +592,7 @@ dialog:not([open]) { pointer-events: none; }
   .pagination, .dialog-actions, .save-actions { flex-wrap: wrap; }
   .undo-actions, .dialog-actions button { flex-shrink: 0; }
   .undo-actions button, .operation .link, .pagination button, .link,
-  .check-label, .members label, .inline-label select { min-height: 44px; }
+  .check-label, .members label { min-height: 44px; }
   .undo-actions button { min-width: 44px; }
   table:not(.matrix-table):not(.rule-table) tbody td:not(.check-cell, .operation, .report-spacer) {
     min-width: 5.5em;
@@ -730,7 +724,6 @@ footer #error-notice {
   overscroll-behavior-x:contain;
   scroll-padding-inline:var(--report-model-width) var(--report-actions-width);
 }
-.report-timeline[data-axis="date"] { --report-time-width:102px; }
 .report-timeline:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .report-timeline table { table-layout:fixed; }
 .report-timeline tr > th:first-child { width:auto; min-width:0; max-width:none; }
@@ -757,7 +750,6 @@ footer #error-notice {
   font-weight:400; line-height:1.4; color:var(--muted); background:var(--neutral-bg);
 }
 .review-mode.manual { color:var(--accent-text); background:var(--selected); }
-#actions:has(#report-axis) { align-items:center; }
 @media (min-height:600px) {
   body:has(.report-matrix) { display:flex; flex-direction:column; height:100dvh; }
   body:has(.report-matrix) > header,.panel:has(.report-matrix) > :is(.view-toolbar,.results-summary) { flex:none; }
@@ -788,7 +780,6 @@ footer #error-notice {
     --report-model-width:124px; --report-actions-width:74px; --report-time-width:56px;
     scroll-padding-inline:var(--report-model-width) var(--report-actions-width);
   }
-  .report-timeline[data-axis="date"] { --report-time-width:90px; }
   .report-timeline tr > th:first-child { width:auto; min-width:0; max-width:none; }
   .report-timeline .report-actions button { min-height:40px; padding-inline:3px; }
 }
@@ -809,11 +800,7 @@ footer #error-notice {
 }
 @media (max-width:300px) {
   .report-timeline { --report-model-width:92px; --report-actions-width:64px; }
-  .report-timeline[data-axis="date"] { --report-time-width:74px; }
   .report-timeline .report-actions button { padding-inline:1px; }
-  .report-timeline[data-axis="date"] thead th[aria-colindex]:not(:first-child,:last-child) {
-    font-size:11px; padding-inline:3px;
-  }
 }
 @media (max-width:700px) {
   .campaign-totals tr > :last-child {

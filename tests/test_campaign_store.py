@@ -201,6 +201,23 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual((rows[0][5], rows[1][5], rows[1][8]), ('小订发布时段','晚上','2026-01-01'))
         self.assertEqual(self.store.published(1)['sheets'], legacy['sheets'])
 
+    def test_old_historical_daily_record_gets_d1_without_new_revision(self):
+        previous = self.store.save(0, self.edits, '甲', publish=True)
+        data = {'sheets':previous['sheets']}
+        daily = next(s for s in data['sheets'] if s['name']=='小订进度')
+        daily['rows'] = [['代际名','2026-11-07','二级代际名'],['独有车型',0]]
+        daily['historicalIdentities'] = [['独有车型','']]
+        payload = encode(data)
+        with self.store._write() as db:
+            db.execute('UPDATE publications SET data=? WHERE revision=1',(payload,))
+            db.execute('UPDATE draft SET data=?',(payload,))
+        draft = self.store.get()
+        self.assertFalse(draft['hasUnpublishedChanges'])
+        current = next(s for s in draft['sheets'] if s['name']=='小订进度')
+        self.assertEqual(current['historicalDayStarts'], [['独有车型','','2026-11-07']])
+        self.assertEqual(self.store.save(draft['revision'], [], '乙')['revision'],draft['revision'])
+        self.assertEqual(self.store.published(1)['sheets'], data['sheets'])
+
     def test_old_cancel_rate_headers_in_stored_draft_and_published_edition(self):
         published = self.store.save(0, self.edits, '甲', publish=True)
         legacy = {'sheets': published['sheets']}
