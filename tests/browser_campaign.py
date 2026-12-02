@@ -51,13 +51,13 @@ def legacy_file(model):
     fields = {1: model, 2: '纯电版', 3: '中型', 4: '纯电', 5: '标准发布',
               9: '2026-11-01', 10: '2026-11-02', 16: 160, 17: 60, 19: 77,
               20: 20, 22: 5, 26: 40, 28: 30}
-    edits = [{'sheet': '车型汇总', 'row': 2, 'col': col, 'value': value}
+    edits = [{'sheet': '阶段汇总', 'row': 2, 'col': col, 'value': value}
              for col, value in fields.items()]
     edits.append({'sheet': '小转大进度', 'model': model, 'secondary': '纯电版',
                   'section': 1, 'day': 1, 'value': 6})
     book = load_workbook(BytesIO(export_workbook(apply_edits(empty_workbook(), edits))))
     # Keep independent summary overrides; daily progress percentages come from quantities.
-    summary = book['车型汇总']
+    summary = book['阶段汇总']
     summary['F1'], summary['F2'] = '小订发布时间', '上午'
     summary['X2'], summary['Y2'], summary['AA2'] = 91, .59, .46
     curve = book['小转大进度']
@@ -66,6 +66,8 @@ def legacy_file(model):
     curve.append([cell.value for cell in curve[1]])
     curve.append([model])
     curve.cell(curve.max_row, d1).value = '=1/0'
+    summary.title = '车型汇总'
+    book['小订进度'].title = '小订by天'
     history = book.create_sheet('小订进度')
     for value in (63, .37):
         history.append(['代际名', 'D1', '二级代际名'])
@@ -87,7 +89,7 @@ def legacy_preview(page):
     expect(page.get_by_role('heading', name='旧表导入预览')).to_be_visible()
     expect(page.get_by_role('columnheader', name='导入后记录数')).to_be_visible()
     expect(page.locator('#dialog-body tbody tr td:first-child')).to_have_text([
-        '车型汇总', '小订by天', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度',
+        '阶段汇总', '小订进度', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度',
     ])
     expect(page.locator('#dialog-body')).to_contain_text('移出车型阶段')
     expect(page.locator('#confirm')).to_have_text('替换草稿')
@@ -271,7 +273,7 @@ def check_reporting(page):
     expect(page.locator('[name=sheets]')).to_have_count(6)
     complete = download(page)
     assert len(complete) == 6 and '大定进度' not in complete
-    assert '小订进度' in complete and '小订by天' not in complete
+    assert '小订进度' in complete and '小订进度' not in complete
     headers, row = complete['阶段汇总']
     result = dict(zip(headers, row))
     assert '小订待转单' not in result and result['净大定率']==.46
@@ -280,7 +282,7 @@ def check_reporting(page):
     page.locator('#export').click()
     ready(page)
     for box in page.locator('[name=sheets]').all():
-        box.set_checked(box.input_value() == '小订by天')
+        box.set_checked(box.input_value() == '小订进度')
     expect(page.get_by_role('group', name='小订日期范围')).to_be_visible()
     page.get_by_label('开始日期', exact=True).fill('2026-11-02')
     page.get_by_label('截止日期', exact=True).fill('2026-11-02')
@@ -387,23 +389,23 @@ def seed_stage_matrix(campaign):
     ], start=2):
         for col, value in [(1, model), (2, secondary), (9, start), (19, gross)]:
             if value not in ('', None):
-                edits.append(dict(sheet='车型汇总', row=row, col=col, value=value))
+                edits.append(dict(sheet='阶段汇总', row=row, col=col, value=value))
     for model, secondary, date, value in [
         ('矩阵车型', '标准', '2026-11-01', 0), ('矩阵车型', '焕新', '2026-11-05', 25),
         ('待定车型', '', '2026-11-02', 17),
     ]:
-        edits.append(dict(sheet='小订by天', model=model, secondary=secondary, date=date, value=value))
-    edits.append(dict(sheet='车型汇总', row=2, col=10, value='2026-11-28'))
-    edits.extend([dict(sheet='车型汇总', row=3, col=16, value=160),
-                  dict(sheet='车型汇总', row=3, col=26, value=40)])
+        edits.append(dict(sheet='小订进度', model=model, secondary=secondary, date=date, value=value))
+    edits.append(dict(sheet='阶段汇总', row=2, col=10, value='2026-11-28'))
+    edits.extend([dict(sheet='阶段汇总', row=3, col=16, value=160),
+                  dict(sheet='阶段汇总', row=3, col=26, value=40)])
     edits.append(dict(sheet='小订期退订进度', model='矩阵车型', secondary='标准', section=1, day=1, value=63))
     edits.append(dict(sheet='小订期退订进度', model='仅有历史进度', secondary='', section=1, day=3, value=57))
     snapshot = campaign.save(0, edits, '测试')
-    daily = next(sheet for sheet in snapshot['sheets'] if sheet['name'] == '小订by天')
+    daily = next(sheet for sheet in snapshot['sheets'] if sheet['name'] == '小订进度')
     # Old spreadsheets can have two physical rows for the same model, stage and date.
     header = daily['rows'][daily['headerRows'][-1] - 1]
     row_number = len(daily['rows']) + 1
-    duplicate = [dict(sheet='小订by天', row=row_number, col=header.index(name) + 1, value=value)
+    duplicate = [dict(sheet='小订进度', row=row_number, col=header.index(name) + 1, value=value)
                  for name, value in [('代际名', '待定车型'), ('2026-11-02', 31)]]
     campaign.save(snapshot['revision'], duplicate, '测试')
 
@@ -504,9 +506,9 @@ def check_stage_matrix(browser):
         ready(page)
         expect(page.locator('#save')).to_be_disabled()
         sheets = {sheet['name']: sheet['rows'] for sheet in campaign.get()['sheets']}
-        assert sheets['车型汇总'][2][26] == .25
+        assert sheets['阶段汇总'][2][26] == .25
         observed = {}
-        for record in sheets['小订by天']:
+        for record in sheets['小订进度']:
             if record[0] == '代际名':
                 header = record
             else:
@@ -527,11 +529,11 @@ def check_legacy_daily_stage_identity(browser):
     model = '测试车型 2026款'
     initial, refresh = model + ' 首发', model + ' 焕新'
     book = load_workbook(BytesIO(export_workbook(empty_workbook())))
-    summary = book['车型汇总']
+    summary = book['阶段汇总']
     for n, (stage, start) in enumerate([(initial, '2026-11-01'), (refresh, '2026-11-05')],2):
         for col, value in ((1,model),(2,stage),(9,start),(10,start)):
             summary.cell(n,col,value)
-    daily = book['小订by天']
+    daily = book['小订进度']
     daily.delete_rows(1,daily.max_row)
     daily.append(['代际名','2026-11-01','2026-11-05','二级代际名'])
     daily.append([model,0,None,initial])
@@ -620,11 +622,11 @@ def check_grid_paste(browser):
         for row, (name, stage, day) in enumerate([('车型甲','首发',1), ('车型甲','焕新',5), ('车型乙','',8)], 2):
             for col, value in [(1,name), (2,stage), (9,f'2026-11-{day:02}'), (10,f'2026-11-{day+2:02}')]:
                 if value:
-                    edits.append(dict(sheet='车型汇总', row=row, col=col, value=value))
+                    edits.append(dict(sheet='阶段汇总', row=row, col=col, value=value))
         edits.extend([
-            dict(sheet='小订by天', model='车型甲', secondary='首发', date='2026-11-01', value=50),
-            dict(sheet='小订by天', model='车型甲', secondary='焕新', date='2026-11-06', value=7),
-            dict(sheet='小订by天', model='车型乙', secondary='', date='2026-11-08', value=90),
+            dict(sheet='小订进度', model='车型甲', secondary='首发', date='2026-11-01', value=50),
+            dict(sheet='小订进度', model='车型甲', secondary='焕新', date='2026-11-06', value=7),
+            dict(sheet='小订进度', model='车型乙', secondary='', date='2026-11-08', value=90),
             dict(sheet='直接大定进度', model='车型乙', secondary='', section=1, day=3, value=13),
         ])
         revision = campaign.save(0, edits, '粘贴验收')['revision']
@@ -726,7 +728,7 @@ def check_review_backfill(browser):
         campaign = CampaignStore(store.root)
         model = '逐日回填车型'
         fields = {1: model, 9: '2026-11-01', 10: '2026-11-02', 11: '2026-11-03', 12: '2026-11-04'}
-        campaign.save(0, [{'sheet': '车型汇总', 'row': 2, 'col': col, 'value': value}
+        campaign.save(0, [{'sheet': '阶段汇总', 'row': 2, 'col': col, 'value': value}
                           for col, value in fields.items()], '测试')
         page = browser.new_page()
         page.goto(url)
@@ -763,7 +765,7 @@ def check_review_backfill(browser):
         expect(page.get_by_label('小订转化率', exact=True)).to_have_text('25%')
         page.locator('#cancel').click()
         published = campaign.published()['sheets']
-        assert [s['name'] for s in published] == ['车型汇总','小订by天','小订期退订进度','小转大进度','直接大定进度','首销期退订进度']
+        assert [s['name'] for s in published] == ['阶段汇总','小订进度','小订期退订进度','小转大进度','直接大定进度','首销期退订进度']
         assert published[0]['rows'][1][18:20] == [7,4]
         campaign.import_legacy(campaign.get()['revision'], legacy_file(model), '迁入旧表', confirm_replace=True)
         page.reload()
@@ -822,8 +824,8 @@ def check_module_imports(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
         data = apply_edits(empty_workbook(), [
-            dict(sheet='车型汇总',row=2,col=1,value='导入车型'),
-            dict(sheet='小订by天',model='导入车型',date='2026-11-26',value=0)])
+            dict(sheet='阶段汇总',row=2,col=1,value='导入车型'),
+            dict(sheet='小订进度',model='导入车型',date='2026-11-26',value=0)])
         page = browser.new_page()
         page.goto(url)
         ready(page)
@@ -841,7 +843,7 @@ def check_module_imports(browser):
         expect(page.locator('#content')).to_contain_text('模板档位')
         tab(page, 'reporting')
         view(page, 'dailyOrders')
-        raw = export_workbook(data, {'sheets':['小订by天'],'dateFrom':'2026-11-26'})
+        raw = export_workbook(data, {'sheets':['小订进度'],'dateFrom':'2026-11-26'})
         upload(page, raw, expected_error='D1')
         expect(page.get_by_role('heading',name='导入预览')).to_have_count(0)
         reporting_template = '小订首销填报.xlsx'
@@ -861,8 +863,8 @@ def check_module_imports(browser):
         page.locator('#save').click()
         ready(page)
         saved = {s['name']: s for s in campaign.get()['sheets']}
-        assert saved['车型汇总']['rows'][1][:3] == ['导入车型', None, '模板档位']
-        daily = saved['小订by天']
+        assert saved['阶段汇总']['rows'][1][:3] == ['导入车型', None, '模板档位']
+        daily = saved['小订进度']
         records = {}
         for n,row in enumerate(daily['rows'],1):
             if n in daily['headerRows']:
@@ -891,15 +893,15 @@ def check_concurrent_editors(browser):
 
     def stored_values():
         sheets = {sheet['name']:sheet['rows'] for sheet in campaign.get()['sheets']}
-        stage = sheets['车型汇总'][1]
-        head, row = sheets['小订by天']
+        stage = sheets['阶段汇总'][1]
+        head, row = sheets['小订进度']
         return stage[2:6], [row[head.index(day)] for day in dates]
 
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
         fields = {1:model, 3:'原档位', 4:'原能源', 5:'原发布', 6:'上午', 9:dates[0], 10:dates[-1]}
-        campaign.save(0, [dict(sheet='车型汇总', row=2, col=col, value=value) for col,value in fields.items()]
-                      + [dict(sheet='小订by天', model=model, date=day, value=i) for i,day in enumerate(dates, 1)], '测试')
+        campaign.save(0, [dict(sheet='阶段汇总', row=2, col=col, value=value) for col,value in fields.items()]
+                      + [dict(sheet='小订进度', model=model, date=day, value=i) for i,day in enumerate(dates, 1)], '测试')
         first, second = browser.new_page(), browser.new_page()
         for page, owner in [(first, '维护人甲'), (second, '维护人乙')]:
             page.goto(url)

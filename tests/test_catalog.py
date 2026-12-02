@@ -25,12 +25,12 @@ class ServiceTests(unittest.TestCase):
             with retired.exception as response:
                 self.assertEqual(response.code,404)
             for origin,token in [('http://evil.test',state['csrf']),('http://localhost:8080','wrong')]:
-                req=urllib.request.Request(base+'/api/campaign/save',data=json.dumps({'edits':[dict(sheet='车型汇总',row=2,col=1,value='甲')],'revision':0}).encode(),headers={'Origin':origin,'X-CSRF-Token':token})
+                req=urllib.request.Request(base+'/api/campaign/save',data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0}).encode(),headers={'Origin':origin,'X-CSRF-Token':token})
                 with self.assertRaises(urllib.error.HTTPError) as ctx:urllib.request.urlopen(req)
                 self.assertEqual(ctx.exception.code,403)
             def save_local(owner):
                 return urllib.request.urlopen(urllib.request.Request(base+'/api/campaign/publish',
-                    data=json.dumps({'edits':[dict(sheet='车型汇总',row=2,col=1,value='甲')],'revision':0,'owner':owner}).encode(),
+                    data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0,'owner':owner}).encode(),
                     headers={'Origin':'http://localhost:8080','X-CSRF-Token':state['csrf']}))
             for owner in (None, '', 'a'*101, '操\n作'):
                 with self.assertRaises(urllib.error.HTTPError) as failed:
@@ -88,7 +88,7 @@ class ServiceTests(unittest.TestCase):
             self.assertTrue(session['canWrite'])
             self.assertEqual((session['user'], session['roleCode'], session['roleName']), ('测试员工','0','计划员'))
             req = urllib.request.Request(base+'/api/campaign/publish',
-                data=json.dumps({'edits':[dict(sheet='车型汇总',row=2,col=1,value='甲')],'revision':0,'owner':'旧账号'}).encode(),
+                data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0,'owner':'旧账号'}).encode(),
                 headers={**headers,'X-CSRF-Token':session['csrf']})
             with urllib.request.urlopen(req) as response:
                 self.assertEqual(json.load(response)['revision'], 1)

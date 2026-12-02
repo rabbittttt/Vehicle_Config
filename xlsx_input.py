@@ -24,13 +24,14 @@ def _physical_rows(sheet, source):
 class _SelectedWorksheetReader(ExcelReader):
     """Filter the workbook directory before openpyxl opens each sheet for its dimensions."""
 
-    def __init__(self, raw, include_sheet, *, data_only):
+    def __init__(self, raw, select_sheets, *, data_only):
         super().__init__(io.BytesIO(raw), read_only=True, data_only=data_only, keep_links=False)
-        self.include_sheet = include_sheet
+        self.select_sheets = select_sheets
 
     def read_workbook(self):
         super().read_workbook()
-        self.parser.sheets = [sheet for sheet in self.parser.sheets if self.include_sheet(sheet.name)]
+        selected = set(self.select_sheets([sheet.name for sheet in self.parser.sheets]))
+        self.parser.sheets = [sheet for sheet in self.parser.sheets if sheet.name in selected]
         # Local defined names use original sheet positions. Cell imports use values and
         # cached formula results, so do not bind those names to the filtered workbook.
         self.parser.defined_names.definedName = []
@@ -104,11 +105,13 @@ class WorkbookBatch:
         self._check_archive(raw)
         return load_workbook(io.BytesIO(raw),read_only=True,data_only=False)
 
-    def open_selected(self, raw, include_sheet):
+    def open_selected(self, raw, include_sheet=None, *, select_sheets=None):
         self._check_archive(raw)
-        book = _SelectedWorksheetReader(raw, include_sheet, data_only=False).open()
+        if select_sheets is None:
+            select_sheets = lambda names: filter(include_sheet, names)
+        book = _SelectedWorksheetReader(raw, select_sheets, data_only=False).open()
         try:
-            cached = _SelectedWorksheetReader(raw, include_sheet, data_only=True).open()
+            cached = _SelectedWorksheetReader(raw, select_sheets, data_only=True).open()
         except Exception:
             book.close()
             raise

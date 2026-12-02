@@ -17,8 +17,11 @@ from excel_style import style_header
 from xlsx_input import MAX_BYTES, WorkbookBatch
 
 
-SUMMARY = '车型汇总'
-DAILY = '小订by天'
+SUMMARY = '阶段汇总'
+DAILY = '小订进度'
+LEGACY_SUMMARY = '车型汇总'
+LEGACY_DAILY = '小订by天'
+RENAMED_SHEETS = {LEGACY_SUMMARY:SUMMARY, LEGACY_DAILY:DAILY}
 CONVERTED = '小转大进度'
 DIRECT = '直接大定进度'
 PRIMARY = '代际名'
@@ -46,7 +49,7 @@ IMPORT_SHEETS = (SUMMARY, DAILY, *PROGRESS_SHEETS)
 REPORT_QUANTITIES = {DAILY:'小订量', '小订期退订进度':'小订期退订量', CONVERTED:'小转大量',
                      DIRECT:'直接大定量', '首销期退订进度':'首销期退订量'}
 PREORDER_SHEETS = (DAILY,'小订期退订进度',CONVERTED)
-SHEET_ALIASES = {'传播名汇总':SUMMARY, '小订按天':DAILY, '小订期退定进度':'小订期退订进度',
+SHEET_ALIASES = {**RENAMED_SHEETS, '传播名汇总':SUMMARY, '小订按天':DAILY, '小订期退定进度':'小订期退订进度',
                  '小订转大定进度':'小转大进度',
                  '首销期退定进度':'首销期退订进度'}
 HEADER_ALIASES = {
@@ -374,9 +377,16 @@ def _import_scalar(cell, field, epoch):
 def _canonical_sheet_name(raw, scope=None):
     name = raw.strip()
     if scope == 'schedule' and name == '车型与日程': return SUMMARY
-    if scope == 'reporting':
-        name = {'阶段汇总':SUMMARY, '小订进度':DAILY}.get(name,name)
     return SHEET_ALIASES.get(name, name)
+
+
+def _selected_sheet_names(names, scope, included):
+    # Legacy workbooks used 小订进度 for a separate D-indexed statistics sheet.
+    # Resolve that collision from the directory before opening either worksheet.
+    titles = {name.strip() for name in names}
+    legacy = bool(titles.intersection((LEGACY_DAILY,'小订按天')))
+    return [name for name in names if _canonical_sheet_name(name,scope) in included
+            and not (legacy and name.strip()==DAILY)]
 
 
 def _sheet_sources(names, scope):
@@ -397,7 +407,7 @@ def _summary_title(cell):
     return ALIAS_TO_HEADER.get(compact,compact)
 
 
-def _summary_layout(cells, scope):
+def _summary_layout(cells, scope, source):
     mapping = {}
     ignored = set()
     included_fields = None
@@ -415,13 +425,13 @@ def _summary_layout(cells, scope):
             if j in (23,24): ignored.add(j)
             continue
         if title not in SUMMARY_FIELDS:
-            raise ValueError(f'车型汇总 {cell.coordinate} 含未识别字段「{field}」，请核对表头')
+            raise ValueError(f'{source} {cell.coordinate} 含未识别字段「{field}」，请核对表头')
         idx = SUMMARY_FIELDS.index(title)
         if idx in mapping.values() and title != '小订开始日期' and not (scope == 'schedule' and idx in (12,13)):
-            raise ValueError(f'车型汇总 {cell.coordinate} 重复对应字段「{title}」')
+            raise ValueError(f'{source} {cell.coordinate} 重复对应字段「{title}」')
         mapping[j] = idx
     if 0 not in mapping.values():
-        raise ValueError('车型汇总缺少代际名或车型名称')
+        raise ValueError(f'{source}缺少代际名或车型名称')
     if scope and 1 not in mapping.values():
         raise ValueError('按阶段导入需要二级代际名列')
     return mapping, ignored
@@ -493,7 +503,7 @@ def _legacy_ratio_value(formula, cells, caches, n, source_column, division_error
     return _num(numerator/denominator)
 
 
-def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
+def _summary_row(cells, caches, mapping, ignored, n, epoch, source, full_import=True):
     row = [None] * len(SUMMARY_FIELDS)
     override = set()
     zero_fallback = set()
@@ -506,14 +516,14 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
         if j not in mapping:
             if not full_import:
                 continue
-            raise ValueError(f'车型汇总 {cell.coordinate} 所在列有数据但缺少表头，请核对')
+            raise ValueError(f'{source} {cell.coordinate} 所在列有数据但缺少表头，请核对')
         idx = mapping[j]
         col = idx+1
         field = SUMMARY_FIELDS[idx]
         if na_dates and field=='小订天数':
             continue  # No duration applies, including stale Excel formula results.
         if not full_import and col in (13,14) and (row[idx] is not None or col in pending):
-            raise ValueError(f'车型汇总 {cell.coordinate} 重复对应字段「{field}」')
+            raise ValueError(f'{source} {cell.coordinate} 重复对应字段「{field}」')
         cache = caches[j]
         kind = _summary_formula(cell.value,col,n,mapping) if cell.data_type=='f' and col in COMPUTED else None
         division_error = col in RATIOS and cache.data_type=='e' and cache.value=='#DIV/0!'
@@ -535,7 +545,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
         if kind and missing_result:
             pending[col] = kind
             continue
-        resolved = None if j in na_dates else _cached(cell,cache,SUMMARY,field in DATE_FIELDS or idx>=12)
+        resolved = None if j in na_dates else _cached(cell,cache,source,field in DATE_FIELDS or idx>=12)
         try:
             value = NO_PREORDER if resolved is None else _import_scalar(resolved,field,epoch)
             if field in (PRIMARY,SECONDARY) and value is not None:
@@ -552,7 +562,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
                     raise ValueError('与同一行的另一列小订开始日期不一致')
             row[idx] = value
         except (TypeError,ValueError,OverflowError) as exc:
-            raise ValueError(f'车型汇总 {cell.coordinate}「{field}」：{exc}') from exc
+            raise ValueError(f'{source} {cell.coordinate}「{field}」：{exc}') from exc
         if col in COMPUTED and cell.data_type=='f':
             if not kind:
                 override.add(col)
@@ -561,7 +571,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
     if template_only:
         return [],[],[]
     if na_dates:
-        _mark_no_preorder(row,(8,9),f'车型汇总第 {n} 行')
+        _mark_no_preorder(row,(8,9),f'{source}第 {n} 行')
     for col,kind in sorted(pending.items()):
         row[col-1] = _calculated_summary_value(row,col,zero_fallback=kind=='zero')
     for col,(a,b) in RATIOS.items():
@@ -622,7 +632,7 @@ def _detail_head(name,cells,epoch,scope=None):
 
 def _daily_note(cells,label,headers):
     note = isinstance(label,str) and re.match(r'^(?:备注|说明|注)\s*(?:[:：]|$)',label)
-    if not (note or label in (None,'') or not headers and label in (DAILY,'小订按天','每日小订','小订')):
+    if not (note or label in (None,'') or not headers and label in (DAILY,LEGACY_DAILY,'小订按天','每日小订','小订')):
         return False
     for j,cell in enumerate(cells[1:],1):
         if _get(headers,j) in ('备注','合计') or cell.value is None:
@@ -647,7 +657,12 @@ def _quantity_axis(name, field):
     return isinstance(field,str) and re.fullmatch(r'D\d+',field)
 
 
-def _read_detail(name,cells,caches,headers,epoch,columns=None):
+def _check_daily_quantity(cell):
+    if '%' in (cell.number_format or '') or isinstance(cell.value,str) and cell.value.strip().endswith('%'):
+        raise ValueError(f'{cell.coordinate} 是百分比，请填写当日小订数量')
+
+
+def _read_detail(name,cells,caches,headers,epoch,columns=None, *, mixed_daily=False):
     row = [None] * len(cells)
     if columns is None:
         columns = range(len(cells))
@@ -660,6 +675,8 @@ def _read_detail(name,cells,caches,headers,epoch,columns=None):
         cell,cache_cell = cells[j],caches[j]
         numeric = field not in (None,PRIMARY,SECONDARY)
         cell = _cached(cell,cache_cell,name,numeric)
+        if mixed_daily and cell.value is not None and _is_date(field):
+            _check_daily_quantity(cell)
         value = _import_scalar(cell,field,epoch)
         if field in (PRIMARY,SECONDARY) and value is not None:
             try:
@@ -677,7 +694,7 @@ def _read_detail(name,cells,caches,headers,epoch,columns=None):
     return _trim(row)
 
 
-def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days):
+def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days, source):
     head, _ = next(row_pairs, ((), ()))
     result = _sheet(SUMMARY, [SUMMARY_FIELDS.copy()])
     if scope == 'reporting':
@@ -690,7 +707,7 @@ def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days):
         # An accompanying schedule with no reported quantities contributes no stage keys.
         mapping = None
     else:
-        mapping, ignored = _summary_layout(head,scope)
+        mapping, ignored = _summary_layout(head,scope,source)
     if scope == 'schedule':
         key_columns = [next(j for j,idx in mapping.items() if idx == field) for field in (0,1)]
         duration_columns = [(j,idx) for j,idx in mapping.items() if idx in (12,13)]
@@ -699,13 +716,13 @@ def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days):
             if not any(j < len(cells) and cells[j].value not in (None,'') for j in quantities):
                 continue
             if mapping is None:
-                mapping, ignored = _summary_layout(head,scope)
+                mapping, ignored = _summary_layout(head,scope,source)
         row_ignored = ignored
         if scope == 'schedule' and duration_columns:
             key = tuple(str(cells[j].value or '').strip() if j < len(cells) else '' for j in key_columns)
             writable = (schedule_days or {}).get(key, ())
             row_ignored = ignored | {j for j,idx in duration_columns if idx not in writable}
-        row,special,zeros = _summary_row(cells,caches,mapping,row_ignored,n,epoch,full_import=scope is None)
+        row,special,zeros = _summary_row(cells,caches,mapping,row_ignored,n,epoch,source,full_import=scope is None)
         result['rows'].append(row)
         result['literalCells'].extend(special)
         if zeros:
@@ -735,7 +752,7 @@ def _report_day(value):
     return None
 
 
-def _report_entries(name, head, row_pairs, first_number):
+def _report_entries(name, head, row_pairs, first_number, *, mixed_daily=False):
     """Read day columns by label, including reordered identity and quantity columns."""
     labels = [_summary_title(cell) for cell in head]
     days = {}
@@ -768,6 +785,8 @@ def _report_entries(name, head, row_pairs, first_number):
         raise ValueError(f'{name} 混用了日序列和逐行填报格式，请核对表头')
     model_col = labels.index(PRIMARY) if PRIMARY in identities else None
     stage_col = labels.index(SECONDARY) if SECONDARY in identities else None
+    if mixed_daily and days and model_col == 0 and min(days.values()) == 1 and stage_col in (None,len(labels)-1):
+        raise ValueError('小订进度的表头也可能来自旧统计页。请用填报模板的「代际名、二级代际名、D1…」表头导入逐日数量')
     axes = {j:day for day,j in days.items()}
     if long_format:
         axis_col = labels.index(long_axis)
@@ -778,6 +797,9 @@ def _report_entries(name, head, row_pairs, first_number):
         if cells[identity_col].value in ('合计','总计'):
             continue
         try:
+            if (name == DAILY and _summary_title(cells[identity_col]) == labels[identity_col]
+                    and any(cells[j].value==head[j].value for j in axes)):
+                raise ValueError('小订进度含重复日序表头，请仅导入一个逐日数量区段')
             if (name in PROGRESS_SHEETS and _summary_title(cells[model_col])==PRIMARY
                     and _summary_title(cells[stage_col])==SECONDARY
                     and any(cells[j].value==head[j].value for j in axes)):
@@ -799,6 +821,8 @@ def _report_entries(name, head, row_pairs, first_number):
                 if not day:
                     raise ValueError('第几天须为正整数')
             for j in filled:
+                if name == DAILY:
+                    _check_daily_quantity(cells[j])
                 count = _num(_cached(cells[j],caches[j],name,True).value,integer=True)
                 entries.append(((model,stage),n,day if long_format else axes[j],count))
         except (ValueError,TypeError,OverflowError) as exc:
@@ -817,13 +841,13 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
     included = (SUMMARY,) if scope == 'schedule' else IMPORT_SHEETS
     try:
         batch = WorkbookBatch([{}])
-        book, cached = batch.open_selected(raw, lambda name: _canonical_sheet_name(name,scope) in included)
+        book, cached = batch.open_selected(raw, select_sheets=lambda names: _selected_sheet_names(names,scope,included))
     except (BadZipFile, KeyError, SyntaxError, OSError) as exc:
         raise ValueError('无法读取历史 XLSX 工作簿') from exc
     try:
-        sources = _sheet_sources(book.sheetnames, scope)
+        sources = _sheet_sources(book.sheetnames,scope)
         if scope == 'schedule' and not sources:
-            raise ValueError('车型与日程导入需要车型汇总表')
+            raise ValueError('请导入包含「车型与日程」的工作簿')
         if scope == 'reporting' and not sources:
             raise ValueError('请选择包含可填写数量的工作表')
         result = []
@@ -834,11 +858,13 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                 continue
             ws = book[sources[name]]
             cached_ws = cached[sources[name]]
+            mixed_daily = (name == DAILY and ws.title.strip() == DAILY
+                           and sources.get(SUMMARY,'').strip() in (LEGACY_SUMMARY,'传播名汇总'))
             progress = name in PROGRESS_SHEETS
             section_headers = {PRIMARY, *HEADER_ALIASES[PRIMARY]} if progress else set()
             row_pairs = batch.worksheet_value_rows(ws, cached_ws, MAX_ROWS, MAX_COLUMNS, MAX_CELLS, section_headers)
             if name == SUMMARY:
-                result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,schedule_days))
+                result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,schedule_days,ws.title))
                 if scope is None:
                     for row in result[-1]['rows'][1:]:
                         model, stage = _key(row,1)
@@ -861,7 +887,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                     section_headers.intersection_update({PRIMARY})
                 else:
                     section_headers.clear()
-                entries = _report_entries(name, head, row_pairs, len(prefix))
+                entries = _report_entries(name, head, row_pairs, len(prefix),mixed_daily=mixed_daily)
                 if entries is not None:
                     result.append({'name':name, 'entries':entries,
                                    'singlePrimary':name == DAILY and all(_summary_title(c) != SECONDARY for c in head)})
@@ -888,6 +914,8 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                     continue
                 try:
                     if is_head:
+                        if mixed_daily and scope is None and any(re.fullmatch(r'[Dd][1-9]\d*',str(c.value).strip()) for c in cells[1:]):
+                            raise ValueError('整表迁入需要「小订by天」或使用自然日期列的「小订进度」，请核对工作表')
                         headers = _detail_head(name,cells,book.epoch,scope)
                         stage_as_first = name == DAILY and _summary_title(cells[0]) == SECONDARY
                         implicit_stage = scope is None and not any(_summary_title(cell) == SECONDARY for cell in cells)
@@ -909,7 +937,8 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                         elif name==DAILY and scope=='reporting':
                             raise ValueError(DAILY_DATE_IMPORT_HINT)
                         else:
-                            row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns)
+                            row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns,
+                                               mixed_daily=mixed_daily)
                         model = _get(row,0)
                         known = stages_by_model.get(model,())
                         if name == DAILY and daily_stages and implicit_stage and model:
@@ -928,17 +957,17 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                             raise ValueError('每日数量尚未填写车型')
                         rows.append(_without_note_columns(row,note_columns))
                 except (ValueError,TypeError,OverflowError) as exc:
-                    raise ValueError(f'{name} 第 {n} 行：{exc}') from exc
+                    raise ValueError(f'{ws.title} 第 {n} 行：{exc}') from exc
             while rows and not rows[-1]:
                 rows.pop()
             if not rows or not rows[0] or rows[0][0] != PRIMARY:
-                raise ValueError(f'{name} 缺少代际名表头')
+                raise ValueError(f'{ws.title} 缺少代际名表头')
             sheet = _sheet(name, rows)
             for idx in sheet['headerRows']:
                 head = rows[idx - 1]
                 if name != SUMMARY and (SECONDARY not in head or
                                         (name in PROGRESS_SHEETS and not any(_quantity_axis(name,title) for title in head))):
-                    raise ValueError(f'{name} 第 {idx} 行的表头无法识别')
+                    raise ValueError(f'{ws.title} 第 {idx} 行的表头无法识别')
             result.append(sheet)
         return result
     finally:
@@ -1041,7 +1070,7 @@ def _summary_import_edits(target, source, scope):
             continue
         key = _key(row,1)
         if not key[0] or key in seen or len(records.get(key,[]))>1:
-            raise ValueError(f'车型汇总中的车型与二级代际缺失或重复：{key}')
+            raise ValueError(f'{SUMMARY}中的车型与二级代际缺失或重复：{key}')
         seen.add(key)
         if key in records:
             n, current = records[key][0]
@@ -1377,12 +1406,16 @@ def apply_edits(data, edits, *, observe=None):
     manual = set(sheets[SUMMARY].get('reportedTotals',[]))
     schedule_identity_changed = False
     for edit in edits:
-        if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or edit['sheet'] not in sheets or 'value' not in edit:
+        if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or 'value' not in edit:
             raise ValueError('修改记录缺少表名或值')
+        if edit['sheet'] in RENAMED_SHEETS:
+            edit = {**edit, 'sheet':RENAMED_SHEETS[edit['sheet']]}
+        if edit['sheet'] not in sheets:
+            raise ValueError('修改记录的工作表不存在')
         sheet = sheets[edit['sheet']]
         if 'model' in edit:
             if sheet['name'] == SUMMARY:
-                raise ValueError('车型汇总使用行和列定位')
+                raise ValueError(f'{SUMMARY}使用行和列定位')
             if observe is not None:
                 observe(sheet,edit)
             _series_edit(sheet,edit)
@@ -1451,17 +1484,17 @@ def validate_publication(data):
             continue
         key = (_get(row,0),_get(row,1) or '')
         if not key[0] or key in seen:
-            raise ValueError(f'车型汇总第 {n} 行缺少代际名或车型与二级代际重复')
+            raise ValueError(f'{SUMMARY}第 {n} 行缺少代际名或车型与二级代际重复')
         seen.add(key)
         for a,b in ((8,9),(10,11)):
             duration = _days(_get(row,a),_get(row,b))
             if duration is not None and duration < 1:
-                raise ValueError(f'车型汇总第 {n} 行结束日期早于开始日期')
+                raise ValueError(f'{SUMMARY}第 {n} 行结束日期早于开始日期')
     for sheet in data['sheets'][1:]:
         allowed = seen | {tuple(key) for key in sheet.get('historicalIdentities',[])}
         for n,row,head,idx in _detail_rows(sheet):
             if _key(row,idx) not in allowed:
-                raise ValueError(f'{sheet["name"]} 第 {n} 行的代际名及二级代际名无法匹配车型汇总')
+                raise ValueError(f'{sheet["name"]} 第 {n} 行的代际名及二级代际名无法匹配{SUMMARY}')
         for n,row in enumerate(sheet['rows'],1):
             if not _get(row,0) and any(isinstance(v,(int,float)) for v in row):
                 raise ValueError(f'{sheet["name"]} 第 {n} 行尚未填写车型')
@@ -1514,11 +1547,19 @@ def module_template(scope, data=None):
     raise ValueError('请选择车型与日程或小订首销填报模板')
 
 
+def _export_sheets(selection, available):
+    sheets = selection.get('sheets', available)
+    if not isinstance(sheets,(list,tuple)) or not sheets or any(not isinstance(name,str) for name in sheets):
+        raise ValueError('请至少选择一张有效的数据表')
+    names = [RENAMED_SHEETS.get(name,name) for name in sheets]
+    if any(name not in available for name in names):
+        raise ValueError('请至少选择一张有效的数据表')
+    return names
+
+
 def reporting_workbook(data, selection, template=False):
     """Project the six reporting views. Daily columns use each stage's own D1."""
-    sheets = selection.get('sheets', IMPORT_SHEETS)
-    if not isinstance(sheets,(list,tuple)) or not sheets or any(n not in IMPORT_SHEETS for n in sheets):
-        raise ValueError('请选择填报工作表')
+    sheets = _export_sheets(selection, IMPORT_SHEETS)
     models = selection.get('models', [])
     if not isinstance(models,list) or any(not isinstance(m,str) for m in models):
         raise ValueError('导出车型条件无效')
@@ -1535,7 +1576,7 @@ def reporting_workbook(data, selection, template=False):
     for name in IMPORT_SHEETS:
         if name not in sheets:
             continue
-        ws = book.create_sheet({SUMMARY:'阶段汇总',DAILY:'小订进度'}.get(name,name))
+        ws = book.create_sheet(name)
         if name == SUMMARY:
             cols = [0,1] + [c-1 for c in sorted(REVIEW_COLUMNS.union(RATIOS))]
             ws.append([SUMMARY_FIELDS[i] for i in cols])
@@ -1622,10 +1663,8 @@ def build_export_workbook(data, selection=None):
     if scope not in ('full', 'schedule'):
         raise ValueError('未知的导出范围')
     available = [sheet['name'] for sheet in data['sheets']]
-    sheets = [SUMMARY] if scope == 'schedule' else selection.get('sheets', available)
+    sheets = [SUMMARY] if scope == 'schedule' else _export_sheets(selection,available)
     models = selection.get('models', [])
-    if not isinstance(sheets,list) or not sheets or any(not isinstance(v,str) or v not in available for v in sheets):
-        raise ValueError('请至少选择一张有效的数据表')
     if not isinstance(models,list) or any(not isinstance(v,str) or not v for v in models):
         raise ValueError('导出车型条件无效')
     start = end = None

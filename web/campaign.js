@@ -2,8 +2,8 @@
 
 const campaignEditor = (() => {
   const draftName = '车型日程与填报草稿';
-  const summaryName = '车型汇总';
-  const dailyName = '小订by天';
+  const summaryName = '阶段汇总';
+  const dailyName = '小订进度';
   const reportMetrics = {
     dailyOrders:dailyName, smallOrderCancellations:'小订期退订进度', conversions:'小转大进度',
     directOrders:'直接大定进度', launchCancellations:'首销期退订进度',
@@ -1133,7 +1133,7 @@ const campaignEditor = (() => {
     const check=(name,value,label)=>`<label><input type="checkbox" name="${name}" value="${esc(value)}" ${name==='sheets'?'checked':''}>${esc(label)}</label>`;
     const publishedData=saved.publishedRevision?await api('campaign/published'):null;
     const exportData=publishedData||saved;
-    const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name===summaryName?'阶段汇总':s.name===dailyName?'小订进度':s.name)).join('');
+    const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name)).join('');
     const modelBoxes=dataset=>{
       const rows=dataset.sheets.find(s=>s.name===summaryName).rows.slice(1);
       return [...new Set(rows.filter(r=>r[0]).map(r=>r[1]||r[0]))].map(m=>check('models',m,m)).join('');
@@ -1158,7 +1158,7 @@ const campaignEditor = (() => {
       await download('campaign/export',selection,'小订首销填报.xlsx');
     },'下载 Excel');
     const sheetArea=$('.campaign-export-sheets');
-    const updateWindow=()=>{$('.campaign-window').hidden=!sheetArea.querySelector('[value="小订by天"]').checked;};
+    const updateWindow=()=>{$('.campaign-window').hidden=!sheetArea.querySelector(`[value="${dailyName}"]`)?.checked;};
     sheetArea.onchange=updateWindow;
     $('[name="source"]').onchange=e=>{
       const area=$('.campaign-export-models');
@@ -1226,7 +1226,7 @@ const campaignEditor = (() => {
       notice('已恢复导入前的草稿');
     },'恢复草稿');
   }
-  return {ready,isDirty,reportMetrics,modelNames,reportStages,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
+  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),

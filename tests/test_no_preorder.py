@@ -87,7 +87,7 @@ class NoPreorderTests(unittest.TestCase):
                 row = summary_values(data)
                 self.assertEqual([row['小订开始日期'],row['小订结束日期']],['NA','NA'])
         for start,end in (('NA','2026-05-11'),('2026-05-01','#N/A')):
-            with self.subTest(start=start,end=end), self.assertRaisesRegex(ValueError,'车型汇总.*2'):
+            with self.subTest(start=start,end=end), self.assertRaisesRegex(ValueError,'阶段汇总.*2'):
                 import_workbook(legacy_dates(start,end))
 
     def test_invalid_first_sale_date_is_still_reported_for_a_no_preorder_model(self):
@@ -98,7 +98,7 @@ class NoPreorderTests(unittest.TestCase):
             book.save(out)
         finally:
             book.close()
-        with self.assertRaisesRegex(ValueError,'车型汇总 K2'):
+        with self.assertRaisesRegex(ValueError,'阶段汇总 K2'):
             import_workbook(out.getvalue())
 
     def test_na_duration_formula_with_a_cached_excel_error(self):
@@ -114,7 +114,7 @@ class NoPreorderTests(unittest.TestCase):
                 data = import_workbook(legacy(fields,values,cache))
                 validate_publication(data)
                 self.assertIsNone(summary_values(data).get('小订天数'))
-                with self.assertRaisesRegex(ValueError,'车型汇总 N2'):
+                with self.assertRaisesRegex(ValueError,'阶段汇总 N2'):
                     import_workbook(legacy(fields,values,{**cache,'N2':('e','#REF!')}))
 
     def test_schedule_import_can_set_and_reverse_an_explicit_no_preorder_period(self):

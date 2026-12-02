@@ -18,7 +18,7 @@ from stage_workbook import export_workbook
 
 
 def edit(column, value):
-    return {'sheet': '车型汇总', 'row': 2, 'col': column, 'value': value}
+    return {'sheet': '阶段汇总', 'row': 2, 'col': column, 'value': value}
 
 
 class CampaignStoreTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class CampaignStoreTests(unittest.TestCase):
             return dict(sheet=name,model=model,day=1,value=value)
         def progress(state):
             return next(sheet for sheet in state['sheets'] if sheet['name']==name)['rows']
-        initial = self.store.save(0,[edit(1,'车型甲'),dict(sheet='车型汇总',row=3,col=1,value='车型乙')],'初始')
+        initial = self.store.save(0,[edit(1,'车型甲'),dict(sheet='阶段汇总',row=3,col=1,value='车型乙')],'初始')
         revision = initial['revision']
         pending = [quantity('车型甲',4)]
         rows = progress(self.store.preview(revision,pending))
@@ -53,7 +53,7 @@ class CampaignStoreTests(unittest.TestCase):
 
     def test_daily_export_reimport_ignores_total_column_but_detects_changed_observations(self):
         book = load_workbook(BytesIO(export_workbook(self.store.preview(0, self.edits))))
-        daily = book['小订by天']
+        daily = book['小订进度']
         daily.delete_rows(1, daily.max_row)
         daily.append(['代际名', '2026-01-01', '总计', '2026-01-02', '二级代际名'])
         daily.append(['测试车型 2026款', 0, 999, 3])
@@ -71,7 +71,7 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(self.store.import_legacy(revision, raw, '甲'), saved)
 
         book = load_workbook(BytesIO(raw))
-        daily = book['小订by天']
+        daily = book['小订进度']
         self.assertEqual([cell.value for cell in daily[1]][-1], '二级代际名')
         self.assertNotIn('合计', [cell.value for cell in daily[1]])
         daily['B2'] = None  # Clearing a confirmed zero changes the observations.
@@ -81,7 +81,7 @@ class CampaignStoreTests(unittest.TestCase):
         check = self.store.preview_import(revision, changed.getvalue())
         self.assertFalse(check['identical'])
         self.assertTrue(check['requiresConfirmation'])
-        self.assertTrue(next(t for t in check['changes']['tables'] if t['name'] == '小订by天')['changed'])
+        self.assertTrue(next(t for t in check['changes']['tables'] if t['name'] == '小订进度')['changed'])
         with self.assertRaisesRegex(ValueError, '确认替换'):
             self.store.import_legacy(revision, changed.getvalue(), '乙')
 
@@ -90,6 +90,8 @@ class CampaignStoreTests(unittest.TestCase):
                       for sheet, count in [('小转大进度', 3), ('直接大定进度', 4)]]
         data = self.store.preview(0, self.edits + quantities)
         workbook = load_workbook(BytesIO(export_workbook(data)))
+        workbook['阶段汇总'].title = '车型汇总'
+        workbook['小订进度'].title = '小订by天'
         ignored_paths = set()
         for title in ('大定进度', '总大定进度', '小订进度', '比武参考'):
             sheet = workbook[title] if title in workbook.sheetnames else workbook.create_sheet(title)
@@ -248,7 +250,7 @@ class CampaignStoreTests(unittest.TestCase):
         revision = draft['revision']
         saved_change, = self.store.publish_preview(revision, [])['changes']
         self.assertEqual((saved_change['name'], saved_change['updated'], saved_change['fields']),
-                         ('车型汇总', 1, ['产品档位']))
+                         ('阶段汇总', 1, ['产品档位']))
         self.assertEqual(self.store.publish_preview(revision, [edit(3, None)])['changes'], [])
 
         preview = self.store.publish_preview(revision, [{**old_model, 'value':'新车型'}])
@@ -292,10 +294,10 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(draft['sheets'][0]['rows'][1][16:18], [5, .25])
         self.assertEqual(store.preview(draft['revision'], [])['sheets'], draft['sheets'])
         for source, expected in [('published', None), ('draft', 5)]:
-            file = BytesIO(store.export({'sheets': ['车型汇总']}, source))
+            file = BytesIO(store.export({'sheets': ['阶段汇总']}, source))
             book = load_workbook(file, read_only=True, data_only=True)
             try:
-                self.assertEqual(book['车型汇总']['Q2'].value, expected)
+                self.assertEqual(book['阶段汇总']['Q2'].value, expected)
             finally:
                 book.close()
         self.assertEqual(store.snapshot.read_bytes(), old_snapshot)
@@ -335,7 +337,7 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertFalse(preview['identical'])
         self.assertEqual(preview['changes']['addedStages'], [{'generation':'新车型','subgeneration':'纯电'}])
         self.assertEqual(preview['changes']['removedStages'], [{'generation':'测试车型 2026款','subgeneration':''}])
-        self.assertEqual(preview['changes']['tables'][0], {'name':'车型汇总','before':1,'after':1,'changed':True})
+        self.assertEqual(preview['changes']['tables'][0], {'name':'阶段汇总','before':1,'after':1,'changed':True})
         self.assertEqual(self.store.get(), draft)
         for confirm in (False, 'false', 1):
             with self.assertRaisesRegex(ValueError, '确认'):

@@ -114,7 +114,7 @@ def check_conditional_prices(browser):
         source = Path(tmp) / 'shared_config.py'
         source.write_text(SOURCE.replace('"天窗", 3000', '"天窗", {"条件乙": 21, "条件甲": 12}'), encoding='utf-8')
         with isolated_server(tmp, source=source) as (url, store, rules, _):
-            CampaignStore(store.root).save(0, [dict(sheet='车型汇总', row=2, col=1, value='车型甲 2026款')], '测试', publish=True)
+            CampaignStore(store.root).save(0, [dict(sheet='阶段汇总', row=2, col=1, value='车型甲 2026款')], '测试', publish=True)
             page = browser.new_page()
             page.goto(url)
             ready(page)
@@ -180,8 +180,8 @@ def check_conditional_prices(browser):
 def main():
     with tempfile.TemporaryDirectory() as tmp, isolated_server(tmp) as (url, store, rules, source), sync_playwright() as pw:
         campaign = CampaignStore(store.root)
-        campaign.save(0, [dict(sheet='车型汇总', row=2, col=1, value='已保存车型乙 2027款'),
-                          dict(sheet='车型汇总', row=2, col=2, value='焕新 2028款')], '首发维护人', publish=True)
+        campaign.save(0, [dict(sheet='阶段汇总', row=2, col=1, value='已保存车型乙 2027款'),
+                          dict(sheet='阶段汇总', row=2, col=2, value='焕新 2028款')], '首发维护人', publish=True)
         initial_rules=rules.get()['draft']['data']
         with rules.db:
             rules._event('草稿','早期操作人',initial_rules,[])
@@ -396,7 +396,7 @@ def main():
         expect(campaign_record).to_contain_text('日程与填报')
         campaign_record.get_by_role('button', name='查看差异').click()
         details = page.get_by_role('dialog')
-        expect(details).to_contain_text('车型汇总')
+        expect(details).to_contain_text('阶段汇总')
         expect(details.get_by_role('cell',name='焕新 2028款',exact=True)).to_be_visible()
         details.get_by_role('button',name='关闭',exact=True).last.click()
         search.fill('早期操作人')

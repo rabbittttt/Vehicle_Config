@@ -69,7 +69,7 @@ def check(browser):
         source.write_text(SOURCE, encoding="utf-8")
         with isolated_server(directory, source=source) as (url, store, _, _):
             campaign = CampaignStore(store.root)
-            campaign.save(0, [{"sheet":"车型汇总", "row":i, "col":1, "value":name}
+            campaign.save(0, [{"sheet":"阶段汇总", "row":i, "col":1, "value":name}
                               for i, name in enumerate((m7, m9, m9_ultra, s7, other), 2)], "验收", publish=True)
             benefits = [dict(id=name, model=name, name=caption, version="", start="2020-01-01", end="", details="")
                         for name, caption in [(m7,"问界保养"), (s7,"智界保养"), ("尊界 S800 2024款","历史权益")]]

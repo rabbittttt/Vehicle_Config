@@ -42,7 +42,7 @@ def check(browser):
         combined='尚界 Z7&Z7T 2026款'
         models=['车型乙 2027款','车型甲 2026款','问界 M9 2025款','问界 M9 Ultra 2026款','问界 M9 2027款',
                 combined,'尚界 Z7 2027款','智界RX 2027款','智界 RX 2028款']
-        campaign.save(0, [dict(sheet='车型汇总',row=i,col=1,value=name)
+        campaign.save(0, [dict(sheet='阶段汇总',row=i,col=1,value=name)
                           for i,name in enumerate(models,2)], '验收', publish=True)
         page = browser.new_page()
         page.goto(url)

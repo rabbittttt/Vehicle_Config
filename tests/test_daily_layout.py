@@ -189,10 +189,10 @@ class DailyLayoutTests(unittest.TestCase):
         for rows in ([[PRIMARY,'2026-05-32','说明',SECONDARY],['车型甲',4,'备注','首销']],
                      [['说明','0'],HEADER]):
             with self.subTest(rows=rows):
-                with self.assertRaisesRegex(ValueError,'小订by天 第 1 行'):
+                with self.assertRaisesRegex(ValueError,'小订进度 第 1 行'):
                     import_workbook(legacy_workbook(rows,['车型甲']))
         rows = [[PRIMARY, DAYS[0], '备注'], ['车型甲', 1, '#REF!', 42]]
-        with self.assertRaisesRegex(ValueError,'小订by天.*D2'):
+        with self.assertRaisesRegex(ValueError,'小订进度.*D2'):
             import_workbook(legacy_workbook(rows))
         rows = [[PRIMARY, '合计', DAYS[0], '备注', DAYS[1], SECONDARY],
                 ['车型甲', '=SUM(C2:E2)', 1]]
@@ -220,16 +220,16 @@ class DailyLayoutTests(unittest.TestCase):
         for row in (['车型甲', '错误数量', 1, None, '首销'], ['车型甲', '=UNSUPPORTED()', 1, None, '首销']):
             with self.subTest(row=row):
                 raw = legacy_workbook([HEADER, [], row], ['车型甲'])
-                with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
+                with self.assertRaisesRegex(ValueError, '小订进度.*(第 3 行|B3)'):
                     import_workbook(raw)
                 days = [PRIMARY,'D1','D2','合计',SECONDARY]
-                with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
+                with self.assertRaisesRegex(ValueError, '小订进度.*(第 3 行|B3)'):
                     module_import_edits(empty_workbook(),legacy_workbook([days,[],row],daily_only=True),'reporting')
         raw = legacy_workbook([HEADER, [], [None, 0, 1]])
-        with self.assertRaisesRegex(ValueError, '小订by天.*(第 3 行|B3)'):
+        with self.assertRaisesRegex(ValueError, '小订进度.*(第 3 行|B3)'):
             validate_publication(import_workbook(raw))
         raw = legacy_workbook([[], ['车型甲', 12], HEADER], ['车型甲'])
-        with self.assertRaisesRegex(ValueError, '小订by天.*(第 2 行|B2)'):
+        with self.assertRaisesRegex(ValueError, '小订进度.*(第 2 行|B2)'):
             import_workbook(raw)
 
     def test_invalid_cross_block_footer_is_skipped_without_reading_its_formula(self):

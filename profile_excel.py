@@ -306,7 +306,7 @@ def category_preview(base, file, data, models):
     book, cached = batch.open_selected(raw, includes)
     with closing(book), closing(cached):
         if not book.sheetnames:
-            raise ValueError('车型资料文件需要车型汇总、竞品车型或购车权益工作表')
+            raise ValueError('车型资料文件需要车型与日程、竞品车型或购车权益工作表')
         edits = []
         if any(title not in profile_titles for title in book.sheetnames):
             edits = module_import_edits(base, raw, 'schedule')

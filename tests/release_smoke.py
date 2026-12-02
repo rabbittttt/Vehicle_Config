@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as tmp:
             assert info['release']['version']==manifest['version']
             assert Path(info['data_dir'])==Path(tmp).resolve()
         state=json.load(urllib.request.urlopen(base+'/api/session'))
-        req=urllib.request.Request(base+'/api/campaign/publish',data=json.dumps({'revision':0,'edits':[dict(sheet='车型汇总',row=2,col=1,value='发布验收车型')],'owner':'发布验收'}).encode(),headers={'X-CSRF-Token':state['csrf']})
+        req=urllib.request.Request(base+'/api/campaign/publish',data=json.dumps({'revision':0,'edits':[dict(sheet='阶段汇总',row=2,col=1,value='发布验收车型')],'owner':'发布验收'}).encode(),headers={'X-CSRF-Token':state['csrf']})
         assert json.load(urllib.request.urlopen(req))['publishedRevision']==1
         # Use a separate listening port so a bind failure cannot pass the storage-lock check.
         second_cmd=cmd.copy()

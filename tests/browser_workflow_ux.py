@@ -142,7 +142,7 @@ def test_editor(browser):
 def test_reload_drafts(browser):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
         campaign = CampaignStore(store.root)
-        campaign.save(0, [dict(sheet="车型汇总", row=2, col=1, value="问界 M9 2026款")], "验收", publish=True)
+        campaign.save(0, [dict(sheet="阶段汇总", row=2, col=1, value="问界 M9 2026款")], "验收", publish=True)
         page = browser.new_page(viewport={"width": 1120, "height": 820})
         page.route("**/api/session", lambda route: route.fulfill(status=503, json={"error":"会话暂不可用"}), times=1)
         page.goto(url)
@@ -325,7 +325,7 @@ def test_global_tools(browser):
 
 def test_readonly(browser):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory, readonly=True) as (url, store, rules, _):
-        CampaignStore(store.root).save(0, [dict(sheet="车型汇总", row=2, col=1, value="已发布车型")], "验收", publish=True)
+        CampaignStore(store.root).save(0, [dict(sheet="阶段汇总", row=2, col=1, value="已发布车型")], "验收", publish=True)
         draft = rules.get()["draft"]
         draft["data"]["gen_names"][0]["target"] = "历史名称"
         rules.save(draft["data"], draft["revision"], "验收")

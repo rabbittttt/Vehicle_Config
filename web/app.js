@@ -11,7 +11,7 @@ const sections = {
 };
 const viewLabels = {
   schedule:'车型与日程', benefits:'购车权益', rivals:'竞品车型', ...orderRules.titles,
-  ...campaignEditor.reportMetrics, dailyOrders:'小订进度', businessTotals:'阶段汇总',
+  ...campaignEditor.reportMetrics, businessTotals:campaignEditor.summaryName,
 };
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
 let sessionUser = '';

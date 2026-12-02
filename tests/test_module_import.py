@@ -105,7 +105,7 @@ class ModuleImportTests(unittest.TestCase):
             summary['I2'] = '=1/0'
             out = BytesIO()
             book.save(out)
-            with self.assertRaisesRegex(ValueError, '车型汇总 I2'):
+            with self.assertRaisesRegex(ValueError, '阶段汇总 I2'):
                 module_import_edits(self.data, out.getvalue(), 'schedule')
         finally:
             book.close()
@@ -118,7 +118,7 @@ class ModuleImportTests(unittest.TestCase):
         raw = change_export(self.data, {'scope':'schedule'}, changes)
         self.assert_import_matches_edits(raw,'schedule',[summary_cell(2,13,4)])
         bad = change_export(self.data, {'scope':'schedule'}, [(SUMMARY,'M2','#REF!')])
-        with self.assertRaisesRegex(ValueError,'车型汇总 M2'):
+        with self.assertRaisesRegex(ValueError,'阶段汇总 M2'):
             module_import_edits(self.data,bad,'schedule')
 
     def test_reporting_daily_rejects_calendar_quantities(self):

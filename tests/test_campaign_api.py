@@ -274,9 +274,9 @@ class CampaignApiTests(unittest.TestCase):
         self.assertNotIn('他人的档位', next(row for row in visible['sheets'][0]['rows'] if row[0]=='车型乙'))
 
     def test_publish_versions_and_custom_export_without_excel_source(self):
-        edits = [{'sheet':'车型汇总','row':2,'col':1,'value':'测试车型'},
-                 {'sheet':'小订by天','model':'测试车型','date':'2026-11-25','value':0},
-                 {'sheet':'小订by天','model':'测试车型','date':'2026-11-26','value':12},
+        edits = [{'sheet':'阶段汇总','row':2,'col':1,'value':'测试车型'},
+                 {'sheet':'小订进度','model':'测试车型','date':'2026-11-25','value':0},
+                 {'sheet':'小订进度','model':'测试车型','date':'2026-11-26','value':12},
                  {'sheet':'小转大进度','model':'测试车型','day':1,'value':0},
                  {'sheet':'直接大定进度','model':'测试车型','day':1,'value':4}]
         with self.post('save', {'revision':0,'edits':edits,'owner':'测试编辑'}) as response:
@@ -292,11 +292,11 @@ class CampaignApiTests(unittest.TestCase):
             self.assertNotIn('大定进度', sheets)
             direct = sheets['直接大定进度']['rows']
             self.assertEqual(direct[1][direct[0].index('D1')], 4)
-        with self.post('export', {'sheets':['小订by天'],'models':['测试车型'],
+        with self.post('export', {'sheets':['小订进度'],'models':['测试车型'],
                                   'dateFrom':'2026-11-25','dateTo':'2026-11-25'}) as response:
             book = load_workbook(BytesIO(response.read()), data_only=True)
         try:
-            self.assertEqual(book.sheetnames, ['小订by天'])
+            self.assertEqual(book.sheetnames, ['小订进度'])
             entries = list(book.active.values)
             self.assertIn(0, entries[1])
             self.assertNotIn(12, entries[1])

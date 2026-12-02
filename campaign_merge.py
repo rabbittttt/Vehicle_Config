@@ -37,13 +37,23 @@ def remember_base(db,revision,data,private=False):
     token = f'view:{revision}:{digest}' if private else str(revision)
     payload = zlib.compress(json.dumps(data,ensure_ascii=False,separators=(',',':')).encode(),level=1)
     db.execute("""INSERT INTO edit_bases(token,revision,digest,data) VALUES (?,?,?,?)
-                  ON CONFLICT(token) DO UPDATE SET data=excluded.data, saved_at=CURRENT_TIMESTAMP""",
+                  ON CONFLICT(token) DO UPDATE SET data=excluded.data, digest=excluded.digest, saved_at=CURRENT_TIMESTAMP""",
                (token,revision,digest,payload))
     db.execute("""UPDATE edit_bases SET data=NULL WHERE saved_at<datetime('now','-30 days') AND data IS NOT NULL""")
     return token
 
 
-def recalled_base(db,revision,token,submitted):
+def rename_cached_workbooks(db, rename):
+    for token, payload in db.execute('SELECT token,data FROM edit_bases WHERE data IS NOT NULL'):
+        before = json.loads(zlib.decompress(payload))
+        after = rename(before)
+        if before is not after:
+            raw = json.dumps(after,ensure_ascii=False,separators=(',',':')).encode()
+            db.execute('UPDATE edit_bases SET data=?,digest=? WHERE token=?',
+                       (zlib.compress(raw,level=1),_digest(after),token))
+
+
+def recalled_base(db,revision,token,submitted,rename):
     if token is not None and (not isinstance(token,str) or not token.startswith(f'view:{revision}:')):
         raise ValueError('编辑视图标识无效')
     row = db.execute('SELECT digest,data FROM edit_bases WHERE token=? AND revision=?',
@@ -55,9 +65,16 @@ def recalled_base(db,revision,token,submitted):
     if submitted is None:
         raise MergeConflict('请重传打开时的编辑基线',needsBase=True)
     data = {'sheets':submitted}
-    if _digest(data)!=row['digest']:
-        raise Conflict('本地基线与打开时的草稿不一致，请重新载入后核对')
-    return data
+    # A browser opened before the rename may return the original signed baseline.
+    if _digest(data)==row['digest']:
+        return rename(data)
+    try:
+        renamed = rename(data)
+    except (TypeError,KeyError,IndexError,ValueError):
+        raise Conflict('本地基线与打开时的草稿不一致，请重新载入后核对') from None
+    if renamed is not data and _digest(renamed)==row['digest']:
+        return renamed
+    raise Conflict('本地基线与打开时的草稿不一致，请重新载入后核对')
 
 
 @dataclass(frozen=True)

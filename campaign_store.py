@@ -9,9 +9,9 @@ from tempfile import NamedTemporaryFile
 
 from catalog import Conflict, now, read_history_page
 import product_profiles
-from campaign_merge import merge_workbooks, recalled_base, remember_base
+from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
-    DAILY, DATE_FIELDS, IMPORT_SHEETS, NO_PREORDER, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
     normalize_daily_identities, validate_publication,
 )
@@ -19,6 +19,30 @@ from stage_workbook import (
 
 def encode(data):
     return json.dumps(data, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
+
+
+ARCHIVED_PREORDER_PROGRESS = '小订进度（历史）'
+
+
+def _rename_stored_sheets(data):
+    """Rename only sheet identifiers, including the discontinued D-indexed archive."""
+    sheets = data['sheets']
+    has_legacy_daily = any(sheet['name'] == LEGACY_DAILY for sheet in sheets)
+    renamed = []
+    names = set()
+    for sheet in sheets:
+        name = RENAMED_SHEETS.get(sheet['name'],sheet['name'])
+        if sheet['name'] == DAILY and (has_legacy_daily or any(
+                isinstance(field, str) and field.startswith('D') and field[1:].isdigit()
+                for field in sheet['rows'][0])):
+            name = ARCHIVED_PREORDER_PROGRESS
+        if name in names:
+            raise ValueError(f'数据中有两张「{name}」，无法确定对应的工作表')
+        names.add(name)
+        renamed.append(sheet if name == sheet['name'] else {**sheet,'name':name})
+    if all(original is updated for original, updated in zip(sheets, renamed)):
+        return data
+    return {**data,'sheets':renamed}
 
 
 def _preorder_date_rows(sheet):
@@ -145,8 +169,8 @@ def import_comparison(current, incoming):
     tables = [{'name': name, 'before': sum(1 for _ in _data_rows(before[name])) if name in before else 0,
                'after': sum(1 for _ in _data_rows(after[name])) if name in after else 0,
                'changed': before.get(name) != after.get(name)} for name in dict.fromkeys([*after,*before])]
-    previous = _stages(before['车型汇总'])
-    imported = _stages(after['车型汇总'])
+    previous = _stages(before[SUMMARY])
+    imported = _stages(after[SUMMARY])
     return {'tables': tables, 'addedStages': _stage_list(imported - previous),
             'removedStages': _stage_list(previous - imported)}
 
@@ -308,11 +332,27 @@ class CampaignStore:
                 db.execute("INSERT OR IGNORE INTO publications VALUES (0, ?, '', '')", (initial,))
                 db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
                 version = db.execute('PRAGMA user_version').fetchone()[0]
+                # Older migrations below also run against the current sheet names.
+                if version < 4:
+                    self._migrate_sheet_names(db)
                 if version < 2:
                     self._migrate_progress_data(db, version)
                 if version < 3:
                     self._repair_daily_draft_identities(db)
+                if version < 4:
+                    db.execute('PRAGMA user_version=4')
         self._project(check_contents=True)
+
+    @staticmethod
+    def _migrate_sheet_names(db):
+        for table, key, column in (('publications','revision','data'), ('draft','id','data'),
+                                   ('import_backup','id','previous_data')):
+            for identity, payload in db.execute(f'SELECT {key},{column} FROM {table}'):
+                before = json.loads(payload)
+                after = _rename_stored_sheets(before)
+                if after is not before:
+                    db.execute(f'UPDATE {table} SET {column}=? WHERE {key}=?',(encode(after),identity))
+        rename_cached_workbooks(db,_rename_stored_sheets)
 
     @staticmethod
     def _repair_daily_draft_identities(db):
@@ -347,7 +387,7 @@ class CampaignStore:
                 # Early editions also had a 小订进度 sheet. Preserve its archived
                 # observations and column positions, stripping only the per-row dates.
                 for sheet in before['sheets']:
-                    if sheet['name'] != '小订进度':
+                    if sheet['name'] != ARCHIVED_PREORDER_PROGRESS:
                         continue
                     header_rows = set(sheet['headerRows'])
                     columns = set()
@@ -515,7 +555,7 @@ class CampaignStore:
             raise ValueError('缺少有效的草稿版本')
         if revision==row['revision'] and view_token is None:
             return current if current is not None else backfill_totals(decode_workbook(row['data']))
-        return recalled_base(db,revision,view_token,base_sheets)
+        return recalled_base(db,revision,view_token,base_sheets,_rename_stored_sheets)
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
         with closing(self.connect()) as db:

@@ -51,6 +51,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         def variants(book):
             book[SUMMARY].title = '传播名汇总'
             sheet = book[DAILY]
+            sheet.title = '小订by天'
             sheet.delete_rows(1)
             sheet.append(['小订',datetime(2025,1,2),datetime(2025,1,3)])
             sheet.append(['车型甲',0,9])
@@ -179,7 +180,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         fields = ['代际名', '首销期锁单', '净大定', '留存大定到锁单率']
         for formula in ('=B2/C3', '=IFERROR(B2/C2,0.8)'):
             with self.subTest(formula=formula):
-                with self.assertRaisesRegex(ValueError, '车型汇总 D2'):
+                with self.assertRaisesRegex(ValueError, '阶段汇总 D2'):
                     import_workbook(self.legacy(fields, ['甲', 2, 8, formula]))
         data = import_workbook(self.legacy(fields, ['甲', 2, 8, '=B2/C2'], {'D2': ('n', '0.8')}))
         self.assertIn('2:29', data['sheets'][0]['literalCells'])
@@ -224,7 +225,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         cases = [('=B2/C3', '#DIV/0!'), ('=B2/C2', '#REF!'), ('=C2/B2', '#VALUE!')]
         for formula, error in cases:
             with self.subTest(formula=formula, error=error):
-                with self.assertRaisesRegex(ValueError, '车型汇总 D2'):
+                with self.assertRaisesRegex(ValueError, '阶段汇总 D2'):
                     import_workbook(self.legacy(fields, ['甲', 2, 0, formula], {'D2': ('e', error)}))
 
     def test_an_unnamed_row_with_an_entered_zero_is_not_an_empty_template(self):
@@ -272,7 +273,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'B2'):
             import_workbook(raw)
         raw=self.legacy(['代际名'],['甲'],configure=lambda b:setattr(b[DAILY],'title','其他汇总'))
-        with self.assertRaisesRegex(ValueError,'缺少工作表：小订by天'):
+        with self.assertRaisesRegex(ValueError,'缺少工作表：小订进度'):
             import_workbook(raw)
 
     def test_formatting_only_outside_the_data_range_does_not_block_import(self):
@@ -286,14 +287,17 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertIn({'sheet':SUMMARY,'row':2,'col':3,'value':'基础'}, edits)
         def oversized(book):
             book[DAILY]['B20000'] = 1
-        with self.assertRaisesRegex(ValueError, '小订by天.*范围超出'):
+        with self.assertRaisesRegex(ValueError, '小订进度.*范围超出'):
             import_workbook(self.legacy(fields, ['甲','一期','基础'], configure=oversized))
 
     def test_full_import_only_reads_used_sheets(self):
         def configure(book):
-            book[DAILY].delete_rows(1)
-            book[DAILY].append(['代际名', '二级代际名', '2026-06-01'])
-            book[DAILY].append(['甲', '首发', 7])
+            book[SUMMARY].title = '车型汇总'
+            daily_sheet = book[DAILY]
+            daily_sheet.title = '小订by天'
+            daily_sheet.delete_rows(1)
+            daily_sheet.append(['代际名', '二级代际名', '2026-06-01'])
+            daily_sheet.append(['甲', '首发', 7])
             for title in ('小订进度', ' 小订进度 ', '临时对照'):
                 sheet = book.create_sheet(title)
                 sheet['XFD1'] = '=NA()'
@@ -304,9 +308,84 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertEqual(sheets[DAILY]['rows'][1], ['甲', '首发', 7])
         self.assertEqual(sheets[SUMMARY]['rows'][1][15], 7)
 
-        duplicate = self.legacy(['代际名'], ['甲'], configure=lambda book: book.create_sheet('小订按天'))
-        with self.assertRaisesRegex(ValueError, '同时对应 小订by天'):
+        def duplicate_daily(book):
+            book[DAILY].title = '小订by天'
+            book.create_sheet('小订按天')
+        duplicate = self.legacy(['代际名'], ['甲'], configure=duplicate_daily)
+        with self.assertRaisesRegex(ValueError, '同时对应 小订进度'):
             import_workbook(duplicate)
+        duplicate = self.legacy(['代际名'], ['甲'], configure=lambda book: book.create_sheet('车型汇总'))
+        with self.assertRaisesRegex(ValueError, '同时对应 阶段汇总'):
+            import_workbook(duplicate)
+
+    def test_legacy_statistics_cannot_replace_missing_daily_observations(self):
+        def archive_only(book):
+            book[SUMMARY].title = '车型汇总'
+            archived = book[DAILY]
+            archived.delete_rows(1)
+            archived.append(['代际名','D1','D2'])
+            archived.append(['甲',500,100])
+        raw = self.legacy(['代际名','二级代际名','总小订'], ['甲',None,2],configure=archive_only)
+        with self.assertRaisesRegex(ValueError,'小订by天.*自然日期'):
+            import_workbook(raw)
+        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','9':'2026-06-01','16':2}))
+        with self.assertRaisesRegex(ValueError,'旧统计页'):
+            module_import_edits(current,raw,'reporting')
+
+    def test_mixed_summary_and_daily_titles_read_both_daily_layouts(self):
+        def configure(book):
+            book[SUMMARY].title = '车型汇总'
+            ws = book[DAILY]
+            ws.delete_rows(1)
+            ws.append(['代际名','二级代际名',date_header])
+            ws.append(['甲','一期',8])
+        date_header = '2026-06-01'
+        raw = self.legacy(['代际名','二级代际名','总小订'],['甲','一期',8],configure=configure)
+        data = import_workbook(raw)
+        self.assertEqual(data['sheets'][0]['rows'][1][15],8)
+        self.assertEqual(data['sheets'][1]['rows'],[['代际名','二级代际名','2026-06-01'],['甲','一期',8]])
+
+        date_header = 'D1'
+        raw = self.legacy(['代际名','二级代际名','总小订'],['甲','一期',8],configure=configure)
+        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','2':'一期','9':'2026-06-01'}))
+        edits = module_import_edits(current,raw,'reporting')
+        self.assertEqual(len(edits),2)
+        self.assertEqual({edit['sheet'] for edit in edits},{SUMMARY,DAILY})
+        self.assertEqual(apply_edits(current,edits)['sheets'][0]['rows'][1][15],8)
+
+    def test_daily_percentage_section_is_rejected_as_a_quantity(self):
+        def percentage(book):
+            book[SUMMARY].title = '车型汇总'
+            ws = book[DAILY]
+            ws.delete_rows(1)
+            ws.append(['代际名','二级代际名',axis])
+            ws.append(['甲','一期',1])
+            ws['C2'].number_format = '0.00%'
+        axis = 'D1'
+        raw = self.legacy(['代际名','二级代际名','总小订'],['甲','一期',8],configure=percentage)
+        with self.assertRaisesRegex(ValueError,'小订进度.*C2.*百分比'):
+            module_import_edits(empty_workbook(),raw,'reporting')
+        axis = '2026-06-01'
+        raw = self.legacy(['代际名','二级代际名','总小订'],['甲','一期',8],configure=percentage)
+        with self.assertRaisesRegex(ValueError,'小订进度.*C2.*百分比'):
+            import_workbook(raw)
+
+    def test_old_editor_names_only_alias_the_sheet_keys(self):
+        edits = [
+            {'sheet':'车型汇总','row':2,'col':1,'value':'小订by天'},
+            {'sheet':'小订by天','model':'小订by天','date':'2026-06-01','value':0},
+        ]
+        data = apply_edits(empty_workbook(),edits)
+        self.assertEqual([s['name'] for s in data['sheets'][:2]],['阶段汇总','小订进度'])
+        self.assertEqual(data['sheets'][0]['rows'][1][0],'小订by天')
+        self.assertEqual(edits[0]['sheet'],'车型汇总')
+        for scope in ('full','reporting'):
+            book = load_workbook(BytesIO(export_workbook(data,{'scope':scope,'sheets':['车型汇总','小订by天']})))
+            try:
+                self.assertEqual(book.sheetnames,['阶段汇总','小订进度'])
+                self.assertEqual(book['小订进度']['A2'].value,'小订by天')
+            finally:
+                book.close()
 
     def test_legacy_progress_resolves_stage_identity_only_from_schedule_and_explicit_name(self):
         def old_table(stages, with_stage_column):
@@ -339,12 +418,12 @@ class CampaignWorkbookTests(unittest.TestCase):
     def test_export_keeps_previously_stored_progress_sheet(self):
         historical = empty_workbook()
         historical['sheets'].append({
-            'name':'小订进度', 'rows':[['代际名','二级代际名','D1'], ['甲','首发',7]],
+            'name':'小订进度（历史）', 'rows':[['代际名','二级代际名','D1'], ['甲','首发',7]],
             'headerRows':[1], 'computed':[], 'literalCells':[],
         })
         book = load_workbook(BytesIO(export_workbook(historical)), read_only=True, data_only=True)
         try:
-            self.assertEqual(list(book['小订进度'].values)[1], ('甲','首发',7))
+            self.assertEqual(list(book['小订进度（历史）'].values)[1], ('甲','首发',7))
         finally:
             book.close()
 
@@ -471,7 +550,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         edits += [observation('直接大定进度',1,2),observation('小转大进度',1,8)]
         result = apply_edits(empty_workbook(),edits)
         sheets = {s['name']:s for s in result['sheets']}
-        self.assertNotIn('小订进度',sheets)
+        self.assertIn('小订进度',sheets)
+        self.assertNotIn('小订by天',sheets)
         direct = sheets['直接大定进度']
         self.assertEqual(direct['headerRows'],[1])
         self.assertEqual(direct['rows'][1][direct['rows'][0].index('D1')],2)
