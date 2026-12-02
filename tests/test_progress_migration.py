@@ -93,3 +93,19 @@ class ProgressMigrationTests(unittest.TestCase):
         store = CampaignStore(self.root.name)
         self.assertEqual(store.published(1)['sheets'][-1], archived)
         self.assert_clean(store.published(1, editor=True))
+
+    def test_retired_preorder_progress_keeps_observations_but_drops_its_own_dates(self):
+        archived = {'name':'小订进度', 'headerRows':[1,3], 'noPreorderRows':[4], 'rows':[
+            [PRIMARY,'留资','小订结束日期','D1'], ['甲','2026-01-01','2026-01-02',0],
+            [PRIMARY,'D1','开始大定日期','小转大结束日期'], ['乙',7,'2026-04-01','2026-04-06'],
+        ]}
+        data = {**self.old, 'sheets':[*self.old['sheets'], archived]}
+        with closing(self.store.connect()) as db, db:
+            db.execute('PRAGMA user_version=1')
+            db.execute('UPDATE publications SET data=? WHERE revision=1',(encode(data),))
+        sheet = CampaignStore(self.root.name).published(1)['sheets'][-1]
+        self.assertNotIn('noPreorderRows',sheet)
+        self.assertEqual(sheet['rows'],[
+            [PRIMARY,None,None,'D1'],['甲',None,None,0],
+            [PRIMARY,'D1',None,None],['乙',7,None,None],
+        ])

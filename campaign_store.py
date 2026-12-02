@@ -11,7 +11,7 @@ from catalog import Conflict, now, read_history_page
 import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
-    DAILY, IMPORT_SHEETS, NO_PREORDER, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    DAILY, DATE_FIELDS, IMPORT_SHEETS, NO_PREORDER, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
 )
 
@@ -306,18 +306,35 @@ class CampaignStore:
                 initial = encode(empty_workbook())
                 db.execute("INSERT OR IGNORE INTO publications VALUES (0, ?, '', '')", (initial,))
                 db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
-                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
-                    self._migrate_progress_data(db)
+                version = db.execute('PRAGMA user_version').fetchone()[0]
+                if version < 2:
+                    self._migrate_progress_data(db, version)
         self._project(check_contents=True)
 
     @staticmethod
-    def _migrate_progress_data(db):
+    def _migrate_progress_data(db, version):
         def cleaned(payload, *, published=False):
             before = json.loads(payload)
             after = prune_progress_data(before)
             if published:
                 # Old editions can contain retired sheets unrelated to this migration.
                 retained = {sheet['name']: sheet for sheet in after['sheets']}
+                # Early editions also had a 小订进度 sheet. Preserve its archived
+                # observations and column positions, stripping only the per-row dates.
+                for sheet in before['sheets']:
+                    if sheet['name'] != '小订进度':
+                        continue
+                    header_rows = set(sheet['headerRows'])
+                    columns = set()
+                    rows = []
+                    for number, row in enumerate(sheet['rows'], 1):
+                        if number in header_rows:
+                            columns = {i for i, field in enumerate(row)
+                                       if field in DATE_FIELDS or field == '小转大结束日期'}
+                        rows.append([None if i in columns else value for i, value in enumerate(row)])
+                    archived = {**sheet, 'rows':rows}
+                    archived.pop('noPreorderRows', None)
+                    retained[sheet['name']] = archived
                 after['sheets'] = [retained.get(sheet['name'], sheet) for sheet in before['sheets']
                                    if sheet['name'] not in ('大定进度', '总大定进度')]
             return encode(after) if before != after else None
@@ -340,8 +357,9 @@ class CampaignStore:
             db.execute('UPDATE draft SET revision=revision+1, data=? WHERE id=1', (payload,))
             db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
                        (draft['revision'],))
-        db.execute('DELETE FROM edit_bases')
-        db.execute('PRAGMA user_version=1')
+        if version == 0 or payload is not None:
+            db.execute('DELETE FROM edit_bases')
+        db.execute('PRAGMA user_version=2')
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
