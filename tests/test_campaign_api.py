@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from openpyxl import load_workbook
 from pathlib import Path
 from server import make_server
-from stage_workbook import DAILY, GROSS, PROGRESS_FIELDS, RATIOS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
+from stage_workbook import DAILY, PROGRESS_SHEETS, RATIOS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
 
 
 def stage_field(row, col, value):
@@ -288,8 +288,10 @@ class CampaignApiTests(unittest.TestCase):
         with urlopen(self.base + 'campaign/published?revision=1') as response:
             edition = json.load(response)
             self.assertEqual(edition['sheets'][0]['rows'][1][0], '测试车型')
-            gross = next(sheet for sheet in edition['sheets'] if sheet['name'] == '大定进度')
-            self.assertEqual(gross['rows'][1][gross['rows'][0].index('D1')], 4)
+            sheets = {sheet['name']:sheet for sheet in edition['sheets']}
+            self.assertNotIn('大定进度', sheets)
+            direct = sheets['直接大定进度']['rows']
+            self.assertEqual(direct[1][direct[0].index('D1')], 4)
         with self.post('export', {'sheets':['小订by天'],'models':['测试车型'],
                                   'dateFrom':'2026-11-25','dateTo':'2026-11-25'}) as response:
             book = load_workbook(BytesIO(response.read()), data_only=True)
@@ -338,14 +340,14 @@ class CampaignApiTests(unittest.TestCase):
         template('schedule')  # The saved vehicle must not appear in a new template.
 
         report = template('reporting')
-        self.assertEqual(report.sheetnames,['阶段汇总','小订进度',*(name for name in PROGRESS_FIELDS if name!=GROSS)])
+        self.assertEqual(report.sheetnames,['阶段汇总','小订进度',*PROGRESS_SHEETS])
         for sheet in report:
             self.assertEqual(sheet.freeze_panes,'C2')
             if sheet.title!='阶段汇总':
                 self.assertEqual([cell.value for cell in sheet[1]], [*SUMMARY_FIELDS[:2],*[f'D{n}' for n in range(1,71)]])
             sheet.append(['车型甲','阶段一'])
         report['小订进度']['H2'] = 0  # D6 with a 2 November preorder start
-        for name in set(PROGRESS_FIELDS)-{GROSS}:
+        for name in PROGRESS_SHEETS:
             report[name]['C2'] = 5
         review = report['阶段汇总']
         columns = list(next(review.values))
@@ -355,7 +357,7 @@ class CampaignApiTests(unittest.TestCase):
         sheets = {item['name']:item['rows'] for item in state['sheets']}
         self.assertEqual(sheets[DAILY][1][sheets[DAILY][0].index('2026-11-07')],0)
         self.assertEqual(sheets[SUMMARY][1][SUMMARY_FIELDS.index('首销期锁单')],7)
-        for name in set(PROGRESS_FIELDS)-{GROSS}:
+        for name in PROGRESS_SHEETS:
             self.assertEqual(sheets[name][1][sheets[name][0].index('D1')],5)
         with self.post('template?scope=reporting&view=directOrders', {
                 'stages':[{'model':'新增车型','secondary':'发布','noSmallOrders':True}]}) as response:

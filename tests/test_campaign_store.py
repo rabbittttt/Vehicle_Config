@@ -22,7 +22,7 @@ def edit(column, value):
 
 
 class CampaignStoreTests(unittest.TestCase):
-    def test_concurrent_new_progress_rows_keep_their_independent_end_dates(self):
+    def test_concurrent_new_progress_rows_keep_quantities_on_their_own_stage(self):
         name = '小转大进度'
         def quantity(model, value):
             return dict(sheet=name,model=model,day=1,value=value)
@@ -32,16 +32,16 @@ class CampaignStoreTests(unittest.TestCase):
         revision = initial['revision']
         pending = [quantity('车型甲',4)]
         rows = progress(self.store.preview(revision,pending))
-        row = next(i for i,r in enumerate(rows,1) if r and r[0]=='车型甲')
-        col = rows[0].index('小转大结束日期')+1
-        pending.append(dict(sheet=name,row=row,col=col,value='2026-12-21'))
+        self.assertNotIn('小转大结束日期',rows[0])
+        pending.append(dict(sheet=name,model='车型甲',day=2,value=5))
         self.store.save(revision,[quantity('车型乙',9)],'编辑乙')
         visible = self.store.save(revision,pending,'编辑甲',merge=True)
         self.assertFalse(any(r and r[0]=='车型乙' for r in progress(visible)))
         shared = progress(self.store.get())
         day = shared[0].index('D1')
-        values = {r[0]:(r[day],r[col-1]) for r in shared[1:] if r and r[0]}
-        self.assertEqual(values, {'车型甲':(4,'2026-12-21'),'车型乙':(9,None)})
+        day2 = shared[0].index('D2')
+        values = {r[0]:(r[day],r[day2] if len(r)>day2 else None) for r in shared[1:]}
+        self.assertEqual(values, {'车型甲':(4,5),'车型乙':(9,None)})
 
     def setUp(self):
         self.temp = TemporaryDirectory()
@@ -110,8 +110,11 @@ class CampaignStoreTests(unittest.TestCase):
             self.assertFalse(preview['identical'])
             result = self.store.import_legacy(0, raw, '测试')
         self.assertEqual(result['sheets'][0]['rows'][1][0], '测试车型 2026款')
-        gross = next(sheet for sheet in result['sheets'] if sheet['name'] == '大定进度')
-        self.assertEqual(gross['rows'][1][gross['rows'][0].index('D1')], 7)
+        sheets = {sheet['name']:sheet['rows'] for sheet in result['sheets']}
+        self.assertNotIn('大定进度',sheets)
+        self.assertNotIn('总大定进度',sheets)
+        for name,expected in [('小转大进度',3),('直接大定进度',4)]:
+            self.assertEqual(sheets[name][1][sheets[name][0].index('D1')],expected)
 
     def test_legacy_import_reads_daily_counts_and_skips_percentage_errors(self):
         inputs = [('小订期退订进度', '小订结束日退订率', 0, 0), ('小转大进度', '小订转化率', 7, .5),
@@ -212,9 +215,11 @@ class CampaignStoreTests(unittest.TestCase):
         legacy_progress['rows'].extend([head.copy(),['历史比例',.3]])
         payload = encode(legacy)
         with self.store._write() as db:
+            db.execute('PRAGMA user_version=0')
             db.execute('UPDATE draft SET data=?', (payload,))
             db.execute('UPDATE publications SET data=? WHERE revision=1', (payload,))
 
+        self.store = CampaignStore(self.temp.name)
         draft = self.store.get()
         self.assertFalse(draft['hasUnpublishedChanges'])
         self.assertEqual(self.store.publish_preview(draft['revision'], [])['changes'], [])
@@ -224,7 +229,7 @@ class CampaignStoreTests(unittest.TestCase):
         self.store.save(draft['revision'], [edit(6, '上午')], '乙', publish=True)
         self.assertEqual(len(rate_headers(self.store.published())),1)
         self.assertNotIn(title,rate_headers(self.store.published())[0])
-        self.assertEqual(self.store.published(1)['sheets'],legacy['sheets'])
+        self.assertEqual(rate_headers(self.store.published(1)),rate_headers(draft))
 
     def test_failed_publish_validation_keeps_existing_state(self):
         before = self.store.save(0, self.edits, '甲')

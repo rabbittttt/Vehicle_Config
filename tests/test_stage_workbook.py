@@ -130,8 +130,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         raw = source(['第2天'], ['开始大定日期','开始大定日期','大定','大定'], ['#REF!']*4)
         self.assertEqual(module_import_edits(target,raw,'reporting'), [
             dict(sheet=name,model='甲',secondary='一期',day=2,value=0)])
-        with self.assertRaisesRegex(ValueError, '重复对应「开始大定日期」'):
-            import_workbook(raw)
+        migrated = next(s for s in import_workbook(raw)['sheets'] if s['name']==name)
+        self.assertEqual(dict(zip(*migrated['rows'][:2])),{'代际名':'甲','二级代际名':'一期','D2':0})
         for days, message in ((['D3','第3天'],'重复对应「D3」'), (['D100000'],'进度天数超出'), ([], '表头无法识别')):
             with self.subTest(days=days):
                 raw = source(days)
@@ -308,6 +308,34 @@ class CampaignWorkbookTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '同时对应 小订by天'):
             import_workbook(duplicate)
 
+    def test_legacy_progress_resolves_stage_identity_only_from_schedule_and_explicit_name(self):
+        def old_table(stages, with_stage_column):
+            def configure(book):
+                roster = book[SUMMARY]
+                for stage in stages[1:]:
+                    roster.append(['甲',stage])
+                progress = book['直接大定进度']
+                progress.delete_rows(1,progress.max_row)
+                headers = ['代际名','开始大定日期','D1']
+                values = ['甲','2026-01-01',0]
+                if with_stage_column:
+                    headers.append('二级代际名')
+                    values.append(None)
+                progress.append(headers)
+                progress.append(values)
+            return self.legacy(['代际名','二级代际名'],['甲',stages[0]],configure=configure)
+
+        for stages,explicit,expected in [(['首发'],False,'首发'),([None,'焕新'],True,None)]:
+            with self.subTest(stages=stages,explicit=explicit):
+                book = import_workbook(old_table(stages,explicit))
+                rows = next(s['rows'] for s in book['sheets'] if s['name']=='直接大定进度')
+                record = dict(zip(*rows[:2]))
+                self.assertEqual(record.get('二级代际名'),expected)
+                self.assertEqual(record['D1'],0)
+                self.assertNotIn('开始大定日期',rows[0])
+        with self.assertRaisesRegex(ValueError,'多个阶段'):
+            import_workbook(old_table([None,'焕新'],False))
+
     def test_export_keeps_previously_stored_progress_sheet(self):
         historical = empty_workbook()
         historical['sheets'].append({
@@ -427,11 +455,11 @@ class CampaignWorkbookTests(unittest.TestCase):
         data = apply_edits(empty_workbook(),[daily('甲','','2026-03-01',10),
                                              daily('甲','','2026-03-02',3),
                                              daily('乙','','2026-04-01',17)])
-        options = {'sheets':[DAILY,'大定进度'],'dateFrom':'2026-03-02','dateTo':'2026-03-02'}
+        options = {'sheets':[DAILY,'直接大定进度'],'dateFrom':'2026-03-02','dateTo':'2026-03-02'}
         book = load_workbook(BytesIO(export_workbook(data,options)),read_only=True)
         self.assertEqual([('代际名',datetime(2026,3,2),'二级代际名'),('甲',3,None)],
                          list(book[DAILY].values))
-        self.assertIn('D1',next(book['大定进度'].values))
+        self.assertIn('D1',next(book['直接大定进度'].values))
         book.close()
         with self.assertRaisesRegex(ValueError,'结束日期早于'):
             export_workbook(data,{**options,'dateFrom':'2026-04-01'})
@@ -450,8 +478,9 @@ class CampaignWorkbookTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'分区'):
             apply_edits(result,[observation('直接大定进度',1,.3,3)])
         corrected = apply_edits(result,[observation('小转大进度',1,2)])
-        gross = next(s for s in corrected['sheets'] if s['name']=='大定进度')
-        self.assertEqual(gross['rows'][1][gross['rows'][0].index('D1')],4)
+        self.assertNotIn('大定进度', [s['name'] for s in corrected['sheets']])
+        converted = next(s for s in corrected['sheets'] if s['name']=='小转大进度')
+        self.assertEqual(converted['rows'][1][converted['rows'][0].index('D1')],2)
         cleared = apply_edits(corrected,[observation('直接大定进度',1,None)])
         direct = next(s for s in cleared['sheets'] if s['name']=='直接大定进度')
         self.assertIsNone(direct['rows'][1][direct['rows'][0].index('D1')])

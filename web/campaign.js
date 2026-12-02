@@ -211,8 +211,8 @@ const campaignEditor = (() => {
     ['大定与留存',[18,19,25]],
     ['锁单',[27]],
   ];
-  const backfillColumns = [15,16,18,19,21];
-  const totalColumns = [...backfillColumns,25,27];
+  const backfillColumns = [15,16,18,19];
+  const totalColumns = [...backfillColumns,21,25,27];
   const computedCoordinates = new WeakMap();
   function isComputed(info,row,col) {
     if (!computedCoordinates.has(info)) computedCoordinates.set(info,{
@@ -731,7 +731,6 @@ const campaignEditor = (() => {
     const head = (info.headerRows || [1]).filter(x=>x<=row).at(-1) || 1;
     const labels = info.rows[head-1];
     const changes = [];
-    const scheduleReferences = info.name===summaryName ? [] : sheet(summaryName).rows[0].slice(0,14);
     function control(i) {
       const field = labels[i]==='小订发布时间' ? '小订发布时段' : String(labels[i]);
       const computed = isComputed(info,row,i+1);
@@ -748,7 +747,7 @@ const campaignEditor = (() => {
       const heading = historicSmallTotal ? `<span class="review-heading">${esc(label)}<span class="review-mode" id="${noteId}">历史值</span></span>`
         : noteId ? reviewHeading(label,i,noteId) : esc(label)+unit;
       const description = noteId ? ` aria-describedby="${noteId}"` : '';
-      if (readOnly || computed || historicSmallTotal || scheduleReferences.includes(field)) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${description}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
+      if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${description}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
       const type = date?'date':number?'number':'text';
       const opts = number?'min="0" step="any"':'maxlength="256"';
       changes.push({i,number,percent,original:String(val)});
@@ -1105,10 +1104,8 @@ const campaignEditor = (() => {
       const record=p.s.rows[row-1];
       const secondary=record[p.labels.indexOf('二级代际名')] || '';
       const subject=stageLabel(record[0],secondary);
-      const independentEnd=p.labels.indexOf('小转大结束日期');
-      const columns=independentEnd<0?p.days:[independentEnd,...p.days];
       const stage=reportIndex().models.get(record[0])?.get(secondary);
-      rowForm(p.s,row,columns,subject+' · '+progressName,null,readonly || (stage && !acceptsMetric(stage)));
+      rowForm(p.s,row,p.days,subject+' · '+progressName,null,readonly || (stage && !acceptsMetric(stage)));
       return;
     }
     if(kind==='stage'||kind==='totals'){

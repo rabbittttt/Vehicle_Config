@@ -11,8 +11,8 @@ from catalog import Conflict, now, read_history_page
 import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
-    DAILY, HEADER_ALIASES, IMPORT_SHEETS, NO_PREORDER, PREORDER_CANCEL_RATE, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, discard_progress_rates, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
+    DAILY, IMPORT_SHEETS, NO_PREORDER, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
 )
 
 
@@ -72,12 +72,6 @@ def decode_workbook(payload):
                     for i in total_columns:
                         if i < len(row):
                             row[i] = None
-        if sheet['name'] == '小订期退订进度':
-            for number in sheet['headerRows']:
-                header = sheet['rows'][number-1]
-                for i, field in enumerate(header):
-                    if field in HEADER_ALIASES[PREORDER_CANCEL_RATE]:
-                        header[i] = PREORDER_CANCEL_RATE
         marked = set(sheet.pop('noPreorderRows', []))
         if not marked:
             continue
@@ -95,7 +89,7 @@ def decode_workbook(payload):
                     row.pop()
     header = data['sheets'][0]['rows'][0]
     # Retain physical column offsets for saved edits and downstream readers.
-    # Published revisions are immutable. Normalize only the editable representation.
+    # Normalize older summary headers only in the editor representation.
     if header[23:25] == ['小订待转单','小订待转单占比']:
         summary = data['sheets'][0]
         for row in summary['rows']:
@@ -107,7 +101,7 @@ def decode_workbook(payload):
                 summary[field] = [v for v in summary[field] if v.rsplit(':',1)[-1] not in ('24','25')]
     if header[5] == '小订发布时间':
         header[5] = SUMMARY_FIELDS[5]
-    return data
+    return prune_progress_data(data)
 
 
 def _edited_workbook(draft, edits, *, observe=None):
@@ -308,10 +302,46 @@ class CampaignStore:
                 CREATE INDEX IF NOT EXISTS cached_edit_bases ON edit_bases(saved_at) WHERE data IS NOT NULL;
             """)
             with db:
+                db.execute('BEGIN IMMEDIATE')
                 initial = encode(empty_workbook())
                 db.execute("INSERT OR IGNORE INTO publications VALUES (0, ?, '', '')", (initial,))
                 db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
+                if db.execute('PRAGMA user_version').fetchone()[0] == 0:
+                    self._migrate_progress_data(db)
         self._project(check_contents=True)
+
+    @staticmethod
+    def _migrate_progress_data(db):
+        def cleaned(payload, *, published=False):
+            before = json.loads(payload)
+            after = prune_progress_data(before)
+            if published:
+                # Old editions can contain retired sheets unrelated to this migration.
+                retained = {sheet['name']: sheet for sheet in after['sheets']}
+                after['sheets'] = [retained.get(sheet['name'], sheet) for sheet in before['sheets']
+                                   if sheet['name'] not in ('大定进度', '总大定进度')]
+            return encode(after) if before != after else None
+
+        # Preserve edition numbers, timestamps and summary values exactly as published.
+        for edition in db.execute('SELECT revision, data FROM publications ORDER BY revision'):
+            payload = cleaned(edition['data'], published=True)
+            if payload is not None:
+                db.execute('UPDATE publications SET data=? WHERE revision=?', (payload, edition['revision']))
+
+        draft = db.execute('SELECT revision, data FROM draft WHERE id=1').fetchone()
+        payload = cleaned(draft['data'])
+        backup = db.execute('SELECT previous_data FROM import_backup WHERE id=1').fetchone()
+        if backup:
+            previous = cleaned(backup['previous_data'])
+            if previous is not None:
+                db.execute('UPDATE import_backup SET previous_data=? WHERE id=1', (previous,))
+        if payload is not None:
+            # Browsers may still hold physical coordinates from the old column layout.
+            db.execute('UPDATE draft SET revision=revision+1, data=? WHERE id=1', (payload,))
+            db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
+                       (draft['revision'],))
+        db.execute('DELETE FROM edit_bases')
+        db.execute('PRAGMA user_version=1')
 
     def connect(self):
         db = sqlite3.connect(self.path, timeout=15)
@@ -380,7 +410,7 @@ class CampaignStore:
             'available': True,
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
-            'hasUnpublishedChanges': (data if shared is None else shared) != discard_progress_rates(decode_workbook(row['published_data'])),
+            'hasUnpublishedChanges': (data if shared is None else shared) != decode_workbook(row['published_data']),
             'canImportLegacy': True,
             'canUndoImport': row['undo_revision'] is not None,
             'projectionPending': bool(error),
@@ -462,7 +492,7 @@ class CampaignStore:
             row = self._current(db)
         self._check(row, revision)
         data = _edited_workbook(decode_workbook(row['data']), edits)
-        changes = publication_changes(discard_progress_rates(decode_workbook(row['published_data'])), data)
+        changes = publication_changes(decode_workbook(row['published_data']), data)
         error = ''
         if changes:
             try:
@@ -523,7 +553,7 @@ class CampaignStore:
             payload = encode(data)
             if publish:
                 validate_publication(data)
-                if data == discard_progress_rates(decode_workbook(row['published_data'])):
+                if data == decode_workbook(row['published_data']):
                     raise ValueError('没有需要发布的车型日程与填报变更')
             if publish or data != draft:
                 self._update(db, row, payload, '发布' if publish else '草稿', actor)

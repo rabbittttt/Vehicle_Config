@@ -19,8 +19,9 @@ def legacy_source():
         ws['A3'] = '待定车型'
         ws['A4'], ws['I4'] = '已开小订', '2026-10-01'
         progress = book['直接大定进度']
-        progress.insert_rows(2)
-        progress['A2'], progress['C2'], progress['D2'] = '直接首销', 'NA', 'NA'
+        progress.delete_rows(1,progress.max_row)
+        progress.append(['代际名','小订开始日期','小订结束日期','D1'])
+        progress.append(['直接首销','NA','NA',5])
         out = BytesIO()
         book.save(out)
         return out.getvalue()
@@ -49,8 +50,10 @@ class PreorderPublicationTests(unittest.TestCase):
             self.assertEqual(summary['rows'][2], ['待定车型'])
             self.assertEqual(summary['rows'][3][8], '2026-10-01')
             progress = next(s for s in payload['sheets'] if s['name']=='直接大定进度')
-            self.assertEqual(progress['noPreorderRows'], [2])
-            self.assertEqual(progress['rows'][1][2:4], [None, None])
+            self.assertNotIn('noPreorderRows',progress)
+            self.assertNotIn('小订开始日期',progress['rows'][0])
+            self.assertNotIn('小订结束日期',progress['rows'][0])
+            self.assertEqual(progress['rows'][1][progress['rows'][0].index('D1')],5)
             self.assertEqual(store.published()['sheets'], payload['sheets'])
 
             edits = [dict(sheet=SUMMARY, row=2, col=5, value='调整发布安排')]

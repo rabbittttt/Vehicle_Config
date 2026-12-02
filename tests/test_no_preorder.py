@@ -4,7 +4,7 @@ import unittest
 
 from openpyxl import load_workbook
 
-from stage_workbook import (DAILY, DIRECT, GROSS, SUMMARY, apply_edits, empty_workbook,
+from stage_workbook import (DAILY, DIRECT, SUMMARY, apply_edits, empty_workbook,
                             export_workbook, import_workbook, module_import_edits,
                             validate_publication)
 
@@ -74,9 +74,9 @@ class NoPreorderTests(unittest.TestCase):
         row = summary_values(data)
         self.assertIsNone(row.get('直接大定量'))
         self.assertIsNone(row.get('大定量'))
-        gross = next(s for s in data['sheets'] if s['name']==GROSS)
-        _,observation = gross['rows'][:2]
-        days = dict(zip(gross['rows'][0],observation))
+        self.assertNotIn('大定进度',[s['name'] for s in data['sheets']])
+        direct = next(s for s in data['sheets'] if s['name']==DIRECT)
+        days = dict(zip(*direct['rows'][:2]))
         self.assertEqual(days['D1'],4)
         self.assertIsNone(days.get('D2'))
 
@@ -157,18 +157,3 @@ class NoPreorderTests(unittest.TestCase):
         self.assertIsNone(row.get('小订天数'))
         complete = apply_edits(partial,[dict(sheet=SUMMARY,row=2,col=10,value='2026-05-03')])
         self.assertEqual(summary_values(complete)['小订天数'],3)
-
-    def test_independent_historical_preorder_window_stays_together(self):
-        data = import_workbook(legacy_dates('2026-05-01','2026-05-02',with_counts=True))
-        direct = next(s for s in data['sheets'] if s['name']==DIRECT)
-        start_col = direct['rows'][0].index('小订开始日期')+1
-        history = apply_edits(data,[dict(sheet=DIRECT,row=2,col=start_col,value='2026-04-30')])
-        disabled = apply_edits(history,[dict(sheet=SUMMARY,row=2,col=9,value='NA')])
-        for snapshot in (disabled, import_workbook(export_workbook(disabled))):
-            validate_publication(snapshot)
-            row = summary_values(snapshot)
-            self.assertEqual([row['小订开始日期'],row['小订结束日期']],['NA','NA'])
-            direct = next(s for s in snapshot['sheets'] if s['name']==DIRECT)
-            detail = dict(zip(direct['rows'][0],direct['rows'][1]))
-            self.assertEqual([detail['小订开始日期'],detail['小订结束日期']],
-                             ['2026-04-30','2026-05-02'])

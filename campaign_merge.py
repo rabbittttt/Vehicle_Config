@@ -119,7 +119,6 @@ class Records:
         self.sheets = {s['name']:s for s in data['sheets']}
         self.records = defaultdict(list)
         self.new_rows = {}
-        self.new_series = set()
         self.manual = set(self.sheets[SUMMARY].get('reportedTotals', []))
         for sheet in data['sheets']:
             name = sheet['name']
@@ -164,14 +163,8 @@ class Records:
             axis = {'date':cell.field}
         elif re.fullmatch(r'D[1-9]\d*',cell.field):
             axis = {'day':int(cell.field[1:]),'section':cell.section}
-        elif entry is None and cell.record in self.new_series:
-            # The quantity edit creates this row. Its independent end date can
-            # only be located once that insertion has actually taken place.
-            return FollowupField(cell,value)
         else:
             raise Ambiguous
-        if entry is None and value is not None:
-            self.new_series.add(cell.record)
         return dict(sheet=cell.sheet,model=cell.model,secondary=cell.secondary,value=value,**axis)
 
 
@@ -179,22 +172,9 @@ class Ambiguous(Exception):
     pass
 
 
-@dataclass(frozen=True)
-class FollowupField:
-    cell: Cell
-    value: object
-
-
 def _apply_patches(data, patches, apply):
     # Physical addresses are valid before date columns or quantity rows are inserted.
-    immediate = [p for p in patches if not isinstance(p,FollowupField)]
-    if immediate:
-        data = apply(data, sorted(immediate,key=lambda edit:'model' in edit))
-    followup = [p for p in patches if isinstance(p,FollowupField)]
-    if followup:
-        records = Records(data)
-        data = apply(data, [records.patch(p.cell,p.value) for p in followup])
-    return data
+    return apply(data, sorted(patches,key=lambda edit:'model' in edit)) if patches else data
 
 
 def merge_workbooks(base, latest, edits, resolutions, revision, apply):

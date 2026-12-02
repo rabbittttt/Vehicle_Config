@@ -154,7 +154,7 @@ def check_stage_summary(page):
     expect(page.locator('#content')).not_to_contain_text('小订待转单')
     expect(page.locator('#content')).not_to_contain_text('小订转化率')
     metrics = {SUMMARY_FIELDS[col-1]: '可自动回填' if col in BACKFILLED else '手动填报'
-               for col in sorted(BACKFILLED | {26, 28})}
+               for col in sorted(BACKFILLED | {22, 26, 28})}
     headings = page.locator('.campaign-totals thead th')
     for i, (metric, mode) in enumerate(metrics.items(), 1):
         expect(headings.nth(i)).to_contain_text(metric)
@@ -207,6 +207,12 @@ def check_quantity_progress(page):
     page.get_by_role('button', name='批量粘贴').click()
     page.locator('[name=rows]').fill('D1\t8\nD2\t0')
     confirm(page)
+    action(page, 'report-detail').click()
+    dialog = page.get_by_role('dialog')
+    expect(dialog.get_by_label('D1',exact=True)).to_have_value('8')
+    expect(dialog.get_by_label('小转大结束日期',exact=True)).to_have_count(0)
+    expect(dialog.locator('input[type=date]')).to_have_count(0)
+    page.locator('#cancel').click()
     view(page, 'directOrders')
     action(page, 'report-add').click()
     page.get_by_label('日序').fill('1')
@@ -334,7 +340,7 @@ def check_rule_context(page):
     expect(page.locator('#report-axis')).to_have_count(0)
     expect(action(page, 'batch')).to_be_visible()
     view(page, 'businessTotals')
-    expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(2)
+    expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(3)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     action(page, 'totals').first.click()
     expect(page.get_by_label('大定量', exact=True)).to_have_value('83')
@@ -699,7 +705,8 @@ def check_review_backfill(browser):
         expect(page.get_by_label('小订转化率', exact=True)).to_have_text('25%')
         page.locator('#cancel').click()
         published = campaign.published()['sheets']
-        assert len(published) == 7 and published[0]['rows'][1][18:20] == [7, 4]
+        assert [s['name'] for s in published] == ['车型汇总','小订by天','小订期退订进度','小转大进度','直接大定进度','首销期退订进度']
+        assert published[0]['rows'][1][18:20] == [7,4]
         campaign.import_legacy(campaign.get()['revision'], legacy_file(model), '迁入旧表', confirm_replace=True)
         page.reload()
         ready(page)

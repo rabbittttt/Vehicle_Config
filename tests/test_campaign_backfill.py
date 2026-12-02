@@ -54,7 +54,8 @@ class BackfillTests(unittest.TestCase):
         for data in (imported,filled):
             progress = sheet(data,'小转大进度')
             quantity = dict(zip(*progress['rows'][:2]))
-            self.assertEqual(quantity['小转大结束日期'],'2026-02-05')
+            self.assertNotIn('小转大结束日期',progress['rows'][0])
+            self.assertNotIn('开始大定日期',progress['rows'][0])
             self.assertEqual([quantity.get(day) for day in ('D1','D2','D3','D4')],[2,0,None,5])
             self.assertEqual(len(progress['rows']),2)
         self.assertEqual(import_workbook(export_workbook(imported)),imported)
@@ -77,15 +78,13 @@ class BackfillTests(unittest.TestCase):
         self.assertIsNone(review(extended,17))
         self.assertEqual(review(apply_edits(extended,[observation('小转大进度',3,0)]),17),3)
 
-    def test_explicit_detail_cutoff_and_independent_review_value(self):
+    def test_stage_cutoff_and_independent_review_value(self):
         name = '小转大进度'
         full = apply_edits(empty_workbook(),schedule()+[observation(name,1,2),observation(name,2,0)])
-        col = sheet(full,name)['rows'][0].index('小转大结束日期')+1
-        extended = apply_edits(full,[dict(sheet=name,row=2,col=col,value='2026-02-04')])
+        self.assertEqual(review(full,17),2)
+        extended = apply_edits(full,[header_edit(12,'2026-02-04')])
         self.assertIsNone(review(extended,17))
         changes = [observation(name,3,1),observation(name,4,7)]
-        self.assertIsNone(review(apply_edits(extended,changes),17))
-        extended = apply_edits(extended,[header_edit(12,'2026-02-04')])
         self.assertEqual(review(apply_edits(extended,changes),17),10)
         override = apply_edits(extended,[header_edit(17,10)]+changes)
         self.assertEqual(review(apply_edits(override,[observation(name,4,9)]),17),10)
@@ -113,10 +112,10 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(review(import_workbook(export_workbook(complete)),19),6)
         self.assertEqual(review(backfill_totals(complete),19),6)
         book = load_workbook(BytesIO(export_workbook(complete)))
-        ws = book[name]
-        ws.insert_rows(3)
-        for i,cell in enumerate(ws[2],1):
-            ws.cell(3,i).value = cell.value
+        ws = book.create_sheet(name)
+        ws.append(['代际名','二级代际名','D1'])
+        ws.append(['甲','一期',999])
+        ws.append(['甲','一期','#REF!'])
         book[SUMMARY]['S2']=None
         output=BytesIO()
         book.save(output)
@@ -127,76 +126,47 @@ class BackfillTests(unittest.TestCase):
         matched=apply_edits(complete,[observation(source,2,9)])
         self.assertEqual(review(apply_edits(matched,[observation(source,2,10)]),19),14)
 
-    def test_gross_is_read_only_and_missing_legacy_sheet_is_generated(self):
+    def test_daily_gross_is_absent_from_all_new_data_and_rejects_edits(self):
         base = apply_edits(empty_workbook(),schedule()+[
             observation('直接大定进度',1,3),observation('小转大进度',1,2),
             observation('直接大定进度',2,0),observation('小转大进度',2,0)])
-        with self.assertRaisesRegex(ValueError,'数量计算'):
-            apply_edits(base,[observation('大定进度',1,10)])
-        with self.assertRaisesRegex(ValueError,'数量计算'):
-            apply_edits(base,[{'sheet':'大定进度','row':2,'col':13,'value':10}])
-        with self.assertRaisesRegex(ValueError,'数量计算'):
-            apply_edits(base,[{**observation('大定进度',1,.5),'section':2}])
-        book = load_workbook(BytesIO(export_workbook(base)))
-        del book['大定进度']
-        stream = BytesIO()
-        book.save(stream)
-        book.close()
-        projected = sheet(import_workbook(stream.getvalue()),'大定进度')
-        for field,value in [('D1',5),('D2',0)]:
-            self.assertEqual(projected['rows'][1][projected['rows'][0].index(field)],value)
-
-    def test_gross_joins_calendar_dates_and_preserves_historical_actuals(self):
-        base = apply_edits(empty_workbook(),schedule()+[
-            observation('小转大进度',1,2),observation('小转大进度',2,7),
-            observation('直接大定进度',1,3),observation('直接大定进度',2,0)])
-        direct = sheet(base,'直接大定进度')
-        col = direct['rows'][0].index('开始大定日期')+1
-        shifted = apply_edits(base,[dict(sheet='直接大定进度',row=2,col=col,value='2026-02-02')])
-        gross = sheet(shifted,'大定进度')
-        self.assertIsNone(gross['rows'][1][gross['rows'][0].index('D1')])
-        self.assertEqual(gross['rows'][1][gross['rows'][0].index('D2')],10)
-        direct = sheet(shifted,'直接大定进度')
-        self.assertEqual(direct['headerRows'],[1])
-        # Existing databases can retain independent quantities from earlier imports.
-        gross['rows'][1][gross['rows'][0].index('D2')] = 12
-        archive = export_workbook(shifted)
-        archived_book = load_workbook(BytesIO(archive), read_only=True, data_only=True)
+        self.assertEqual(review(base,19),5)
+        self.assertNotIn('大定进度',[s['name'] for s in base['sheets']])
+        for edit in (observation('大定进度',1,10),dict(sheet='大定进度',row=2,col=3,value=10)):
+            with self.assertRaises(ValueError):
+                apply_edits(base,[edit])
+        book = load_workbook(BytesIO(export_workbook(base)),read_only=True)
         try:
-            archived_head, archived_row = list(archived_book['大定进度'].values)[:2]
-            self.assertEqual(archived_row[archived_head.index('D2')],12)
+            self.assertNotIn('大定进度',book.sheetnames)
         finally:
-            archived_book.close()
-        imported = sheet(import_workbook(archive),'大定进度')
-        self.assertEqual(imported['rows'][1][imported['rows'][0].index('D2')],10)
-        changed = apply_edits(shifted,[observation('小转大进度',2,8)])
-        gross = sheet(changed,'大定进度')
-        self.assertIn('2:D2',gross['reportedQuantities'])
-        self.assertEqual(gross['rows'][1][gross['rows'][0].index('D2')],12)
+            book.close()
 
-    def test_cancellations_require_corroboration_and_are_never_added_twice(self):
-        small,launch = '小订期退订进度','首销期退订进度'
-        changes = [observation(name,day,value) for name in (small,launch) for day,value in [(1,2),(2,0)]]
-        separate = apply_edits(empty_workbook(),schedule()+changes)
-        self.assertIsNone(review(separate,22))
-        agreed = apply_edits(separate,[header_edit(11,'2026-01-01'),header_edit(12,'2026-01-02')])
-        self.assertEqual(review(agreed,22),2)
-        self.assertIsNone(review(apply_edits(agreed,[observation(small,1,3)]),22))
-        totals = [dict(sheet=name,row=2,col=sheet(separate,name)['rows'][0].index('退订')+1,value=2)
-                  for name in (small,launch)]
-        explicit = apply_edits(separate,totals)
-        self.assertEqual(review(explicit,22),2)
-        self.assertIsNone(review(apply_edits(explicit,[observation(launch,2,1)]),22))
-        self.assertIsNone(review(apply_edits(explicit,[{**totals[1],'value':3}]),22))
-
-        # Independently reported totals still exist when the old workbook
-        # contains only a slice of either refund curve.
-        incomplete = apply_edits(explicit,[observation(launch,2,None),observation(launch,1,1)])
-        self.assertEqual(review(incomplete,22),2)
-        self.assertIsNone(review(apply_edits(incomplete,[observation(launch,1,3)]),22))
-        self.assertIsNone(review(apply_edits(incomplete,[observation(launch,2,0)]),22))
-        blank = apply_edits(incomplete,[observation(launch,1,None)])
-        self.assertEqual(review(blank,22),2)
+    def test_old_refund_totals_and_dates_are_ignored_even_when_both_tables_agree(self):
+        names = ('小订期退订进度','首销期退订进度')
+        base = apply_edits(empty_workbook(),schedule())
+        book = load_workbook(BytesIO(export_workbook(base)))
+        try:
+            for name in names:
+                ws = book[name]
+                ws.delete_rows(1,ws.max_row)
+                ws.append(['代际名','退订','二级代际名','小订开始日期','开始大定日期','小转大结束日期','D1','D2'])
+                ws.append(['甲',2,'一期','#REF!','#REF!','#REF!',2,0])
+            out = BytesIO()
+            book.save(out)
+        finally:
+            book.close()
+        migrated = import_workbook(out.getvalue())
+        for name in names:
+            headers,row = sheet(migrated,name)['rows']
+            self.assertEqual({key:value for key,value in zip(headers,row) if value is not None},
+                             {'代际名':'甲','二级代际名':'一期','D1':2,'D2':0})
+            self.assertFalse(set(headers)&{'退订','小订开始日期','开始大定日期','小转大结束日期'})
+        self.assertIsNone(review(migrated,22))
+        same_window = apply_edits(migrated,[header_edit(11,'2026-01-01'),header_edit(12,'2026-01-02')])
+        self.assertIsNone(review(same_window,22))
+        manual = apply_edits(same_window,[header_edit(22,9)])
+        updated = apply_edits(manual,[observation(names[0],1,0),observation(names[1],1,0)])
+        self.assertEqual(review(updated,22),9)
 
 
 if __name__=='__main__':
