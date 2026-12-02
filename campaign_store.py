@@ -12,7 +12,8 @@ import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, NO_PREORDER, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
+    apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
+    normalize_daily_identities, validate_publication,
 )
 
 
@@ -309,7 +310,31 @@ class CampaignStore:
                 version = db.execute('PRAGMA user_version').fetchone()[0]
                 if version < 2:
                     self._migrate_progress_data(db, version)
+                if version < 3:
+                    self._repair_daily_draft_identities(db)
         self._project(check_contents=True)
+
+    @staticmethod
+    def _repair_daily_draft_identities(db):
+        def repair(raw):
+            data = json.loads(raw)
+            repaired = normalize_daily_identities(data)
+            return encode(repaired) if repaired != data else None
+
+        draft = db.execute('SELECT revision,data FROM draft WHERE id=1').fetchone()
+        repaired = repair(draft['data'])
+        backup = db.execute('SELECT previous_data FROM import_backup WHERE id=1').fetchone()
+        if backup:
+            previous = repair(backup['previous_data'])
+            if previous is not None:
+                db.execute('UPDATE import_backup SET previous_data=? WHERE id=1',(previous,))
+        if repaired is not None:
+            # Merging daily rows can invalidate physical coordinates held by open editors.
+            db.execute('UPDATE draft SET revision=revision+1,data=? WHERE id=1',(repaired,))
+            db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
+                       (draft['revision'],))
+            db.execute('DELETE FROM edit_bases')
+        db.execute('PRAGMA user_version=3')
 
     @staticmethod
     def _migrate_progress_data(db, version):
@@ -474,7 +499,8 @@ class CampaignStore:
                 if row is None:
                     raise ValueError('找不到指定的车型日程与填报发布版本')
                 payload = row['data']
-        return self._edition(revision, decode_workbook(payload) if editor else json.loads(payload))
+        data = normalize_daily_identities(decode_workbook(payload)) if editor else json.loads(payload)
+        return self._edition(revision, data)
 
     @staticmethod
     def _check(row, revision):
@@ -639,4 +665,6 @@ class CampaignStore:
             if profile_versions is not None:
                 return empty_workbook()
             raise ValueError('车型日程与填报数据尚未发布')
-        return backfill_totals(decode_workbook(row['data'])) if source == 'draft' else decode_workbook(row['published_data'])
+        if source == 'draft':
+            return backfill_totals(decode_workbook(row['data']))
+        return normalize_daily_identities(decode_workbook(row['published_data']))

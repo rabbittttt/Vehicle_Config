@@ -143,6 +143,153 @@ def _key(row, secondary_index):
     return (_get(row,0), _get(row,secondary_index) or '')
 
 
+class _DailyStages:
+    def __init__(self, keys):
+        self.by_model = {}
+        self.by_stage = {}
+        for model, stage in keys:
+            if model:
+                self.by_model.setdefault(model, set()).add((model,stage))
+                if stage:
+                    self.by_stage.setdefault(stage, set()).add((model,stage))
+
+    def resolve(self, key, *, single_primary=False):
+        model, stage = key
+        models = self.by_model.get(model, ())
+        aliases = self.by_stage.get(stage or model, set())
+        if key in models and (stage or not single_primary):
+            return key
+        if models and not stage:
+            candidates = models | aliases
+        elif not model or not stage or model == stage:
+            candidates = aliases
+        else:
+            return key  # An explicit historical pair can be absent from today's roster.
+        if len(candidates) == 1:
+            return next(iter(candidates))
+        if candidates:
+            raise ValueError(f'「{stage or model}」对应多个阶段，请填写完整的代际名和二级代际名')
+        if not model:
+            raise ValueError(f'二级代际「{stage}」找不到所属车型，请核对车型与日程')
+        return key
+
+
+def normalize_daily_identities(data, *, strict=False):
+    """Resolve stage-only daily observations against this workbook's own schedule."""
+    sheets = {s['name']:s for s in data['sheets']}
+    daily = sheets.get(DAILY)
+    if not daily or SUMMARY not in sheets:
+        return data
+    roster = _DailyStages(_key(row,1) for row in sheets[SUMMARY]['rows'][1:])
+    rows = daily['rows']
+    groups = {}
+    block_ends = {}
+    for block, start in enumerate(daily['headerRows']):
+        head = rows[start-1]
+        stage_col = head.index(SECONDARY)
+        dates = {date:i for i,date in enumerate(head) if _is_date(date)}
+        end = daily['headerRows'][block+1]-1 if block+1 < len(daily['headerRows']) else len(rows)
+        block_ends[start-1] = end
+        for idx in range(start, end):
+            key = _key(rows[idx],stage_col)
+            if not any(key) or key[0] in ('合计','总计'):
+                continue
+            try:
+                target = roster.resolve(key)
+            except ValueError as exc:
+                if strict:
+                    raise ValueError(f'{DAILY} 第 {idx+1} 行：{exc}') from exc
+                continue
+            groups.setdefault(target, []).append((key,idx,start-1,dates))
+
+    updated = list(rows)
+    renamed = set()
+    def rekey_separately(entries, target):
+        # Keep each independent observation editable when the saved rows cannot collapse.
+        for key,idx,header_index,_ in entries:
+            if key != target:
+                record = list(rows[idx])
+                record[0] = target[0]
+                _put(record,rows[header_index].index(SECONDARY),target[1] or None)
+                updated[idx] = _trim(record)
+                renamed.add(key)
+
+    for target, entries in groups.items():
+        if all(key == target for key, *_ in entries):
+            continue
+        values = {}
+        origins = {}
+        conflict = False
+        for _, idx, _, dates in entries:
+            for stamp,col in dates.items():
+                value = _get(rows[idx],col)
+                if value is None:
+                    continue
+                if stamp in values and value != values[stamp]:
+                    if strict:
+                        raise ValueError(f'{DAILY}「{target[0]} / {target[1]}」{stamp} 第 {origins[stamp]+1} 与第 {idx+1} 行的小订量不同，请核对')
+                    conflict = True
+                    break
+                values[stamp], origins[stamp] = value, idx
+            if conflict:
+                break
+        if conflict:
+            rekey_separately(entries, target)
+            continue
+        # Prefer the canonical row. Keep other blocks' headers and physical row positions.
+        _, keep, header_index, _ = min(entries, key=lambda entry: (len(values.keys() - entry[3].keys()), entry[0] != target))
+        head = list(updated[header_index])
+        columns = {field:i for i,field in enumerate(head)}
+        missing = sorted(values.keys() - columns.keys())
+        if len(values) + 2 > MAX_COLUMNS:
+            if strict:
+                raise ValueError(f'{DAILY}「{target[0]} / {target[1]}」合并后日期列超过上限')
+            rekey_separately(entries, target)
+            continue
+        members = {idx for _,idx,_,_ in entries}
+        shared_block = missing and any(i not in members and _get(rows[i],0) not in ('合计','总计')
+                                       and any(_key(rows[i],columns[SECONDARY]))
+                                       for i in range(header_index+1,block_ends[header_index]))
+        if shared_block or len(head) + len(missing) > MAX_COLUMNS:
+            # Preserve the original date coverage of every other model in this block.
+            if len(updated)+2 > MAX_ROWS:
+                if strict:
+                    raise ValueError(f'{DAILY} 合并后行数超过上限')
+                rekey_separately(entries, target)
+                continue
+            days = sorted(values)
+            updated.extend([[PRIMARY,*days,SECONDARY],[target[0],*(values[d] for d in days),target[1] or None]])
+            for key,idx,_,_ in entries:
+                updated[idx] = []
+                if key != target:
+                    renamed.add(key)
+            continue
+        for stamp in missing:
+            columns[stamp] = len(head)
+            head.append(stamp)
+        updated[header_index] = head
+        record = list(rows[keep])
+        record[0] = target[0]
+        _put(record,columns[SECONDARY],target[1] or None)
+        for stamp,value in values.items():
+            _put(record,columns[stamp],value)
+        for key, idx, _, _ in entries:
+            updated[idx] = _trim(record) if idx == keep else []
+            if key != target:
+                renamed.add(key)
+    if not renamed:
+        return data
+    replacement = {**daily, 'rows':updated}
+    _refresh_headers(replacement)
+    if 'historicalIdentities' in replacement:
+        identities = [key for key in replacement['historicalIdentities'] if tuple(key) not in renamed]
+        if identities:
+            replacement['historicalIdentities'] = identities
+        else:
+            replacement.pop('historicalIdentities')
+    return {**data,'sheets':[replacement if s is daily else s for s in data['sheets']]}
+
+
 def _detail_rows(sheet):
     """Legacy blocks use different secondary/date column coordinates in each header."""
     head = []
@@ -521,7 +668,7 @@ def _read_detail(name,cells,caches,headers,epoch,columns=None):
                 raise ValueError(f'{cell.coordinate} 的代际名称无效') from exc
         if value is not None and field is None and _get(cells,0).value:
             raise ValueError(f'{cell.coordinate} 所在列有数据但缺少字段名')
-        if numeric and value is not None and field not in DATE_FIELDS and cells[0].value not in ('合计','总计',None):
+        if numeric and value is not None and field not in DATE_FIELDS and cells[0].value not in ('合计','总计'):
             if name == DAILY and isinstance(value,str) and value.endswith('%'):
                 value = _num(value[:-1])/100
             else:
@@ -611,20 +758,24 @@ def _report_entries(name, head, row_pairs, first_number):
     long_format = long_axis in labels
     if not days and not long_format:
         return None  # Legacy daily workbooks may have several calendar blocks.
-    required = (PRIMARY,SECONDARY,long_axis,quantity) if long_format else (PRIMARY,SECONDARY)
+    identities = [label for label in (PRIMARY, SECONDARY) if label in labels] if name == DAILY else [PRIMARY, SECONDARY]
+    if not identities:
+        raise ValueError(f'{name} 需要代际名或二级代际名')
+    required = (*identities,long_axis,quantity) if long_format else identities
     if any(labels.count(label) != 1 for label in required):
         raise ValueError(f'{name} 需要且只能有一列：{"、".join(required)}')
     if days and long_format:
         raise ValueError(f'{name} 混用了日序列和逐行填报格式，请核对表头')
-    model_col,stage_col = map(labels.index, (PRIMARY,SECONDARY))
+    model_col = labels.index(PRIMARY) if PRIMARY in identities else None
+    stage_col = labels.index(SECONDARY) if SECONDARY in identities else None
     axes = {j:day for day,j in days.items()}
     if long_format:
         axis_col = labels.index(long_axis)
         axes[labels.index(quantity)] = None
     entries = []
     for n,(cells,caches) in enumerate(row_pairs,first_number+1):
-        model = cells[model_col].value
-        if model in ('合计','总计'):
+        identity_col = model_col if model_col is not None else stage_col
+        if cells[identity_col].value in ('合计','总计'):
             continue
         try:
             if (name in PROGRESS_SHEETS and _summary_title(cells[model_col])==PRIMARY
@@ -639,9 +790,9 @@ def _report_entries(name, head, row_pairs, first_number):
                 continue
             if name==DAILY and long_format:
                 raise ValueError(DAILY_DATE_IMPORT_HINT)
-            model = _text(_cached(cells[model_col],caches[model_col],name,False).value or '')
-            stage = _text(_cached(cells[stage_col],caches[stage_col],name,False).value or '') or ''
-            if not model:
+            model = _text(_cached(cells[model_col],caches[model_col],name,False).value or '') if model_col is not None else None
+            stage = (_text(_cached(cells[stage_col],caches[stage_col],name,False).value or '') or '') if stage_col is not None else ''
+            if not model and not (name == DAILY and stage):
                 raise ValueError('缺少车型')
             if long_format:
                 day = _report_day(_cached(cells[axis_col],caches[axis_col],name,True).value)
@@ -677,6 +828,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
             raise ValueError('请选择包含可填写数量的工作表')
         result = []
         stages_by_model = {}
+        daily_stages = None
         for name in included:
             if name not in sources:
                 continue
@@ -692,6 +844,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                         model, stage = _key(row,1)
                         if model:
                             stages_by_model.setdefault(model,set()).add(stage)
+                    daily_stages = _DailyStages(_key(row,1) for row in result[-1]['rows'][1:])
                 continue
             if scope == 'reporting':
                 prefix = []
@@ -710,7 +863,8 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                     section_headers.clear()
                 entries = _report_entries(name, head, row_pairs, len(prefix))
                 if entries is not None:
-                    result.append({'name':name, 'entries':entries})
+                    result.append({'name':name, 'entries':entries,
+                                   'singlePrimary':name == DAILY and all(_summary_title(c) != SECONDARY for c in head)})
                     continue
                 row_pairs = chain(prefix,row_pairs)
             rows, headers = [], []
@@ -719,10 +873,13 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
             quantity_columns = None
             note_columns = set()
             implicit_stage = False
+            stage_as_first = False
             for n,(cells, cache_cells) in enumerate(row_pairs, 1):
                 raw_label = cells[0].value if cells else None
                 label = raw_label.strip() if isinstance(raw_label,str) else raw_label
                 is_head = label in (PRIMARY,*HEADER_ALIASES[PRIMARY]) or (label=='小订' and name==DAILY)
+                if name == DAILY and cells and _summary_title(cells[0]) == SECONDARY:
+                    is_head = any(isinstance(c.value,date) or re.match(r'^\d{4}[-/.年]\d',str(c.value)) for c in cells[1:])
                 if is_head and headers and name==DAILY and scope=='reporting' and label not in (PRIMARY,'小订'):
                     is_head = any(isinstance(c.value,date) or re.match(r'^\d{4}[-/.年]\d',str(c.value))
                                   for c in cells[1:])
@@ -732,6 +889,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                 try:
                     if is_head:
                         headers = _detail_head(name,cells,book.epoch,scope)
+                        stage_as_first = name == DAILY and _summary_title(cells[0]) == SECONDARY
                         implicit_stage = scope is None and not any(_summary_title(cell) == SECONDARY for cell in cells)
                         width = max((j+1 for j,c in enumerate(cells) if c.value is not None),default=0)
                         source_headers = headers[:width]
@@ -754,14 +912,19 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                             row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns)
                         model = _get(row,0)
                         known = stages_by_model.get(model,())
-                        if known and not _get(row,headers.index(SECONDARY)):
+                        if name == DAILY and daily_stages and implicit_stage and model:
+                            daily_stages.resolve((model,''), single_primary=True)
+                        if stage_as_first and model:
+                            row[0] = None
+                            _put(row,headers.index(SECONDARY),model)
+                        elif known and not _get(row,headers.index(SECONDARY)):
                             if len(known) == 1:
                                 stage = next(iter(known))
-                                if stage:
+                                if stage and name != DAILY:
                                     _put(row,headers.index(SECONDARY),stage)
                             elif implicit_stage or '' not in known:
                                 raise ValueError(f'「{model}」对应多个阶段，请补齐二级代际名')
-                        if name == DAILY and not _get(row,0) and any(v is not None for v in row):
+                        if name == DAILY and not any(_key(row,headers.index(SECONDARY))) and any(v is not None for v in row):
                             raise ValueError('每日数量尚未填写车型')
                         rows.append(_without_note_columns(row,note_columns))
                 except (ValueError,TypeError,OverflowError) as exc:
@@ -785,7 +948,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
 
 def import_workbook(path_or_bytes):
     """Explicit migration of a complete workbook."""
-    result = _read_workbook_sheets(path_or_bytes)
+    result = normalize_daily_identities({'sheets':_read_workbook_sheets(path_or_bytes)}, strict=True)['sheets']
     keys = {_key(row,1) for row in result[0]['rows'][1:]}
     for sheet in result[1:]:
         historic = {_key(row,idx) for _,row,_,idx in _detail_rows(sheet)} - keys
@@ -924,10 +1087,15 @@ def _report_import_edits(target, source, stages):
     current = {}
     for key,n,row,axes in quantity_rows(target):
         current.setdefault(key,[]).append((n,row,axes))
-    seen = set()
+    seen = {}
+    roster = _DailyStages(stages) if daily else None
     entries = source['entries'] if 'entries' in source else wide_entries(source)
-    for key,source_row,axis,value in entries:
-        where = f'{source["name"]} 第 {source_row} 行「{" / ".join(filter(None,key))}」'
+    for input_key,source_row,axis,value in entries:
+        where = f'{source["name"]} 第 {source_row} 行「{" / ".join(filter(None,input_key))}」'
+        try:
+            key = roster.resolve(input_key,single_primary=source.get('singlePrimary',False)) if daily else input_key
+        except ValueError as exc:
+            raise ValueError(f'{where}：{exc}') from exc
         if key not in current and key not in stages:
             raise ValueError(f'{where} 找不到车型阶段，请核对车型与日程')
         stage_rows = stages.get(key,[])
@@ -937,8 +1105,8 @@ def _report_import_edits(target, source, stages):
         if daily:
             if axis.startswith(REFERENCE_DATE):
                 stamp = axis[len(REFERENCE_DATE):]
-                original = [_get(r,a[stamp]) for _,r,a in current.get(key,[]) if stamp in a]
-                if original == [value]:
+                original = {_get(r,a[stamp]) for _,r,a in current.get(key,[]) if stamp in a}
+                if original - {None} == {value}:
                     continue
                 raise ValueError(f'{where} 的 {stamp} 是只读日期。请在网页按实际日期核对，或补齐日程后按日序导入')
             if _is_date(axis):
@@ -953,13 +1121,17 @@ def _report_import_edits(target, source, stages):
             except OverflowError as exc:
                 raise ValueError(f'{where} 的 {axis} 超出可用日期范围') from exc
         matches = [(n,r,a[axis]) for n,r,a in current.get(key,[]) if axis in a]
-        if len(matches)>1:
-            raise ValueError(f'{source["name"]} {key} {axis} 匹配多条记录，请在页面明细里定位')
         if (key,axis) in seen:
-            raise ValueError(f'{source["name"]} 第 {source_row} 行的 {axis} 匹配多条记录，请核对同一车型阶段的重复填报')
+            if daily and seen[key,axis] == value:
+                continue
+            raise ValueError(f'{where} 的 {axis} 匹配多条记录，请核对同一车型阶段的重复填报')
+        seen[key,axis] = value
+        if len(matches)>1:
+            if daily and {_get(r,col) for _,r,col in matches} - {None} == {value}:
+                continue  # Unchanged export of already reconciled observations.
+            raise ValueError(f'{source["name"]} {key} {axis} 匹配多条记录，请在页面明细里定位')
         if not matches and len(current.get(key,[]))>1:
             raise ValueError(f'{source["name"]} {key} {axis} 匹配多条记录，请在页面明细里定位')
-        seen.add((key,axis))
         if matches:
             n, old, col = matches[0]
             if _get(old,col)==value:
@@ -1203,6 +1375,7 @@ def apply_edits(data, edits, *, observe=None):
     sheets = {s['name']:s for s in result['sheets']}
     previous = _observed_totals(sheets)
     manual = set(sheets[SUMMARY].get('reportedTotals',[]))
+    schedule_identity_changed = False
     for edit in edits:
         if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or edit['sheet'] not in sheets or 'value' not in edit:
             raise ValueError('修改记录缺少表名或值')
@@ -1250,6 +1423,8 @@ def apply_edits(data, edits, *, observe=None):
                     sheet['literalCells'].remove(address)
         _put(row,col-1,value)
         if sheet['name'] == SUMMARY:
+            if col in (1,2):
+                schedule_identity_changed = True
             if col in BACKFILLED:
                 coord = f'{n}:{col}'
                 if _get(rows[n-1],col-1) is None:
@@ -1259,6 +1434,9 @@ def apply_edits(data, edits, *, observe=None):
             _summary_calculate(sheet,n,{col})
             if before:
                 _update_dependents(sheets,sheet,n,before)
+    if schedule_identity_changed:
+        result = normalize_daily_identities(result)
+        sheets = {sheet['name']:sheet for sheet in result['sheets']}
     _reconcile_totals(sheets, previous, manual)
     size = sum(len(row) for s in result['sheets'] for row in s['rows'])
     if size > MAX_CELLS or any(len(s['rows'])>MAX_ROWS for s in result['sheets']):
@@ -1399,6 +1577,8 @@ def reporting_workbook(data, selection, template=False):
                         else:
                             day = int(axis[1:])
                         if day in values:
+                            if name == DAILY and values[day] == value:
+                                continue
                             raise ValueError(f'{key[0]} {key[1]} 在「{ws.title}」存在重复的 D{day}')
                         values[day] = value
                         days.add(day)

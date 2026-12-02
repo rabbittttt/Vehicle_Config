@@ -523,6 +523,64 @@ def check_stage_matrix(browser):
         page.close()
 
 
+def check_legacy_daily_stage_identity(browser):
+    model = '测试车型 2026款'
+    initial, refresh = model + ' 首发', model + ' 焕新'
+    book = load_workbook(BytesIO(export_workbook(empty_workbook())))
+    summary = book['车型汇总']
+    for n, (stage, start) in enumerate([(initial, '2026-11-01'), (refresh, '2026-11-05')],2):
+        for col, value in ((1,model),(2,stage),(9,start),(10,start)):
+            summary.cell(n,col,value)
+    daily = book['小订by天']
+    daily.delete_rows(1,daily.max_row)
+    daily.append(['代际名','2026-11-01','2026-11-05','二级代际名'])
+    daily.append([model,0,None,initial])
+    daily.append([refresh,None,25])
+    output = BytesIO()
+    book.save(output)
+    book.close()
+
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, *_):
+        page = browser.new_page()
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        page.locator('#data-tools').click()
+        with page.expect_file_chooser() as chooser:
+            page.get_by_role('button',name='导入小订首销旧表').click()
+        chooser.value.set_files({'name':'车型阶段验收.xlsx','buffer':output.getvalue(),
+                                 'mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
+        expect(page.get_by_role('heading',name='旧表导入预览')).to_be_visible()
+        confirm(page)
+        tab(page,'reporting')
+        view(page,'dailyOrders')
+        expect(page.locator('.report-matrix tbody tr[data-model]')).to_have_count(1)
+        expect(page.locator('#model').get_by_role('option',name=refresh,exact=True)).to_have_count(0)
+        page.locator('#model').select_option(model)
+        row = report_row(page,model)
+        stages = row.locator('select[data-report-stage]')
+        expect(stages.locator('option')).to_have_text(['首发','焕新'])
+        stages.select_option(initial)
+        expect(report_cell(row,'D1')).to_have_text('0')
+        stages.select_option(refresh)
+        count = report_cell(row,'D1')
+        expect(count).to_have_text('25')
+        count.click()
+        expect(page.get_by_label('日期',exact=True)).to_have_value('2026-11-05')
+        page.get_by_label('小订量').fill('26')
+        confirm(page)
+        page.locator('#save').click()
+        ready(page)
+        page.reload()
+        ready(page)
+        tab(page,'reporting')
+        view(page,'dailyOrders')
+        expect(page.locator('.report-matrix tbody tr[data-model]')).to_have_count(1)
+        stages.select_option(refresh)
+        expect(count).to_have_text('26')
+        page.close()
+
+
 def check_readonly(browser):
     with TemporaryDirectory() as directory, isolated_server(directory, readonly=True) as (url, store, *_):
         CampaignStore(store.root).import_legacy(0, legacy_file('只读车型'), '测试')
@@ -962,6 +1020,7 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(channel='msedge')
         check(browser)
         check_stage_matrix(browser)
+        check_legacy_daily_stage_identity(browser)
         check_grid_paste(browser)
         check_review_backfill(browser)
         check_readonly(browser)
