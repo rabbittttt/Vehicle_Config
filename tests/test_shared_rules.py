@@ -59,6 +59,20 @@ class RuleTests(unittest.TestCase):
         p=preview_rules_import(data,[{'raw':rules_excel(data)},{'raw':rules_excel(other)}]);self.assertTrue(any('冲突' in x for x in p['errors']))
         p=preview_rules_import(data,[{'raw':rules_excel(data,True)}]);self.assertEqual(p['data'],data)
 
+    def test_empty_sku_exports_blank_and_old_clear_marker_still_imports(self):
+        data = self.changed()
+        raw = rules_excel(data, scope='options')
+        book = load_workbook(BytesIO(raw))
+        self.assertIsNone(book['电池包规则']['D2'].value)
+        book.close()
+        data['battery_rules'][0]['sku'] = ['52度']
+        blank = preview_rules_import(data, [{'raw':raw}], 'options')
+        self.assertEqual(blank['data'], data)
+        old = workbook_file('旧表.xlsx', '电池包规则', [['编号','sku'], ['b1','[]']])
+        cleared = preview_rules_import(data, [old], 'options')
+        self.assertEqual(cleared['errors'], [])
+        self.assertEqual(cleared['data']['battery_rules'][0]['sku'], [])
+
     def test_excel_scope_controls_download_and_mixed_workbook_import(self):
         base = self.changed()
         edited = copy.deepcopy(base)

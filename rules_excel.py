@@ -70,7 +70,12 @@ def rules_excel(data, template=False, active_table=None, scope=None):
                         if len(value) > EXCEL_CELL_LIMIT:
                             raise ValueError(f'选配金「{item["name"]}」的条件价格超过 Excel 单元格长度上限')
                     if is_list(table, field):
-                        value = json.dumps(value, ensure_ascii=False) if not value or any('\n' in s or '\r' in s for s in value) else '\n'.join(value)
+                        if not value:
+                            value = None
+                        elif any('\n' in s or '\r' in s for s in value):
+                            value = json.dumps(value, ensure_ascii=False)
+                        else:
+                            value = '\n'.join(value)
                     if field == 'default': value = '是' if value else '否'
                     row.append(value)
                 ws.append(row)
