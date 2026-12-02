@@ -11,10 +11,10 @@ import re
 from zipfile import BadZipFile
 
 from openpyxl import Workbook
-from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.datetime import from_excel
 
+from excel_style import style_header
 from xlsx_input import MAX_BYTES, WorkbookBatch
 
 
@@ -1544,15 +1544,15 @@ def daily_export_sheet(sheet, start_date=None, end_date=None):
     return _sheet(DAILY,projected or [[PRIMARY,SECONDARY]])
 
 
-def module_template(scope):
+def module_template(scope, data=None):
     if scope == 'schedule':
         return export_workbook(empty_workbook(), {'scope':'schedule'})
     if scope == 'reporting':
-        return reporting_workbook(None,{})
+        return reporting_workbook(data, {}, template=True)
     raise ValueError('请选择车型与日程或小订首销填报模板')
 
 
-def reporting_workbook(data, selection):
+def reporting_workbook(data, selection, template=False):
     """Project the six reporting views. Daily columns use each stage's own D1."""
     sheets = selection.get('sheets', IMPORT_SHEETS)
     if not isinstance(sheets,(list,tuple)) or not sheets or any(n not in IMPORT_SHEETS for n in sheets):
@@ -1575,10 +1575,13 @@ def reporting_workbook(data, selection):
             continue
         ws = book.create_sheet({SUMMARY:'阶段汇总',DAILY:'小订进度'}.get(name,name))
         if name == SUMMARY:
-            cols = [0,1] + [c-1 for c in sorted(REVIEW_COLUMNS | (set(RATIOS) if data else set()))]
+            cols = [0,1] + [c-1 for c in sorted(REVIEW_COLUMNS.union(RATIOS))]
             ws.append([SUMMARY_FIELDS[i] for i in cols])
+            for j, col in enumerate(cols, 1):
+                if col+1 in RATIOS:
+                    ws.column_dimensions[get_column_letter(j)].number_format = '0.00%'
             row_number = 1
-            for row in summary:
+            for row in (() if template else summary):
                 if _get(row,0) and (not models or models.intersection(_key(row,1))):
                     row_number += 1
                     ws.append([_get(row,i) for i in cols])
@@ -1591,7 +1594,7 @@ def reporting_workbook(data, selection):
             remaining -= ws.max_row*len(cols)
         else:
             records = {}
-            days = set()
+            days = set(range(1, DEFAULT_PROGRESS_DAYS+1))
             if source:
                 sheet = source[name]
                 for n,row,head,secondary in _detail_rows(sheet):
@@ -1600,7 +1603,7 @@ def reporting_workbook(data, selection):
                     key = _key(row,secondary)
                     if key[0]=='总计' or (models and not models.intersection(key)):
                         continue
-                    values = records.setdefault(key,{})
+                    values = records.setdefault(key,{}) if not template else {}
                     for i,axis in enumerate(head):
                         value = _get(row,i)
                         if value is None or not _quantity_axis(name,axis):
@@ -1618,8 +1621,6 @@ def reporting_workbook(data, selection):
                         values[day] = value
                         days.add(day)
             axis = sorted(day for day in days if isinstance(day,int)) + sorted(day for day in days if isinstance(day,str))
-            if not axis:
-                axis = range(1,DEFAULT_PROGRESS_DAYS+1)
             remaining -= (sum(bool(values) for values in records.values())+1)*(2+len(axis))
             if remaining < 0 or len(axis)+2 > MAX_COLUMNS:
                 raise ValueError('导出范围过大，请缩小车型或日期范围')
@@ -1633,8 +1634,7 @@ def reporting_workbook(data, selection):
                         ws.cell(row_number,col).data_type = 's'
         ws.freeze_panes = 'C2'
         for cell in ws[1]:
-            cell.font = Font(bold=True,color='FFFFFF')
-            cell.fill = PatternFill('solid',fgColor='36547C')
+            style_header(cell)
             ws.column_dimensions[cell.column_letter].width = 32 if cell.column<=2 else 15
     stream = BytesIO()
     book.save(stream)
@@ -1700,10 +1700,11 @@ def build_export_workbook(data, selection=None):
                     elif title in RATE_FIELDS or (sheet['name'] not in (SUMMARY, DAILY) and bisect_right(sheet['headerRows'],n)>1 and re.fullmatch(r'D\d+',str(title))):
                         cell.number_format = '0.00%'
                 if is_head:
-                    cell.font = Font(bold=True,color='FFFFFF')
-                    cell.fill = PatternFill('solid',fgColor='36547C')
+                    style_header(cell)
         ws.column_dimensions['A'].width = 34
         for j,title in enumerate(sheet['rows'][0][1:],2):
             ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
+            if title in DATE_FIELDS:
+                ws.column_dimensions[get_column_letter(j)].number_format = 'yyyy-mm-dd'
         ws.freeze_panes = 'B2'
     return book

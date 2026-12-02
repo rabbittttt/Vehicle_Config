@@ -9,10 +9,11 @@ from xml.etree.ElementTree import ParseError
 
 from openpyxl import Workbook
 from xlsx_input import WorkbookBatch, header_values
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
 
+from excel_style import style_header
 from shared_rules import validate, diff_rules, option_price_error, same_price
 
 FIELDS = {
@@ -56,9 +57,7 @@ def rules_excel(data, template=False, active_table=None, scope=None):
     wb = Workbook(); wb.remove(wb.active)
     for table in tables:
         schema = FIELDS[table]
-        fields = [f for f in schema if f != 'id']
-        if not template:
-            fields.append('id')  # Preserve row identity when a business key is edited and reimported.
+        fields = [f for f in schema if f != 'id'] + ['id']
         ws = wb.create_sheet(SHEETS[table]); ws.append([label(table, f) for f in fields])
         if not template:
             for i, item in enumerate(data[table], 1):
@@ -80,11 +79,9 @@ def rules_excel(data, template=False, active_table=None, scope=None):
                     row.append(value)
                 ws.append(row)
         ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
-        if not template:
-            ws.column_dimensions[get_column_letter(len(fields))].hidden = True
+        ws.column_dimensions[get_column_letter(len(fields))].hidden = True
         for cell in ws[1]:
-            cell.font = Font(name='Microsoft YaHei', bold=True, color='FFFFFF')
-            cell.fill = PatternFill('solid', fgColor='2859F5')
+            style_header(cell)
         for i, field in enumerate(fields, 1):
             ws.column_dimensions[get_column_letter(i)].width = 38 if is_list(table, field) or field in ('id', 'price') else 25
         for row in ws.iter_rows(min_row=2):

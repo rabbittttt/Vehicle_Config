@@ -3,7 +3,7 @@ from pathlib import Path
 ROOT=Path(__file__).resolve().parents[1]
 def build(destination,version):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,79}',version) or version.endswith('.'):raise ValueError('版本号无效')
-    names=['server.py','xlsx_input.py','rules_excel.py','shared_rules.py','catalog.py',
+    names=['server.py','xlsx_input.py','excel_style.py','rules_excel.py','shared_rules.py','catalog.py',
            'campaign_store.py','campaign_merge.py','stage_workbook.py','requirements.txt','README.md','start.ps1','启动车型配置.cmd',
            'profile_excel.py','product_profiles.py','web/profiles.js','web/index.html','web/frame-account.js','web/rules.js','web/campaign.js','web/app.js','web/style.css']
     snapshots={name:(ROOT/name).read_bytes() for name in names}

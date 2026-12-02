@@ -12,6 +12,7 @@ from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
+from excel_style import style_header
 from product_profiles import series_members, series_profiles, validate
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
@@ -68,11 +69,11 @@ def append_profile_sheet(book, scope, rows, template=False):
     sheet.freeze_panes = 'B2'
     for i, header in enumerate(headers, 1):
         sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','车系','竞品车型','权益内容','编号') else 20
-        if template and header == '编号':
+        if header == '编号':
             sheet.column_dimensions[get_column_letter(i)].hidden = True
     sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{len(rows)+1}'
     alignment = Alignment(vertical='top', wrap_text=True)
-    sheet.append(headers)
+    sheet.append([style_header(WriteOnlyCell(sheet, value=header)) for header in headers])
     for row in rows:
         if scope == 'benefits' and len(row) == len(LEGACY_BENEFIT_FIELDS):
             model, name, version, start, end, details, ident = row

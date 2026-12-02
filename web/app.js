@@ -33,7 +33,7 @@ const excelLabels={schedule:'车型资料',reporting:'小订首销填报',option
 const reportingExcel={
   openExport:campaignEditor.openExport,
   importFiles:files=>campaignEditor.importModule(files,'reporting'),
-  template:()=>download('campaign/template?scope=reporting',undefined,'小订首销填报.xlsx'),
+  template:campaignEditor.downloadTemplate,
 };
 function excelTools(group) {
   if (group==='schedule') return scheduleExcel;

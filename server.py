@@ -88,7 +88,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
         def campaign_template(self):
             params=parse_qs(urlsplit(self.path).query)
             scope=params.get('scope',[''])[0]
-            raw=module_template(scope)
+            data=campaigns.export_data(params.get('source',['draft'])[0]) if scope=='reporting' else None
+            raw=module_template(scope,data)
             return self.send(200,raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         def check_host(self):
             host=urlsplit('http://'+self.headers.get('Host','')).hostname

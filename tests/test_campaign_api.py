@@ -14,7 +14,7 @@ from urllib.request import Request, urlopen
 from openpyxl import load_workbook
 from pathlib import Path
 from server import make_server
-from stage_workbook import DAILY, GROSS, PROGRESS_FIELDS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
+from stage_workbook import DAILY, GROSS, PROGRESS_FIELDS, RATIOS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
 
 
 def stage_field(row, col, value):
@@ -349,7 +349,7 @@ class CampaignApiTests(unittest.TestCase):
             report[name]['C2'] = 5
         review = report['阶段汇总']
         columns = list(next(review.values))
-        self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
+        self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS.union(RATIOS))]])
         review.cell(2,columns.index('首销期锁单')+1,7)
         state = fill_and_save('reporting',report)
         sheets = {item['name']:item['rows'] for item in state['sheets']}

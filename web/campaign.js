@@ -1127,6 +1127,10 @@ const campaignEditor = (() => {
     if(kind==='batch' && pasteTable) return batchForm();
     if(kind==='report-cell'||kind==='report-add')return entryForm(target);
   }
+  function downloadTemplate() {
+    const source=saved.publishedRevision?'published':'draft';
+    return download('campaign/template?scope=reporting&source='+source,undefined,'小订首销填报.xlsx');
+  }
   async function openExport() {
     if(!ready())return;
     const check=(name,value,label)=>`<label><input type="checkbox" name="${name}" value="${esc(value)}" ${name==='sheets'?'checked':''}>${esc(label)}</label>`;
@@ -1230,5 +1234,5 @@ const campaignEditor = (() => {
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),
     categoryRequest:(path,extra,request)=>draftRequest(path,edits,extra,request),
-    render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,importFiles,importModule};
+    render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,downloadTemplate,importFiles,importModule};
 })();
