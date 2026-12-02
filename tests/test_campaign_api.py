@@ -12,7 +12,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from openpyxl import load_workbook
-from catalog import Store
+from pathlib import Path
 from server import make_server
 from stage_workbook import DAILY, GROSS, PROGRESS_FIELDS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
 
@@ -29,17 +29,15 @@ class CampaignApiTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        catalog = Store(temp.name)
-        self.root = catalog.root
-        self.addCleanup(catalog.db.close)
-        self.server = make_server(catalog, port=0)
+        self.root = Path(temp.name)
+        self.server = make_server(self.root, port=0)
         self.addCleanup(self.server.server_close)
         worker = Thread(target=self.server.serve_forever, daemon=True)
         worker.start()
         self.addCleanup(worker.join)
         self.addCleanup(self.server.shutdown)
         self.base = f'http://127.0.0.1:{self.server.server_port}/vehicle-config/api/'
-        with urlopen(self.base + 'state') as response:
+        with urlopen(self.base + 'session') as response:
             self.token = json.load(response)['csrf']
 
     def post(self, action, body, token=None):
@@ -59,11 +57,11 @@ class CampaignApiTests(unittest.TestCase):
                 return load_workbook(BytesIO(response.read()))
 
         book = download(template=True)
-        self.assertEqual(book.sheetnames, [SUMMARY,'竞品车型','购车权益'])
+        self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益'])
         self.assertEqual(list(next(book.active.values)),SUMMARY_FIELDS[:14])
         self.assertTrue(book['购车权益'].column_dimensions['F'].hidden)
         model = '问界 M9 2026款'
-        book[SUMMARY].append([model,'首销','高配'])
+        book.active.append([model,'首销','高配'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
         book['购车权益'].append([model,'','2026-12-01','','购车礼'])
         raw = BytesIO()
@@ -303,7 +301,7 @@ class CampaignApiTests(unittest.TestCase):
         finally:
             book.close()
 
-    def test_module_templates_fill_existing_stages_and_import_only_entered_quantities(self):
+    def test_module_templates_are_blank_and_import_only_entered_quantities(self):
         def template(scope):
             with urlopen(self.base+'campaign/template?scope='+scope) as response:
                 self.assertEqual(response.headers.get_content_type(),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -311,8 +309,7 @@ class CampaignApiTests(unittest.TestCase):
             self.assertEqual(preview(scope, raw), [])
             book = load_workbook(BytesIO(raw))
             self.addCleanup(book.close)
-            if scope=='schedule':
-                self.assertTrue(all(sheet.max_row==1 for sheet in book))
+            self.assertTrue(all(sheet.max_row==1 for sheet in book))
             return book
 
         def preview(scope, raw):
@@ -341,17 +338,16 @@ class CampaignApiTests(unittest.TestCase):
         template('schedule')  # The saved vehicle must not appear in a new template.
 
         report = template('reporting')
-        self.assertEqual(report.sheetnames,[SUMMARY,DAILY,*(name for name in PROGRESS_FIELDS if name!=GROSS)])
-        self.assertTrue(all(tuple(cell.value for cell in sheet[2][:2])==('车型甲','阶段一') for sheet in report))
+        self.assertEqual(report.sheetnames,['阶段汇总','小订进度',*(name for name in PROGRESS_FIELDS if name!=GROSS)])
         for sheet in report:
             self.assertEqual(sheet.freeze_panes,'C2')
-            if sheet.title!=SUMMARY:
+            if sheet.title!='阶段汇总':
                 self.assertEqual([cell.value for cell in sheet[1]], [*SUMMARY_FIELDS[:2],*[f'D{n}' for n in range(1,71)]])
-        self.assertIn('小订开始日期', report[DAILY]['C1'].comment.text)
-        report[DAILY]['H2'] = 0  # D6 with a 2 November preorder start
+            sheet.append(['车型甲','阶段一'])
+        report['小订进度']['H2'] = 0  # D6 with a 2 November preorder start
         for name in set(PROGRESS_FIELDS)-{GROSS}:
             report[name]['C2'] = 5
-        review = report[SUMMARY]
+        review = report['阶段汇总']
         columns = list(next(review.values))
         self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS)]])
         review.cell(2,columns.index('首销期锁单')+1,7)
@@ -365,10 +361,9 @@ class CampaignApiTests(unittest.TestCase):
                 'stages':[{'model':'新增车型','secondary':'发布','noSmallOrders':True}]}) as response:
             selected = load_workbook(BytesIO(response.read()),read_only=True)
         try:
-            self.assertEqual(selected.active.title,'直接大定进度')
-            self.assertEqual(selected.active['A2'].value,'新增车型')
-            self.assertEqual(selected[DAILY].max_row,1)
-            self.assertEqual(selected[SUMMARY]['B2'].value,'发布')
+            self.assertEqual(selected.active.title,'阶段汇总')
+            self.assertEqual(selected.sheetnames,report.sheetnames)
+            self.assertTrue(all(ws.max_row==1 for ws in selected))
         finally:
             selected.close()
         with self.assertRaises(HTTPError) as failed:

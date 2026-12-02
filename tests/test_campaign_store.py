@@ -40,8 +40,7 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertFalse(any(r and r[0]=='车型乙' for r in progress(visible)))
         shared = progress(self.store.get())
         day = shared[0].index('D1')
-        section = shared[1:next(n for n,r in enumerate(shared[1:],1) if r and r[0]=='代际名')]
-        values = {r[0]:(r[day],r[col-1]) for r in section if r and r[0]}
+        values = {r[0]:(r[day],r[col-1]) for r in shared[1:] if r and r[0]}
         self.assertEqual(values, {'车型甲':(4,'2026-12-21'),'车型乙':(9,None)})
 
     def setUp(self):
@@ -146,11 +145,8 @@ class CampaignStoreTests(unittest.TestCase):
                 self.assertEqual(quantity['D1'], count)
                 self.assertIsNone(quantity.get('D2'))
                 self.assertNotIn('仅在百分比区', [row[0] for row in rows if row])
-                curve = rows[sheets[name]['headerRows'][1]]
-                self.assertEqual(curve[rows[0].index('D1')], expected_rate)
-        direct = sheets['直接大定进度']
-        daily_share = direct['rows'][direct['headerRows'][2]]
-        self.assertEqual(daily_share[direct['rows'][0].index('D1')], 3 / (3 + 7))
+                self.assertEqual(sheets[name]['headerRows'],[1])
+                self.assertEqual(len(rows),2)
         revision = result['revision']
         self.assertTrue(self.store.preview_import(revision, raw)['identical'])
         with self.assertRaisesRegex(ValueError, '小转大进度.*C2.*#REF!'):
@@ -209,8 +205,11 @@ class CampaignStoreTests(unittest.TestCase):
         def rate_headers(data):
             sheet = next(s for s in data['sheets'] if s['name'] == name)
             return [sheet['rows'][number-1] for number in sheet['headerRows']]
-        for header in rate_headers(legacy):
-            header[header.index(title)] = old
+        legacy_progress = next(s for s in legacy['sheets'] if s['name']==name)
+        head = legacy_progress['rows'][0]
+        head.append(old)
+        legacy_progress['headerRows'].append(len(legacy_progress['rows'])+1)
+        legacy_progress['rows'].extend([head.copy(),['历史比例',.3]])
         payload = encode(legacy)
         with self.store._write() as db:
             db.execute('UPDATE draft SET data=?', (payload,))
@@ -219,11 +218,13 @@ class CampaignStoreTests(unittest.TestCase):
         draft = self.store.get()
         self.assertFalse(draft['hasUnpublishedChanges'])
         self.assertEqual(self.store.publish_preview(draft['revision'], [])['changes'], [])
-        for view in (draft, self.store.published(1, editor=True)):
-            self.assertTrue(all(title in header and old not in header for header in rate_headers(view)))
+        self.assertEqual(len(rate_headers(draft)),1)
+        self.assertNotIn(title,rate_headers(draft)[0])
+        self.assertNotIn(old,rate_headers(draft)[0])
         self.store.save(draft['revision'], [edit(6, '上午')], '乙', publish=True)
-        self.assertTrue(all(title in header for header in rate_headers(self.store.published())))
-        self.assertTrue(all(old in header for header in rate_headers(self.store.published(1))))
+        self.assertEqual(len(rate_headers(self.store.published())),1)
+        self.assertNotIn(title,rate_headers(self.store.published())[0])
+        self.assertEqual(self.store.published(1)['sheets'],legacy['sheets'])
 
     def test_failed_publish_validation_keeps_existing_state(self):
         before = self.store.save(0, self.edits, '甲')

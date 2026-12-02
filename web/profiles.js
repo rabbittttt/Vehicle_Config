@@ -293,15 +293,14 @@ const productProfiles = (() => {
       };
     }
   }
-  function workbookRows(template,data,known,models=[]) {
+  function workbookRows(data,known,models=[]) {
     const selected=new Set(models), series=new Set(models.flatMap(seriesMembers));
     const index=rivalIndex(data);
     const rivals=namesFor('rivals',data,known).filter(m=>!series.size || series.has(m))
-      .map(m=>[m,template?'':[...(index.get(m)?.values() || [])].join('、')]);
+      .map(m=>[m,[...(index.get(m)?.values() || [])].join('、')]);
     const groups=new Map(namesFor('benefits',data,known).filter(m=>!selected.size || selected.has(m)).map(m=>[m,[]]));
     for (const r of data.benefits) groups.get(r.model)?.push(r);
-    const benefits=template?[...groups.keys()].map(m=>[m,'','','','','']):
-      [...groups.values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
+    const benefits=[...groups.values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
     return {rivals,benefits};
   }
 
@@ -412,8 +411,8 @@ const scheduleExcel = (() => {
       undo:()=>step(true),redo:()=>step(false)};
   }
   async function writeBook(source,template,models,data,known,revisions={}) {
-    const filename=template?'车型资料-导入模板.xlsx':'车型资料.xlsx';
-    const body={source,template,models,rows:productProfiles.workbookRows(template,data,known,models),...revisions};
+    const filename='车型资料.xlsx';
+    const body={source,template,models,rows:template?{rivals:[],benefits:[]}:productProfiles.workbookRows(data,known,models),...revisions};
     const path='profiles/category-workbook';
     if (!template && source==='editor') {
       return campaignEditor.categoryRequest(path,body,(url,payload)=>download(url,payload,filename));

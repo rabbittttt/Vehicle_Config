@@ -49,15 +49,14 @@ class BackfillTests(unittest.TestCase):
         imported = import_workbook(stream.getvalue())
         waiting = import_workbook(no_total.getvalue())
         progress = sheet(waiting,'小转大进度')
-        self.assertEqual(len(progress['rows']),progress['headerRows'][1])
+        self.assertEqual(progress['headerRows'],[1])
         filled = apply_edits(waiting,[header_edit(17,20)])
         for data in (imported,filled):
             progress = sheet(data,'小转大进度')
             quantity = dict(zip(*progress['rows'][:2]))
-            self.assertEqual((quantity['小转大结束日期'],quantity['首销期天数']),('2026-02-05',3))
-            rate_header = progress['headerRows'][1]-1
-            rates = dict(zip(progress['rows'][rate_header],progress['rows'][rate_header+1]))
-            self.assertEqual([rates.get(day) for day in ('D1','D2','D3','D4')],[.1,.1,None,None])
+            self.assertEqual(quantity['小转大结束日期'],'2026-02-05')
+            self.assertEqual([quantity.get(day) for day in ('D1','D2','D3','D4')],[2,0,None,5])
+            self.assertEqual(len(progress['rows']),2)
         self.assertEqual(import_workbook(export_workbook(imported)),imported)
 
     def test_quantity_series_write_preview_totals_but_never_assume_missing_days(self):
@@ -92,34 +91,18 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(review(apply_edits(override,[observation(name,4,9)]),17),10)
         self.assertEqual(review(apply_edits(override,[header_edit(17,None),observation(name,4,9)]),17),12)
 
-    def test_rates_follow_the_backfilled_denominator_and_preserve_independent_values(self):
-        name = '大定进度'
-        source = '小转大进度'
-        initial = apply_edits(empty_workbook(),schedule()+[observation(source,1,5),observation(source,2,0),
-                              observation('直接大定进度',1,0),observation('直接大定进度',2,0)])
-        def read(data,section,field):
-            progress = sheet(data,name)
-            header = progress['headerRows'][section-1]-1
-            return progress['rows'][header+1][progress['rows'][header].index(field)]
-        for section in (1,2):
-            self.assertEqual(read(initial,section,'大定'),5)
-        self.assertEqual(read(initial,2,'D1'),1)
-        corrected = apply_edits(initial,[observation(source,2,3)])
-        self.assertEqual([read(corrected,2,key) for key in ['大定','D1','D2']],[8,5/8,1])
-        progress = sheet(corrected,name)
-        header = progress['headerRows'][1]-1
-        progress['rows'][header+1][progress['rows'][header].index('D1')]=.4
-        corrected = apply_edits(corrected,[observation(source,1,3)])
-        self.assertEqual(read(corrected,2,'D1'),.4)
-        self.assertEqual(read(corrected,2,'D2'),1)
-        pos = sheet(corrected,name)['rows'][0].index('大定')+1
-        sheet(corrected,name)['rows'][1][pos-1] = 20  # Independent imported denominator.
-        progress = sheet(corrected,name)
-        head = progress['headerRows'][1]-1
-        progress['rows'][head+1][progress['rows'][head].index('D2')] = 6/20
-        custom = apply_edits(corrected,[observation(source,2,9)])
-        self.assertEqual(read(custom,1,'大定'),20)
-        self.assertEqual(read(custom,2,'D2'),12/20)
+    def test_old_draft_rate_blocks_do_not_enter_a_new_edition(self):
+        data = apply_edits(empty_workbook(),schedule()+[observation('小转大进度',1,5)])
+        progress = sheet(data,'小转大进度')
+        progress['headerRows'].append(3)
+        progress['rows'].extend([progress['rows'][0].copy(),progress['rows'][1].copy()])
+        progress['derivedCells']=['4:12']
+        cleaned = apply_edits(data,[observation('小转大进度',2,3)])
+        for item in cleaned['sheets'][2:]:
+            self.assertEqual(item['headerRows'],[1])
+            self.assertNotIn('derivedCells',item)
+        self.assertEqual(progress['headerRows'],[1,3])
+        self.assertEqual(review(cleaned,17),8)
 
     def test_legacy_import_derives_gross_despite_duplicate_rows_on_the_unused_sheet(self):
         name = '大定进度'
@@ -174,8 +157,7 @@ class BackfillTests(unittest.TestCase):
         self.assertIsNone(gross['rows'][1][gross['rows'][0].index('D1')])
         self.assertEqual(gross['rows'][1][gross['rows'][0].index('D2')],10)
         direct = sheet(shifted,'直接大定进度')
-        rate_head = direct['headerRows'][2]-1
-        self.assertEqual(direct['rows'][rate_head+1][direct['rows'][rate_head].index('D1')],.3)
+        self.assertEqual(direct['headerRows'],[1])
         # Existing databases can retain independent quantities from earlier imports.
         gross['rows'][1][gross['rows'][0].index('D2')] = 12
         archive = export_workbook(shifted)

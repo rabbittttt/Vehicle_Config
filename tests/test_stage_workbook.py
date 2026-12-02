@@ -59,7 +59,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         data = import_workbook(raw)
         row = data['sheets'][0]['rows'][1]
         self.assertEqual(('车型甲','下午','2024-12-31','2025-01-02',2),(row[0],row[5],row[7],row[8],row[12]))
-        self.assertEqual(['车型甲',0,9,9],data['sheets'][1]['rows'][1])
+        self.assertEqual(['车型甲',0,9],data['sheets'][1]['rows'][1])
         validate_publication(data)
 
     def test_cached_formulas_and_historical_override_in_reordered_columns(self):
@@ -301,7 +301,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         data = import_workbook(raw)
         sheets = {sheet['name']: sheet for sheet in data['sheets']}
         self.assertEqual(set(sheets), {sheet['name'] for sheet in empty_workbook()['sheets']})
-        self.assertEqual(sheets[DAILY]['rows'][1], ['甲', '首发', 7, 7])
+        self.assertEqual(sheets[DAILY]['rows'][1], ['甲', '首发', 7])
         self.assertEqual(sheets[SUMMARY]['rows'][1][15], 7)
 
         duplicate = self.legacy(['代际名'], ['甲'], configure=lambda book: book.create_sheet('小订按天'))
@@ -327,7 +327,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         data = apply_edits(base,edits)
         validate_publication(data)
         row = data['sheets'][0]['rows'][1]
-        self.assertEqual((3,1,.3,50,.5),(row[12],row[13],row[17],row[23],row[24]))
+        self.assertEqual((3,1,.3),(row[12],row[13],row[17]))
+        self.assertFalse(any(row[23:25]))
         self.assertEqual(1,len(base['sheets'][0]['rows']))
         with self.assertRaisesRegex(ValueError,'系统计算'):
             apply_edits(data,summary(2, **{'13':2}))
@@ -345,9 +346,9 @@ class CampaignWorkbookTests(unittest.TestCase):
                                              daily('A','一期','2024-04-02',5)])
         sheet = data['sheets'][1]
         self.assertEqual([1,3],sheet['headerRows'])
-        self.assertEqual(['代际名','2024-04-01','2024-04-02','合计','二级代际名'],sheet['rows'][0])
-        self.assertEqual(['A',0,5,5,'一期'],sheet['rows'][1])
-        self.assertEqual(['A',4,4,'二期'],sheet['rows'][3])
+        self.assertEqual(['代际名','2024-04-01','2024-04-02','二级代际名'],sheet['rows'][0])
+        self.assertEqual(['A',0,5,'一期'],sheet['rows'][1])
+        self.assertEqual(['A',4,'二期'],sheet['rows'][3])
         narrowed = export_workbook(data,{'sheets':[DAILY],'models':['二期']})
         book = load_workbook(BytesIO(narrowed),read_only=True,data_only=True)
         self.assertEqual([DAILY],book.sheetnames)
@@ -360,25 +361,18 @@ class CampaignWorkbookTests(unittest.TestCase):
         def entry(section,value):
             return {'sheet':'小订期退订进度','section':section,'day':72,'model':'=原样文本',
                     'secondary':'二期','value':value}
-        edits = summary(2,**{'1':'=原样文本','2':'二期'}) + [entry(2,'2%'),entry(1,15)]
+        edits = summary(2,**{'1':'=原样文本','2':'二期'}) + [entry(1,15)]
         data = apply_edits(empty_workbook(),edits)
         sheet = data['sheets'][2]
-        self.assertEqual([1,3],sheet['headerRows'])
+        self.assertEqual([1],sheet['headerRows'])
         self.assertEqual(['D72','二级代际名'],sheet['rows'][0][-2:])
         self.assertEqual([15,'二期'],sheet['rows'][1][-2:])
-        self.assertEqual([.02,'二期'],sheet['rows'][3][-2:])
-        raw = export_workbook(data)
-        book = load_workbook(BytesIO(raw))
-        try:
-            rate = book[sheet['name']].cell(4, sheet['rows'][0].index('D72')+1)
-            self.assertEqual((rate.value, rate.number_format), (.02, '0.00%'))
-        finally:
-            book.close()
-        imported = import_workbook(raw)['sheets'][2]
+        with self.assertRaisesRegex(ValueError,'分区'):
+            apply_edits(data,[entry(2,'2%')])
+        imported = import_workbook(export_workbook(data))['sheets'][2]
         quantity = dict(zip(*imported['rows'][:2]))
         self.assertEqual((quantity['D72'], quantity['二级代际名']), (15, '二期'))
-        rates = imported['rows'][imported['headerRows'][1]:]
-        self.assertFalse(any(.02 in row for row in rates))
+        self.assertEqual(imported['headerRows'],[1])
         with self.assertRaisesRegex(ValueError,'整数'):
             apply_edits(data,[entry(1,1.1)])
 
@@ -386,6 +380,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         edits = summary(2, **{'1':'测试','16':100,'17':10,'22':25,'19':50,'28':20})
         base = apply_edits(empty_workbook(),edits)
         book = load_workbook(BytesIO(export_workbook(base)))
+        book[SUMMARY]['X1'] = '小订待转单'
+        book[SUMMARY]['Y1'] = '小订待转单占比'
         book[SUMMARY]['X2'] = 41
         book[SUMMARY]['Y2'] = .41
         memory = BytesIO()
@@ -393,7 +389,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         book.close()
         imported = import_workbook(memory.getvalue())
         edited = apply_edits(imported,summary(2,**{'17':23,'22':32}))
-        self.assertEqual([41,.41],edited['sheets'][0]['rows'][1][23:25])
+        self.assertEqual([None,None],edited['sheets'][0]['rows'][1][23:25])
         self.assertEqual(.23,edited['sheets'][0]['rows'][1][17])
 
     def test_ignore_empty_semantic_clear_and_reject_invalid_inputs(self):
@@ -411,15 +407,15 @@ class CampaignWorkbookTests(unittest.TestCase):
         edits = [daily('甲','','2026-01-01',10),daily('乙','','2026-01-02',20),
                  {'sheet':DAILY,'row':4,'col':2,'value':0}]
         data = apply_edits(empty_workbook(),edits)
-        self.assertEqual(['乙',0,0,None],data['sheets'][1]['rows'][3])
+        self.assertEqual(['乙',0,None],data['sheets'][1]['rows'][3])
 
     def test_rename_updates_both_identity_columns_and_only_its_stage(self):
         edits = (summary(2,**{'1':'甲','2':'一期'}) + summary(3,**{'1':'甲','2':'二期'})
                  + [daily('甲','一期','2026-01-01',0),daily('甲','二期','2026-01-01',7)])
         data = apply_edits(empty_workbook(),edits)
         renamed = apply_edits(data,summary(2,**{'1':'甲改名','2':'一期改名'}))
-        self.assertEqual(['甲改名',0,0,'一期改名'],renamed['sheets'][1]['rows'][1])
-        self.assertEqual(['甲',7,7,'二期'],renamed['sheets'][1]['rows'][3])
+        self.assertEqual(['甲改名',0,'一期改名'],renamed['sheets'][1]['rows'][1])
+        self.assertEqual(['甲',7,'二期'],renamed['sheets'][1]['rows'][3])
         validate_publication(renamed)
         with self.assertRaisesRegex(ValueError,'重复'):
             apply_edits(data,summary(2,**{'2':'二期'}))
@@ -449,24 +445,27 @@ class CampaignWorkbookTests(unittest.TestCase):
         sheets = {s['name']:s for s in result['sheets']}
         self.assertNotIn('小订进度',sheets)
         direct = sheets['直接大定进度']
-        self.assertEqual(.25,direct['rows'][3][12])
-        self.assertEqual(.2,direct['rows'][5][12])
-        with self.assertRaisesRegex(ValueError,'数量计算'):
+        self.assertEqual(direct['headerRows'],[1])
+        self.assertEqual(direct['rows'][1][direct['rows'][0].index('D1')],2)
+        with self.assertRaisesRegex(ValueError,'分区'):
             apply_edits(result,[observation('直接大定进度',1,.3,3)])
         corrected = apply_edits(result,[observation('小转大进度',1,2)])
-        direct = next(s for s in corrected['sheets'] if s['name']=='直接大定进度')
-        self.assertEqual(.5,direct['rows'][5][12])
+        gross = next(s for s in corrected['sheets'] if s['name']=='大定进度')
+        self.assertEqual(gross['rows'][1][gross['rows'][0].index('D1')],4)
         cleared = apply_edits(corrected,[observation('直接大定进度',1,None)])
         direct = next(s for s in cleared['sheets'] if s['name']=='直接大定进度')
-        self.assertIsNone(direct['rows'][5][12])
+        self.assertIsNone(direct['rows'][1][direct['rows'][0].index('D1')])
 
-    def test_daily_block_footer_aggregates_if_previously_numeric(self):
+    def test_editing_an_old_daily_draft_drops_totals_without_shifting_cells(self):
         base = empty_workbook()
         sheet = base['sheets'][1]
         sheet['rows'] = [['代际名','2026-01-01','合计','二级代际名'],
                          ['甲',3,3],['乙',4,4],['合计',7,7]]
-        result = apply_edits(base,[daily('甲','','2026-01-01',0)])
-        self.assertEqual(['合计',4,4],result['sheets'][1]['rows'][3])
+        from campaign_store import decode_workbook, encode
+        current = decode_workbook(encode(base))
+        result = apply_edits(current,[daily('甲','','2026-01-01',0)])
+        self.assertEqual(result['sheets'][1]['rows'][1:], [['甲',0,None],['乙',4,None],['合计']])
+        self.assertEqual(sheet['rows'][3], ['合计',7,7])
 
     def test_complete_daily_detail_updates_summary_without_overwriting_separate_total(self):
         schedule = summary(2,**{'1':'甲','9':'2026-01-01','10':'2026-01-02','17':4,'22':1})
@@ -476,7 +475,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertEqual(8,combined['sheets'][0]['rows'][1][15])
         corrected = apply_edits(combined,[daily('甲','','2026-01-02',0)])
         row = corrected['sheets'][0]['rows'][1]
-        self.assertEqual((5,.8,0),(row[15],row[17],row[23]))
+        self.assertEqual((5,.8),(row[15],row[17]))
+        self.assertFalse(any(row[23:25]))
         absent = apply_edits(corrected,[daily('甲','','2026-01-02',None)])
         self.assertIsNone(absent['sheets'][0]['rows'][1][15])
         external = apply_edits(empty_workbook(),schedule+summary(2,**{'16':100})+[first,second])

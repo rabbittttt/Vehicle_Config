@@ -96,9 +96,10 @@ def workbook(scope, rows, template=False):
 
 def category_workbook(schedule, rows, models, template=False):
     book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models})
+    book.active.title = '车型与日程'
     try:
         for scope in ('rivals', 'benefits'):
-            append_profile_sheet(book, scope, rows[scope], template)
+            append_profile_sheet(book, scope, [] if template else rows[scope], template)
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -300,7 +301,7 @@ def category_preview(base, file, data, models):
     profile_titles = {title for title,_ in COLUMNS.values()}
     def includes(title):
         name = title.strip()
-        return title in profile_titles or SHEET_ALIASES.get(name, name) == SUMMARY
+        return title in profile_titles or name == '车型与日程' or SHEET_ALIASES.get(name, name) == SUMMARY
     book, cached = batch.open_selected(raw, includes)
     with closing(book), closing(cached):
         if not book.sheetnames:

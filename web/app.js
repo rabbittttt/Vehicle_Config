@@ -33,11 +33,7 @@ const excelLabels={schedule:'车型资料',reporting:'小订首销填报',option
 const reportingExcel={
   openExport:campaignEditor.openExport,
   importFiles:files=>campaignEditor.importModule(files,'reporting'),
-  template:()=>{
-    const stages=campaignEditor.reportStages().filter(s=>s.hasSummary && matchesModelAndYear(s.model,s.secondary))
-      .map(({model,secondary,noSmallOrders})=>({model,secondary,noSmallOrders}));
-    return download('campaign/template?scope=reporting',{stages},'小订首销填报-导入模板.xlsx');
-  },
+  template:()=>download('campaign/template?scope=reporting',undefined,'小订首销填报.xlsx'),
 };
 function excelTools(group) {
   if (group==='schedule') return scheduleExcel;
@@ -537,7 +533,7 @@ document.addEventListener('click',e=>{
   if(b.id==='campaign-undo-import')return campaignEditor.undoImport();
   if(b.hasAttribute('data-runtime'))return run(async()=>{
     const info=await api('runtime');
-    const rows=[['数据目录',info.data_dir,info.sources.data_dir],['旧车型档案库',info.catalog],
+    const rows=[['数据目录',info.data_dir,info.sources.data_dir],
       ['规则数据库',info.rules_db],['小订与首销数据库',info.campaign_db],['规则脚本',info.shared_config||'未配置',info.sources.shared_config],
       ['脚本状态',info.script_exists?'文件存在':'文件未找到'],['Excel 导出',info.excel]];
     if(info.release.version)rows.push(['运行包版本',info.release.version],['构建提交',info.release.gitCommit||'旧包未记录',info.release.sourceDirty?'含未提交修改':'']);

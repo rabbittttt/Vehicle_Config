@@ -487,8 +487,8 @@ const orderRules = (() => {
     };
   }
 
-  const openExport = () => download('rules/export', {scope:tab,data:draft}, excelLabels[tab]+'-当前编辑.xlsx');
-  const template = () => download('rules/template?'+new URLSearchParams({scope:tab}), undefined, excelLabels[tab]+'-导入模板.xlsx');
+  const openExport = () => download('rules/export', {scope:tab,data:draft}, excelLabels[tab]+'.xlsx');
+  const template = () => download('rules/template?'+new URLSearchParams({scope:tab}), undefined, excelLabels[tab]+'.xlsx');
 
   async function importFiles(files) {
     const scope = tab;

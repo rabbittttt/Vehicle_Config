@@ -12,7 +12,7 @@ import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base
 from stage_workbook import (
     DAILY, HEADER_ALIASES, IMPORT_SHEETS, NO_PREORDER, PREORDER_CANCEL_RATE, PREORDER_DATES, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
+    apply_edits, backfill_totals, discard_progress_rates, daily_export_sheet, empty_workbook, export_workbook, import_workbook, validate_publication,
 )
 
 
@@ -57,6 +57,21 @@ def _report_payload(editor_payload):
 def decode_workbook(payload):
     data = json.loads(payload)
     for sheet in data['sheets']:
+        if sheet['name'] == DAILY:
+            # Previously opened editors and merge baselines address physical cells.
+            # Clear retired values without shifting their remaining row or column coordinates.
+            sheet.pop('totalRows',None)
+            headers = set(sheet['headerRows'])
+            total_columns = []
+            for n,row in enumerate(sheet['rows'],1):
+                if n in headers:
+                    total_columns = [i for i,title in enumerate(row) if title in ('合计','总计')]
+                elif row and row[0] in ('合计','总计'):
+                    row[:] = ['合计']
+                else:
+                    for i in total_columns:
+                        if i < len(row):
+                            row[i] = None
         if sheet['name'] == '小订期退订进度':
             for number in sheet['headerRows']:
                 header = sheet['rows'][number-1]
@@ -79,6 +94,17 @@ def decode_workbook(payload):
                 while row and row[-1] is None:
                     row.pop()
     header = data['sheets'][0]['rows'][0]
+    # Retain physical column offsets for saved edits and downstream readers.
+    # Published revisions are immutable. Normalize only the editable representation.
+    if header[23:25] == ['小订待转单','小订待转单占比']:
+        summary = data['sheets'][0]
+        for row in summary['rows']:
+            for i in range(23,min(25,len(row))):
+                row[i] = None
+        summary['computed'] = [c for c in summary['computed'] if c not in (24,25)]
+        for field in ('literalCells','derivedCells','zeroFallbackCells'):
+            if field in summary:
+                summary[field] = [v for v in summary[field] if v.rsplit(':',1)[-1] not in ('24','25')]
     if header[5] == '小订发布时间':
         header[5] = SUMMARY_FIELDS[5]
     return data
@@ -113,7 +139,7 @@ def _stage_list(keys):
 def _import_view(data):
     """Compare daily observations independently of the old calculated total columns."""
     return {**data, 'sheets': [
-        {**sheet, 'rows': daily_export_sheet(sheet)['rows']} if sheet['name'] == DAILY else sheet
+        {**sheet, **daily_export_sheet(sheet)} if sheet['name'] == DAILY else sheet
         for sheet in data['sheets']
     ]}
 
@@ -354,7 +380,7 @@ class CampaignStore:
             'available': True,
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
-            'hasUnpublishedChanges': (data if shared is None else shared) != decode_workbook(row['published_data']),
+            'hasUnpublishedChanges': (data if shared is None else shared) != discard_progress_rates(decode_workbook(row['published_data'])),
             'canImportLegacy': True,
             'canUndoImport': row['undo_revision'] is not None,
             'projectionPending': bool(error),
@@ -436,7 +462,7 @@ class CampaignStore:
             row = self._current(db)
         self._check(row, revision)
         data = _edited_workbook(decode_workbook(row['data']), edits)
-        changes = publication_changes(decode_workbook(row['published_data']), data)
+        changes = publication_changes(discard_progress_rates(decode_workbook(row['published_data'])), data)
         error = ''
         if changes:
             try:
@@ -497,7 +523,7 @@ class CampaignStore:
             payload = encode(data)
             if publish:
                 validate_publication(data)
-                if data == decode_workbook(row['published_data']):
+                if data == discard_progress_rates(decode_workbook(row['published_data'])):
                     raise ValueError('没有需要发布的车型日程与填报变更')
             if publish or data != draft:
                 self._update(db, row, payload, '发布' if publish else '草稿', actor)

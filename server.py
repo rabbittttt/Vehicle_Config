@@ -3,15 +3,14 @@ from itertools import islice
 import argparse, json, os, secrets, sys, zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
-from excel_io import excel, read_excel, preview_import
-from catalog import CATALOG_DB, HISTORY_PAGE_SIZE, Store, Conflict, PUBLISH_REQUIRED, IDENTITY_FIELDS, identity, combined_history_page, validate as validate_catalog
+from catalog import HISTORY_PAGE_SIZE, Conflict, combined_history_page
 from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
 import profile_excel
 import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
-from stage_workbook import module_import_edits, module_template, template_stages
+from stage_workbook import module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
 
@@ -71,10 +70,10 @@ def lock_workbook_path(data_dir):
     return shared/'订单汇总'/product_profiles.LOCK_WORKBOOK
 
 
-def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
+def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
     token=secrets.token_urlsafe(32)
-    rules=rules or RuleStore(store.root,None)
-    campaigns=CampaignStore(store.root)
+    rules=rules or RuleStore(root,None)
+    campaigns=CampaignStore(root)
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,obj,kind='application/json; charset=utf-8'):
             raw=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
@@ -86,12 +85,10 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
             path=urlsplit(self.path).path
             if path.startswith(prefix):path='/'+path[len(prefix):]
             return path
-        def campaign_template(self, body=None):
+        def campaign_template(self):
             params=parse_qs(urlsplit(self.path).query)
             scope=params.get('scope',[''])[0]
-            stages=body.get('stages',[]) if body is not None else (
-                template_stages(campaigns.get()) if scope=='reporting' else [])
-            raw=module_template(scope,stages,params.get('view',[None])[0])
+            raw=module_template(scope)
             return self.send(200,raw,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         def check_host(self):
             host=urlsplit('http://'+self.headers.get('Host','')).hostname
@@ -116,13 +113,12 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     return self.send(200, {'csrf':token, 'readonly':readonly, 'mode':'gateway' if proxy_secret else 'console',
                                            'user':identity.get('account'), **identity,
                                            'canWrite':not readonly and (not proxy_secret or bool(identity))})
-                if path=='/api/state':return self.send(200,{**store.get(),'csrf':token,'readonly':readonly,'required':PUBLISH_REQUIRED,'identity_fields':IDENTITY_FIELDS})
                 if path=='/api/runtime':
-                    return self.send(200,runtime_info(store.root,rules.source_path,path_sources or {}))
+                    return self.send(200,runtime_info(root,rules.source_path,path_sources or {}))
                 if path=='/api/profiles/state':return self.send(200,product_profiles.read(campaigns.connect))
                 if path=='/api/profiles/benefit-versions':
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
-                    source = lock_workbook_path(store.root)
+                    source = lock_workbook_path(root)
                     try:
                         versions = product_profiles.benefit_versions(source, model)
                     except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
@@ -138,13 +134,13 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                     requested=params.get('revision')
                     editor=params.get('view')==['editor']
                     return self.send(200,campaigns.published(int(requested[0]) if requested else None,editor=editor))
-                if path in ('/api/change-history','/api/history','/api/rules/history','/api/campaign/history'):
+                if path in ('/api/change-history','/api/rules/history','/api/campaign/history'):
                     params=parse_qs(urlsplit(self.path).query)
                     page=int(params.get('page',['1'])[0])
                     query=params.get('q',[''])[0]
                     if path=='/api/change-history':
                         return self.send(200,combined_history_page(campaigns.path,rules.path,page,query))
-                    owner={'/api/history':store,'/api/rules/history':rules,'/api/campaign/history':campaigns}[path]
+                    owner={'/api/rules/history':rules,'/api/campaign/history':campaigns}[path]
                     return self.send(200,owner.history_page(page,query))
                 if path.startswith('/api/rules/history/'):return self.send(200,rules.history(int(path.rsplit('/',1)[1])))
                 if path.startswith(('/api/campaign/history/', '/api/profiles/history/')):
@@ -160,9 +156,6 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if path=='/api/rules/template':
                     params=parse_qs(urlsplit(self.path).query)
                     return self.send(200,rules_excel(rules.get()['draft']['data'],template=True,active_table=params.get('view',[None])[0],scope=params.get('scope',[None])[0]),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                if path.startswith('/api/history/'):return self.send(200,store.history(int(path.rsplit('/',1)[1])))
-                if path=='/api/template':return self.send(200,excel(store.get()['draft']['data'],template=True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                if path=='/api/export':return self.send(200,excel(store.get()['draft']['data']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path=='/rules.html':
                     self.send_response(302)
                     self.send_header('Location','./')
@@ -186,10 +179,10 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
                 if not secrets.compare_digest(self.headers.get('X-CSRF-Token',''),token):raise PermissionError('请求校验失败，请刷新页面')
                 path=self.route()
-                if readonly and path not in ['/api/export','/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
+                if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
                 # A preview can include both a full editor snapshot and encoded workbooks.
-                limit_mb = 16 if path in ('/api/profiles/import-preview','/api/import-batch', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
+                limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
                             '/api/campaign/profile-import-preview','/api/campaign/profile-save','/api/profiles/category-workbook'):
@@ -197,9 +190,6 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if size <= 0 or size > limit_mb * 1_000_000:
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
                 raw=self.rfile.read(size);path=self.route()
-                if path=='/api/import':
-                    state=store.get()['draft']
-                    return self.send(200,{**preview_import(state['data'],[{'name':'导入文件.xlsx','raw':raw}]),'revision':state['revision']})
                 body=json.loads(raw)
                 if path=='/api/profiles/category-workbook':
                     if not isinstance(body,dict):raise ValueError('车型资料请求格式无效')
@@ -224,7 +214,7 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                 if path.startswith('/api/campaign/'):
                     if not isinstance(body,dict):raise ValueError('小订与首销请求格式无效')
                     if path=='/api/campaign/template':
-                        return self.campaign_template(body)
+                        return self.campaign_template()
                     merge_args = dict(merge=body.get('merge') is True,view_token=body.get('viewToken'),
                                       base_sheets=body.get('baseSheets'))
                     if path=='/api/campaign/profile-import-preview':
@@ -277,23 +267,6 @@ def make_server(store,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origi
                         preview=lambda data,files: preview_rules_import(data,files,scope=body.get('scope'))
                         return self.send(200,import_preview(body,state,preview,validate_rules,'规则草稿已被其他人修改，请重新载入草稿后导入'))
                     return self.send(404,{'error':'未找到'})
-                if path=='/api/check-name':
-                    rows=body['others']
-                    if not isinstance(rows,list):raise ValueError('别名列表格式无效')
-                    def alias_key(row):
-                        if not isinstance(row,dict) or any(not isinstance(row.get(f),str) for f in IDENTITY_FIELDS['aliases']):
-                            raise ValueError('来源与别名须为文本')
-                        return identity('aliases',row)
-                    candidate=alias_key(body['row'])
-                    duplicate=any(alias_key(r)==candidate for r in rows)
-                    return self.send(200,{'duplicate':duplicate})
-                if path=='/api/import-batch':
-                    if not isinstance(body,dict):raise ValueError('导入请求格式无效')
-                    state=store.get()['draft']
-                    return self.send(200,import_preview(body,state,preview_import,validate_catalog,'车型配置草稿已被其他人修改，请重新载入草稿后导入'))
-                if path=='/api/export':return self.send(200,excel(body['data']),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-                if path=='/api/preview':return self.send(200,store.preview(body['data'],body.get('revision')))
-                if path in ['/api/save','/api/publish']:return self.send(200,store.save(body['data'],body['revision'],operation_owner(frame_user, body),path.endswith('publish')))
                 self.send(404,{'error':'未找到'})
             except MergeConflict as e:self.send(409,{'error':str(e),**e.details})
             except Conflict as e:self.send(409,{'error':str(e)})
@@ -318,7 +291,7 @@ def runtime_info(directory,source,sources):
             if isinstance(candidate,dict) and candidate.get('appId')=='vehicle-config':
                 release={k:candidate.get(k) for k in ('version','gitCommit','sourceDirty','sourceRevision')}
         except (ValueError,OSError):pass
-    return {'release':release,'data_dir':str(root),'catalog':str(root/CATALOG_DB),
+    return {'release':release,'data_dir':str(root),
             'rules_db':str(root/'rules'/'rules.sqlite3'),'campaign_db':str(root/'campaigns'/'campaigns.sqlite3'),'shared_config':str(script) if script else '',
             'script_exists':bool(script and script.is_file()),'sources':sources,'excel':'浏览器下载目录'}
 
@@ -338,9 +311,7 @@ def main():
     legacy=(workspace/'共享数据'/'车型配置') if workspace else None
     if legacy and Path(directory).resolve()==(data_root/'database'/'vehicle-config').resolve():
         root=Path(directory)
-        # An earlier central migration may have copied the catalog into the flat layout.
         for old_path, targets in (
-            ('catalog.sqlite3', (root/CATALOG_DB, root/'catalog.sqlite3')),
             ('rules/rules.sqlite3', (root/'rules'/'rules.sqlite3',)),
         ):
             if (legacy/old_path).is_file() and not any(path.is_file() and path.stat().st_size for path in targets):
@@ -355,10 +326,10 @@ def main():
     else:
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    store=Store(root);rules=RuleStore(root,source);server=make_server(store,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
+    rules=RuleStore(root,source);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
     try:
         print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
         server.serve_forever()
     except KeyboardInterrupt:pass
-    finally:server.server_close();store.db.close();lock.close()
+    finally:server.server_close();lock.close()
 if __name__=='__main__':main()

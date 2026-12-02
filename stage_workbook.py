@@ -11,12 +11,10 @@ import re
 from zipfile import BadZipFile
 
 from openpyxl import Workbook
-from openpyxl.comments import Comment
 from openpyxl.styles import Font, PatternFill
 from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.datetime import from_excel
 
-from daily_import import daily_footer_sum
 from xlsx_input import MAX_BYTES, WorkbookBatch
 
 
@@ -32,7 +30,7 @@ SUMMARY_FIELDS = [PRIMARY, SECONDARY, '产品档位', '能源类型', '发布类
                   '首销发布时段', '留资', '小订开始日期', '小订结束日期', '开始大定日期',
                   '首销结束日期', '小订天数', '首销期天数', None, '总小订', '小订转大定量',
                   '小订转化率', '大定量', '直接大定量', '直接大定占比', '小订后退定', '小订后退定占比',
-                  '小订待转单', '小订待转单占比', '首销期净大定', '净大定率', '首销期锁单',
+                  None, None, '首销期净大定', '净大定率', '首销期锁单',
                   '留存大定到锁单率', '大定到锁单率']
 PROGRESS_FIELDS = {
     '小订期退订进度': ['总小订', '退订', PREORDER_CANCEL_RATE],
@@ -46,9 +44,9 @@ DATE_FIELDS = set(PROGRESS_DATES + ['首销结束日期'])
 PREORDER_DATES = ('小订开始日期', '小订结束日期')
 NO_PREORDER = 'NA'
 RATIOS = {18:(17,16), 21:(20,19), 23:(22,16), 27:(26,16), 29:(28,26), 30:(28,19)}
-SUMMARY_INPUTS = {13:(9,10), 14:(11,12), 24:(16,17,22), 25:(24,16), **RATIOS}
+SUMMARY_INPUTS = {13:(9,10), 14:(11,12), **RATIOS}
 COMPUTED = sorted(SUMMARY_INPUTS)
-RATE_FIELDS = {'小订转化率', '直接大定占比', '小订后退定占比', '小订待转单占比', '净大定率',
+RATE_FIELDS = {'小订转化率', '直接大定占比', '小订后退定占比', '净大定率',
                '留存大定到锁单率', '大定到锁单率', PREORDER_CANCEL_RATE, '退订率', '首销期结束日退订率'}
 MAX_COLUMNS = 1024
 MAX_ROWS = 10000
@@ -58,8 +56,6 @@ IMPORT_SHEETS = (SUMMARY, DAILY, '小订期退订进度', CONVERTED, DIRECT, '�
 REPORT_QUANTITIES = {DAILY:'小订量', '小订期退订进度':'小订期退订量', CONVERTED:'小转大量',
                      DIRECT:'直接大定量', '首销期退订进度':'首销期退订量'}
 PREORDER_SHEETS = (DAILY,'小订期退订进度',CONVERTED)
-REPORT_VIEWS = {'businessTotals':SUMMARY, 'dailyOrders':DAILY, 'smallOrderCancellations':'小订期退订进度',
-                'conversions':CONVERTED, 'directOrders':DIRECT, 'launchCancellations':'首销期退订进度'}
 SHEET_ALIASES = {'传播名汇总':SUMMARY, '小订按天':DAILY, '小订期退定进度':'小订期退订进度',
                  '小订转大定进度':'小转大进度', '总大定进度':'大定进度',
                  '首销期退定进度':'首销期退订进度'}
@@ -88,13 +84,12 @@ def _sheet(name, rows):
 
 
 def empty_workbook():
-    sheets = [_sheet(SUMMARY, [SUMMARY_FIELDS.copy()]), _sheet(DAILY, [[PRIMARY, '合计', SECONDARY]])]
+    sheets = [_sheet(SUMMARY, [SUMMARY_FIELDS.copy()]), _sheet(DAILY, [[PRIMARY, SECONDARY]])]
     for name, metrics in PROGRESS_FIELDS.items():
         head = [PRIMARY]
-        head += PROGRESS_DATES + ['小订天数', '首销期天数', None] + metrics
+        head += PROGRESS_DATES + ['小订天数', '首销期天数', None] + [m if m not in RATE_FIELDS else None for m in metrics]
         head += [f'D{i}' for i in range(1, DEFAULT_PROGRESS_DAYS+1)] + [SECONDARY]
-        blocks = 3 if name == '直接大定进度' else 2
-        sheets.append(_sheet(name, [head.copy() for _ in range(blocks)]))
+        sheets.append(_sheet(name, [head]))
     return {'sheets': sheets}
 
 
@@ -186,9 +181,7 @@ def _normalize_input(sheet, number, col, value):
         return _date(value)
     if title is None:
         raise ValueError('分隔列不可填写')
-    is_progress_rate = (name in PROGRESS_FIELDS and isinstance(title, str) and re.fullmatch(r'D\d+', title)
-                        and bisect_right(sheet['headerRows'], number) > 1)
-    if title in RATE_FIELDS or is_progress_rate:
+    if title in RATE_FIELDS:
         if isinstance(value, str) and value.strip().endswith('%'):
             return _num(value.strip()[:-1])/100
         return _num(value)
@@ -244,15 +237,18 @@ def _import_scalar(cell, field, epoch):
     return value
 
 
-def _canonical_sheet_name(raw):
+def _canonical_sheet_name(raw, scope=None):
     name = raw.strip()
+    if scope == 'schedule' and name == '车型与日程': return SUMMARY
+    if scope == 'reporting':
+        name = {'阶段汇总':SUMMARY, '小订进度':DAILY}.get(name,name)
     return SHEET_ALIASES.get(name, name)
 
 
 def _sheet_sources(names, scope):
     sources = {}
     for raw in names:
-        canonical = _canonical_sheet_name(raw)
+        canonical = _canonical_sheet_name(raw,scope)
         if canonical in sources:
             raise ValueError(f'{sources[canonical]} 与 {raw} 同时对应 {canonical}，请核对工作表')
         sources[canonical] = raw
@@ -278,10 +274,11 @@ def _summary_layout(cells, scope):
     for j,cell in enumerate(cells):
         field = str(cell.value or '').strip()
         title = _summary_title(cell)
-        if (included_fields is not None and title not in included_fields) or title in ('备注','说明','备注说明'):
+        if (included_fields is not None and title not in included_fields) or title in ('备注','说明','备注说明','小订待转单','小订待转单占比'):
             ignored.add(j)
             continue
         if not field:
+            if j in (23,24): ignored.add(j)
             continue
         if title not in SUMMARY_FIELDS:
             raise ValueError(f'车型汇总 {cell.coordinate} 含未识别字段「{field}」，请核对表头')
@@ -332,10 +329,6 @@ def _summary_formula(formula, col, n, mapping):
             if any(formula == f'={refs[b]}-{get_column_letter(j+1)}{n}+1'
                    for j,idx in mapping.items() if idx == a-1):
                 return 'derived'
-        elif col==24 and formula == f'=MAX({refs[16]}-{refs[17]}-{refs[22]},0)':
-            return 'derived'
-        elif col==25 and formula == f'=IFERROR({refs[24]}/{refs[16]},0)':
-            return 'zero'
     except KeyError:
         pass  # An input column is absent from this workbook.
     return None
@@ -389,7 +382,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
             raise ValueError(f'车型汇总 {cell.coordinate} 重复对应字段「{field}」')
         cache = caches[j]
         kind = _summary_formula(cell.value,col,n,mapping) if cell.data_type=='f' and col in COMPUTED else None
-        division_error = (col in RATIOS or col==25) and cache.data_type=='e' and cache.value=='#DIV/0!'
+        division_error = col in RATIOS and cache.data_type=='e' and cache.value=='#DIV/0!'
         if kind=='zero' and col in RATIOS:
             zero_fallback.add(col)
         missing_result = cache.value is None or division_error or (cache.data_type=='str' and cache.value=='')
@@ -429,7 +422,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, full_import=True):
         if col in COMPUTED and cell.data_type=='f':
             if not kind:
                 override.add(col)
-        elif col in (24,25,30):
+        elif col==30:
             override.add(col)
     if template_only:
         return [],[],[]
@@ -466,10 +459,8 @@ def _detail_head(name,cells,epoch,scope=None):
         elif value in ('二级代际',SECONDARY):
             value = SECONDARY
         elif name==DAILY:
-            if value in ('备注','说明','备注说明','填报说明','注释'):
+            if value in ('备注','说明','备注说明','填报说明','注释','总计','合计'):
                 value = '备注'
-            elif value in ('总计','合计'):
-                value = '合计'
             elif value is not None:
                 value = _import_scalar(cell,'留资',epoch)
                 if not _is_date(value):
@@ -487,9 +478,7 @@ def _detail_head(name,cells,epoch,scope=None):
         if name != DAILY and scope == 'reporting' and value not in (PRIMARY,SECONDARY) and not _quantity_axis(name,value):
             value = None
         if value is not None and value in head:
-            if name == DAILY and value == '合计':
-                value = '备注'
-            elif name != DAILY and (value in RATE_FIELDS or value in ('小订天数','首销期天数')):
+            if name != DAILY and (value in RATE_FIELDS or value in ('小订天数','首销期天数')):
                 value = None
             elif name != DAILY or value != '备注':
                 raise ValueError(f'{cell.coordinate} 重复对应「{value}」')
@@ -499,8 +488,6 @@ def _detail_head(name,cells,epoch,scope=None):
     # Reserve the input column positions before adding an implicit stage key.
     if name == DAILY or SECONDARY in head:
         _trim(head)
-    if name==DAILY and '合计' not in head:
-        head.append('合计')
     if SECONDARY not in head:
         head.append(SECONDARY)
     return head
@@ -533,7 +520,7 @@ def _quantity_axis(name, field):
     return isinstance(field,str) and re.fullmatch(r'D\d+',field)
 
 
-def _read_detail(name,cells,caches,headers,epoch,daily_block=None,columns=None):
+def _read_detail(name,cells,caches,headers,epoch,columns=None):
     row = [None] * len(cells)
     if columns is None:
         columns = range(len(cells))
@@ -552,11 +539,6 @@ def _read_detail(name,cells,caches,headers,epoch,daily_block=None,columns=None):
         if na_dates and field=='小订天数':
             continue
         numeric = field not in (None,PRIMARY,SECONDARY)
-        if daily_block is not None and cell.data_type=='f' and cache_cell.value is None and _is_date(field):
-            subtotal = daily_footer_sum(cell, cells[0].value, *daily_block)
-            if subtotal is not NotImplemented:
-                row[j] = subtotal
-                continue
         cell = _cached(cell,cache_cell,name,numeric)
         value = _import_scalar(cell,field,epoch)
         if field in (PRIMARY,SECONDARY) and value is not None:
@@ -574,8 +556,6 @@ def _read_detail(name,cells,caches,headers,epoch,daily_block=None,columns=None):
         row[j] = value
     if na_dates:
         _mark_no_preorder(row,date_columns,name)
-    if _get(row,0)=='总计':
-        row[0] = '合计'
     return _trim(row)
 
 
@@ -618,6 +598,7 @@ def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days):
 
 
 DAILY_DATE_IMPORT_HINT = '小订进度请按 D1、D2 等日序列填报；完整旧表请使用「数据工具 → 导入小订首销旧表」'
+REFERENCE_DATE = '只读日期 '
 
 
 def _report_day(value):
@@ -646,6 +627,8 @@ def _report_entries(name, head, row_pairs, first_number):
             day = _report_day(cell.value)
         except ValueError as exc:
             raise ValueError(f'{name} {cell.coordinate}：{exc}') from exc
+        if name == DAILY and str(cell.value).startswith(REFERENCE_DATE):
+            day = REFERENCE_DATE + _date(cell.value[len(REFERENCE_DATE):])
         if day:
             if day in days:
                 raise ValueError(f'{name} {cell.coordinate} 重复对应「{day}」')
@@ -712,7 +695,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
     included = (SUMMARY,) if scope == 'schedule' else IMPORT_SHEETS
     try:
         batch = WorkbookBatch([{}])
-        book, cached = batch.open_selected(raw, lambda name: _canonical_sheet_name(name) in included)
+        book, cached = batch.open_selected(raw, lambda name: _canonical_sheet_name(name,scope) in included)
     except (BadZipFile, KeyError, SyntaxError, OSError) as exc:
         raise ValueError('无法读取历史 XLSX 工作簿') from exc
     try:
@@ -755,7 +738,6 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                 row_pairs = chain(prefix,row_pairs)
             rows, headers = [], []
             source_headers = []
-            daily_block = None
             quantity_axes = None
             quantity_columns = None
             note_columns = set()
@@ -767,11 +749,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                     is_head = any(isinstance(c.value,date) or re.match(r'^\d{4}[-/.年]\d',str(c.value))
                                   for c in cells[1:])
                 if ((name==DAILY and _daily_note(cells,label,source_headers)) or
-                        ((progress or scope=='reporting') and headers and label in ('合计','总计'))):
-                    if daily_block is not None:
-                        # Preserve physical offsets for formula references in this block.
-                        daily_block[0].append([])
-                        rows.append([])
+                        (headers and label in ('合计','总计'))):
                     continue
                 try:
                     if is_head:
@@ -788,8 +766,6 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                                                 if field is not None and field not in RATE_FIELDS
                                                 and field not in ('小订天数','首销期天数')]
                         rows.append(_without_note_columns(headers,note_columns))
-                        if name==DAILY:
-                            daily_block = ([],n+1)
                     elif not headers:
                         raise ValueError('第一行须包含代际名或车型表头')
                     else:
@@ -798,13 +774,10 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
                         elif name==DAILY and scope=='reporting':
                             raise ValueError(DAILY_DATE_IMPORT_HINT)
                         else:
-                            row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,daily_block,quantity_columns)
-                        if name == DAILY and not scope and _get(row,0):
-                            _daily_total(row,headers)
-                            _trim(row)
+                            row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns)
+                        if name == DAILY and not _get(row,0) and any(v is not None for v in row):
+                            raise ValueError('每日数量尚未填写车型')
                         rows.append(_without_note_columns(row,note_columns))
-                        if daily_block is not None:
-                            daily_block[0].append(row)
                 except (ValueError,TypeError,OverflowError) as exc:
                     raise ValueError(f'{name} 第 {n} 行：{exc}') from exc
             while rows and not rows[-1]:
@@ -815,14 +788,8 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
             for idx in sheet['headerRows']:
                 head = rows[idx - 1]
                 if name != SUMMARY and (SECONDARY not in head or
-                                        (name == DAILY and '合计' not in head) or
                                         (name in PROGRESS_FIELDS and not any(_quantity_axis(name,title) for title in head))):
                     raise ValueError(f'{name} 第 {idx} 行的表头无法识别')
-            if name in PROGRESS_FIELDS:
-                count = 3 if name=='直接大定进度' else 2
-                while len(sheet['headerRows'])<count:
-                    rows.append(rows[0].copy())
-                    sheet['headerRows'].append(len(rows))
             result.append(sheet)
         return result
     finally:
@@ -838,12 +805,7 @@ def import_workbook(path_or_bytes):
         historic = {_key(row,idx) for _,row,_,idx in _detail_rows(sheet)} - keys
         if historic:
             sheet['historicalIdentities'] = [list(key) for key in sorted(historic)]
-        if sheet['name'] == DAILY:
-            footers = [n for n,row in enumerate(sheet['rows'],1) if _get(row,0)=='合计'
-                       and any(isinstance(v,(int,float)) for v in row[1:])]
-            if footers:
-                sheet['totalRows'] = footers
-    return backfill_totals({'sheets': result}, imported_quantities=True)
+    return backfill_totals({'sheets': result})
 
 
 def _days(start, end):
@@ -859,13 +821,10 @@ def _calculated_summary_value(row, col, *, zero_fallback=False):
         return _days(*values)
     if not all(isinstance(value,(int,float)) for value in values):
         return None
-    if col==24:
-        total,converted,cancelled = values
-        return max(total-converted-cancelled,0)
     amount,total = values
     if total:
         return amount/total
-    return 0 if zero_fallback or col==25 else None
+    return 0 if zero_fallback else None
 
 
 def _summary_calculate(sheet, n, changed):
@@ -899,8 +858,7 @@ def _add_axis(sheet, start, end, label):
     head = rows[start-1]
     if label in head:
         return head.index(label)
-    target = '合计' if sheet['name'] == DAILY else SECONDARY
-    idx = head.index(target)
+    idx = head.index(SECONDARY)
     if sheet['name'] == DAILY:
         idx = next((j for j,v in enumerate(head[:idx]) if _is_date(v) and v > label), idx)
     elif label.startswith('D'):
@@ -912,34 +870,6 @@ def _add_axis(sheet, start, end, label):
             row.insert(idx,None)
     head[idx] = label
     return idx
-
-
-def _daily_total(row, header):
-    idx = header.index('合计')
-    values = [_get(row,j) for j,v in enumerate(header) if _is_date(v)]
-    numbers = [v for v in values if isinstance(v,(int,float))]
-    _put(row,idx,sum(numbers) if numbers else None)
-
-
-def _block_totals(sheet, n):
-    rows = sheet['rows']
-    section = bisect_right(sheet['headerRows'],n)
-    start = sheet['headerRows'][section-1]
-    end = sheet['headerRows'][section] - 1 if section < len(sheet['headerRows']) else len(rows)
-    head = rows[start-1]
-    for total_number,total in enumerate(rows[start:end],start+1):
-        if _get(total,0) != '合计':
-            continue
-        if total_number not in sheet.get('totalRows',[]):
-            if any(isinstance(v,(int,float)) for v in total[1:]):
-                sheet.setdefault('totalRows',[]).append(total_number)
-            else:
-                continue  # Blank footer in original forms is a visual separator.
-        for idx,title in enumerate(head):
-            if _is_date(title) or title == '合计':
-                vals = [_get(r,idx) for r in rows[start:end] if _get(r,0) not in (None,'合计')]
-                # A total is known only once every contributing model has an entry.
-                _put(total,idx,sum(vals) if vals and all(isinstance(v,(int,float)) for v in vals) else None)
 
 
 # One-based columns of the review sheet backed by reported quantities.
@@ -1020,6 +950,12 @@ def _report_import_edits(target, source, stages):
             raise ValueError(f'{where} 在车型与日程中匹配多条记录，请核对重复阶段')
         no_orders = stage_rows and NO_PREORDER in stage_rows[0][8:10]
         if daily:
+            if axis.startswith(REFERENCE_DATE):
+                stamp = axis[len(REFERENCE_DATE):]
+                original = [_get(r,a[stamp]) for _,r,a in current.get(key,[]) if stamp in a]
+                if original == [value]:
+                    continue
+                raise ValueError(f'{where} 的 {stamp} 是只读日期。请在网页按实际日期核对，或补齐日程后按日序导入')
             if _is_date(axis):
                 raise ValueError(f'{where}：{DAILY_DATE_IMPORT_HINT}')
             if no_orders:
@@ -1211,8 +1147,30 @@ def _reconcile_totals(sheets, previous, manual):
         summary.pop('reportedTotals',None)
 
 
-def backfill_totals(data, *, imported_quantities=False):
+def discard_progress_rates(data):
+    """Normalize a draft or comparison copy; published snapshots remain immutable."""
+    for sheet in data['sheets']:
+        if sheet['name'] not in PROGRESS_FIELDS:
+            continue
+        heads = sheet['headerRows']
+        if len(heads) > 1:
+            del sheet['rows'][heads[1]-1:]
+            sheet['headerRows'] = heads[:1]
+        # Older browser drafts may still refer to a day by physical column number.
+        # Blank retired fields in place to preserve those coordinates.
+        retired = [i for i,field in enumerate(sheet['rows'][0]) if field in RATE_FIELDS]
+        if retired:
+            for row in sheet['rows']:
+                for i in retired:
+                    if i < len(row):
+                        row[i] = None
+        sheet.pop('derivedCells',None)
+    return data
+
+
+def backfill_totals(data):
     """Fill previously empty draft totals without changing a published edition."""
+    discard_progress_rates(data)
     sheets = {s['name']:s for s in data['sheets']}
     if GROSS not in sheets:
         progress = next(sheet for sheet in empty_workbook()['sheets'] if sheet['name'] == GROSS)
@@ -1220,29 +1178,9 @@ def backfill_totals(data, *, imported_quantities=False):
         sheets[GROSS] = progress
     summary = sheets[SUMMARY]
     before = _summary_refs(summary)
-    curves = {}
-    _sync_gross(sheets,curves,identify_reported=True)
+    _sync_gross(sheets,identify_reported=True)
     _reconcile_totals(sheets,None,set(summary.get('reportedTotals',[])))
-    if imported_quantities:
-        _rebuild_imported_curves(sheets)
-        return data
-    _refresh_progress_totals(sheets,before,curves)
-    # Old quantity rows may have had no corresponding progress curve. Fill
-    # only missing rates; independently recorded history remains in its cells.
-    for name,section in ((GROSS,2),(DIRECT,3)):
-        for key,row in _quantity_records(sheets[name]).items():
-            if row is None:
-                continue
-            actual = _section_record(sheets[name],key,section)
-            ratios = _ratios(sheets,name,key,section)
-            missing = [day for day in ratios if actual.get(f'D{day}') is None]
-            if missing:
-                prior = curves.setdefault((name,section,key),ratios.copy())
-                for day in missing:
-                    prior.pop(day,None)
-    if curves:
-        _finish_curves(sheets,curves)
-        _mark_derived(sheets)
+    _refresh_progress_totals(sheets,before)
     return data
 
 
@@ -1285,11 +1223,11 @@ def _series_edit(sheets, sheet, edit):
     if found:
         j,start,end = found[0]
     elif daily:
-        if len(rows)==1 and len(rows[0])==3:
+        if len(rows)==1:
             start = 1
         else:
             start = len(rows)+1
-            rows.append([PRIMARY,'合计',SECONDARY])
+            rows.append([PRIMARY,SECONDARY])
         row = [primary]
         _put(row,rows[start-1].index(SECONDARY),secondary or None)
         rows.append(row)
@@ -1309,9 +1247,6 @@ def _series_edit(sheets, sheet, edit):
     _refresh_headers(sheet)
     col = _add_axis(sheet,start,end,label)
     _put(rows[j],col,_normalize_input(sheet,j+1,col+1,edit['value']))
-    if daily:
-        _daily_total(rows[j],rows[start-1])
-        _block_totals(sheet,j+1)
 
 
 def _update_dependents(sheets, source, n, before):
@@ -1358,18 +1293,6 @@ def _update_dependents(sheets, source, n, before):
                     _put(row,position,new)
 
 
-DENOMINATORS = {'小订期退订进度':'总小订', '小转大进度':'小订转大定',
-                '直接大定进度':'直接大定量', '大定进度':'大定', '首销期退订进度':'总小订'}
-
-
-def _section_record(sheet, key, section):
-    found = list(_locations(sheet,*key,section))
-    if len(found) == 1:
-        j,start,_ = found[0]
-        return dict(zip(sheet['rows'][start-1],sheet['rows'][j]))
-    return {}
-
-
 def _day_offset(start, reference):
     # D1 belongs to the row's own launch date. Two undated rows share the
     # stage-relative axis; a dated row cannot be joined to an undated one.
@@ -1384,7 +1307,7 @@ def _stage_starts(sheets):
     return {_key(row,1):_get(row,10) for row in sheets[SUMMARY]['rows'][1:]}
 
 
-def _sync_gross(sheets, pending, *, identify_reported=False):
+def _sync_gross(sheets, *, identify_reported=False):
     """Materialize daily gross from matched stage/dates, retaining independent imported observations."""
     gross = sheets[GROSS]
     records = [_quantity_records(sheets[name]) for name in (CONVERTED,DIRECT,GROSS)]
@@ -1393,8 +1316,7 @@ def _sync_gross(sheets, pending, *, identify_reported=False):
     reported = set(gross.get('reportedQuantities',[]))
     # Positions in this block remain stable when new stages/days are appended;
     # day labels, unlike physical column numbers, survive axis expansion.
-    row_numbers = {_key(row,idx):n for n,row,_,idx in _detail_rows(gross)
-                   if n < gross['headerRows'][1]}
+    row_numbers = {_key(row,idx):n for n,row,_,idx in _detail_rows(gross)}
     candidates = records[2].keys() | ((records[0].keys() | no_preorder) & records[1].keys())
     for key in sorted(candidates):
         if key in records[2] and records[2][key] is None:
@@ -1433,7 +1355,6 @@ def _sync_gross(sheets, pending, *, identify_reported=False):
                 reported.add(coord)
             if coord in reported:
                 continue
-            _remember_curves(sheets,GROSS,key,pending)
             _series_edit(sheets,gross,dict(model=key[0],secondary=key[1],day=day,value=new))
             if not current.get('开始大定日期') and axis and not start:
                 index,first,_ = next(_locations(gross,*key,1))
@@ -1445,129 +1366,13 @@ def _sync_gross(sheets, pending, *, identify_reported=False):
         gross['reportedQuantities'] = sorted(reported)
 
 
-def _ratios(sheets, name, key, section):
-    source = _section_record(sheets[name],key,1)
-    if section == 3:
-        totals = _section_record(sheets[GROSS],key,1)
-        return _quantity_ratios(source,DENOMINATORS[name],totals,_stage_starts(sheets).get(key))
-    return _quantity_ratios(source,DENOMINATORS[name])
-
-
-def _quantity_ratios(source, denominator_field, totals=None, stage_start=None):
-    days = sorted(int(h[1:]) for h in source if isinstance(h,str) and re.fullmatch(r'D\d+',h))
-    if totals is not None:
-        offset = _day_offset(source.get('开始大定日期') or stage_start,totals.get('开始大定日期') or stage_start)
-    denominator = source.get(denominator_field)
-    result, cumulative, contiguous = {}, 0, True
-    for index,day in enumerate(days,1):
-        field = f'D{day}'
-        qty = source.get(field)
-        if day != index or not isinstance(qty,(int,float)):
-            contiguous = False
-        if not isinstance(qty,(int,float)):
-            continue
-        cumulative += qty
-        if totals is not None:
-            denominator = totals.get(f'D{day+offset}') if offset is not None else None
-        if isinstance(denominator,(int,float)) and denominator > 0:
-            if totals is not None:
-                result[day] = qty/denominator
-            elif contiguous:
-                result[day] = cumulative/denominator
-    return result
-
-
-def _rebuild_imported_curves(sheets):
-    """Generate fresh rate blocks from the imported quantity rows and their own windows."""
-    stages = {}
-    for row in sheets[SUMMARY]['rows'][1:]:
-        key = _key(row,1)
-        stages[key] = None if key in stages else row
-    gross = {key:dict(zip(*record)) for key,record in _quantity_records(sheets[GROSS]).items() if record}
-    for name,denominator in DENOMINATORS.items():
-        sheet = sheets[name]
-        head = sheet['rows'][0]
-        quantities = _quantity_records(sheet)
-        # A compact input can omit the reference column entirely. Retain that
-        # denominator in the draft so later edits use the same reference.
-        if denominator not in head:
-            head.append(denominator)
-        day_columns = {j:int(field[1:]) for j,field in enumerate(head) if _quantity_axis(name,field)}
-        sections = [[] for _ in sheet['headerRows'][1:]]
-        derived = []
-        for key,record in quantities.items():
-            if record is None:
-                continue
-            _,row = record
-            stage = stages.get(key) or []
-            fields = dict(zip(head,row))
-            for col,field in TOTAL_FIELDS.items():
-                value = _get(stage,col-1)
-                if field in head and fields.get(field) is None and value is not None:
-                    _put(row,head.index(field),value)
-            for field,start,end,a,b in (('小订天数',*PREORDER_DATES,8,9),
-                                        ('首销期天数','开始大定日期','首销结束日期',10,11)):
-                if field in head:
-                    duration = _days(fields.get(start) or _get(stage,a),fields.get(end) or _get(stage,b))
-                    if duration is not None:
-                        _put(row,head.index(field),duration)
-            fields = dict(zip(head,row))
-            for i,section in enumerate(sections):
-                totals = gross.get(key,{}) if i == 1 else None
-                ratios = _quantity_ratios(fields,denominator,totals,_get(stage,10))
-                if ratios:
-                    curve = [ratios.get(day_columns[j]) if j in day_columns else value for j,value in enumerate(row)]
-                    section.append(_trim(curve))
-        rows = sheet['rows'][:sheet['headerRows'][1]-1]
-        sheet['headerRows'] = [1]
-        for section in sections:
-            sheet['headerRows'].append(len(rows)+1)
-            rows.append(head.copy())
-            for curve in section:
-                rows.append(curve)
-                derived.extend(f'{len(rows)}:{j+1}' for j in day_columns if _get(curve,j) is not None)
-        sheet['rows'] = rows
-        if derived:
-            sheet['derivedCells'] = derived
-
-
-def _curve_targets(name):
-    yield name,2
-    if name in ('直接大定进度','大定进度'):
-        yield '直接大定进度',3
-
-
-def _remember_curves(sheets,name,key,pending):
-    for target,section in _curve_targets(name):
-        coord = target,section,key
-        if coord not in pending:
-            pending[coord] = _ratios(sheets,target,key,section)
-
-
-def _finish_curves(sheets,pending):
-    for (target,section,key),before in pending.items():
-        current = _ratios(sheets,target,key,section)
-        sheet = sheets[target]
-        if len(list(_locations(sheet,*key,section))) > 1:
-            continue  # Ambiguous imported ratio rows retain their original values.
-        recorded = _section_record(sheet,key,section)
-        for day in sorted(current.keys() | before.keys()):
-            old,new = before.get(day),current.get(day)
-            if old == new:
-                continue
-            actual = recorded.get(f'D{day}')
-            if actual is not None and (old is None or not math.isclose(old,actual,rel_tol=1e-9,abs_tol=1e-12)):
-                continue  # Keep an independent historical ratio.
-            _series_edit(sheets,sheet,{'model':key[0],'secondary':key[1],'section':section,'day':day,'value':new})
-
-
 def _summary_refs(summary):
     return {n:tuple(_get(row,col-1) for col in TOTAL_FIELDS)
             for n,row in enumerate(summary['rows'][1:],2)}
 
 
-def _refresh_progress_totals(sheets,before,curves):
-    # Rates may be imported independently. Change a reference only when it was
+def _refresh_progress_totals(sheets,before):
+    # Historical quantities may be independent. Change a reference only when it was
     # blank or still agreed with the summary before this group of edits.
     changes = {}
     seen = set()
@@ -1584,7 +1389,7 @@ def _refresh_progress_totals(sheets,before,curves):
             changes[key] = fields
     if not changes:
         return
-    for name,denominator in DENOMINATORS.items():
+    for name in PROGRESS_FIELDS:
         progress = sheets[name]
         for n,row,head,idx in _detail_rows(progress):
             key = _key(row,idx)
@@ -1595,44 +1400,7 @@ def _refresh_progress_totals(sheets,before,curves):
                 actual = _get(row,col)
                 if actual == new or (actual is not None and actual != old):
                     continue
-                if field == denominator and bisect_right(progress['headerRows'],n) == 1:
-                    _remember_curves(sheets,name,key,curves)
                 _put(row,col,new)
-
-
-def _mark_derived(sheets):
-    for name in PROGRESS_FIELDS:
-        sheet = sheets[name]
-        cells = []
-        for n,row,head,idx in _detail_rows(sheet):
-            section = bisect_right(sheet['headerRows'],n)
-            if section == 1:
-                continue
-            ratios = _ratios(sheets,name,_key(row,idx),section)
-            for j,field in enumerate(head):
-                if not isinstance(field,str) or not re.fullmatch(r'D\d+',field):
-                    continue
-                expected,actual = ratios.get(int(field[1:])),_get(row,j)
-                if isinstance(expected,(int,float)) and isinstance(actual,(int,float)) and math.isclose(expected,actual,rel_tol=1e-9,abs_tol=1e-12):
-                    cells.append(f'{n}:{j+1}')
-        if cells:
-            sheet['derivedCells'] = cells
-        else:
-            sheet.pop('derivedCells',None)
-
-
-def _progress_before(sheets, name, key, section, field, pending):
-    if name not in PROGRESS_FIELDS or not key[0]:
-        return None
-    if section == 1:
-        _remember_curves(sheets,name,key,pending)
-        return
-    if isinstance(field,str) and re.fullmatch(r'D\d+',field):
-        expected = _ratios(sheets,name,key,section).get(int(field[1:]))
-        actual = _section_record(sheets[name],key,section).get(field)
-        if expected is not None and (actual is None or math.isclose(expected,actual,rel_tol=1e-9,abs_tol=1e-12)):
-            raise ValueError('该进度比例由已填写的数量计算')
-    return None
 
 
 def apply_edits(data, edits, *, observe=None):
@@ -1644,10 +1412,6 @@ def apply_edits(data, edits, *, observe=None):
     sheets = {s['name']:s for s in result['sheets']}
     previous = _observed_totals(sheets)
     before_refs = _summary_refs(sheets[SUMMARY])
-    # Grid pastes address quantity rows by stage/day. Recalculate their curves
-    # once per stage, while mixed/raw edits keep their original order.
-    defer = all(isinstance(edit,dict) and 'model' in edit and edit.get('section',1)==1 for edit in edits)
-    pending = {}
     manual = set(sheets[SUMMARY].get('reportedTotals',[]))
     for edit in edits:
         if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or edit['sheet'] not in sheets or 'value' not in edit:
@@ -1658,14 +1422,9 @@ def apply_edits(data, edits, *, observe=None):
         if 'model' in edit:
             if sheet['name'] == SUMMARY:
                 raise ValueError('车型汇总使用行和列定位')
-            key = (_text(edit.get('model')),_text(edit.get('secondary') or '') or '')
             if observe is not None:
                 observe(sheet,edit)
-            curves = pending if defer else {}
-            _progress_before(sheets,sheet['name'],key,edit.get('section',1),f'D{edit.get("day")}',curves)
             _series_edit(sheets,sheet,edit)
-            if not defer:
-                _finish_curves(sheets,curves)
             continue
         n,col = edit.get('row'),edit.get('col')
         rows = sheet['rows']
@@ -1686,9 +1445,6 @@ def apply_edits(data, edits, *, observe=None):
             raise ValueError('该名称为保留表头')
         if observe is not None:
             observe(sheet,edit)
-        key = _key(rows[n-1],header.index(SECONDARY))
-        curves = {}
-        _progress_before(sheets,sheet['name'],key,bisect_right(sheet['headerRows'],n),header[col-1],curves)
         before = list(rows[n-1]) if sheet['name']==SUMMARY and col<=14 else []
         row = rows[n-1]
         value = _normalize_input(sheet,n,col,edit['value'])
@@ -1715,19 +1471,12 @@ def apply_edits(data, edits, *, observe=None):
             _summary_calculate(sheet,n,{col})
             if before:
                 _update_dependents(sheets,sheet,n,before)
-        elif sheet['name'] == DAILY:
-            _daily_total(rows[n-1],header)
-            _block_totals(sheet,n)
-        elif curves:
-            _finish_curves(sheets,curves)
-    _sync_gross(sheets,pending)
+    _sync_gross(sheets)
     _reconcile_totals(sheets, previous, manual)
-    _refresh_progress_totals(sheets,before_refs,pending)
-    _finish_curves(sheets,pending)
+    _refresh_progress_totals(sheets,before_refs)
     size = sum(len(row) for s in result['sheets'] for row in s['rows'])
     if size > MAX_CELLS or any(len(s['rows'])>MAX_ROWS for s in result['sheets']):
         raise ValueError('数据表超出大小限制')
-    _mark_derived(sheets)
     return result
 
 
@@ -1789,81 +1538,104 @@ def daily_export_sheet(sheet, start_date=None, end_date=None):
             columns = [j for j,v in enumerate(head) if v not in ('合计','总计')]
         projected.append(_trim([head[j] for j in columns]))
         for row in rows[start:end]:
-            if filter_dates and _get(row,0) in (None,'','合计','总计'):
+            if _get(row,0) in (None,'','合计','总计'):
                 continue
             projected.append(_trim([_get(row,j) for j in columns]) if row else [])
     return _sheet(DAILY,projected or [[PRIMARY,SECONDARY]])
 
 
-def template_stages(data):
-    summary = next(sheet for sheet in data['sheets'] if sheet['name'] == SUMMARY)
-    return [{'model':row[0], 'secondary':_get(row,1) or '', 'noSmallOrders':NO_PREORDER in row[8:10]}
-            for row in summary['rows'][1:] if _get(row,0)]
-
-
-def module_template(scope, stages=None, view=None):
+def module_template(scope):
     if scope == 'schedule':
         return export_workbook(empty_workbook(), {'scope':'schedule'})
-    if scope != 'reporting':
-        raise ValueError('请选择车型与日程或小订首销填报模板')
+    if scope == 'reporting':
+        return reporting_workbook(None,{})
+    raise ValueError('请选择车型与日程或小订首销填报模板')
 
-    if stages is None:
-        stages = []
-    if not isinstance(stages,list) or len(stages) >= MAX_ROWS:
-        raise ValueError('模板中的车型阶段列表无效或过长')
-    unique = {}
-    for stage in stages:
-        if not isinstance(stage,dict) or not isinstance(stage.get('noSmallOrders',False),bool):
-            raise ValueError('模板中的车型阶段格式无效')
-        model = _text(stage.get('model'))
-        if not model:
-            raise ValueError('模板中的车型不能为空')
-        secondary = _text(stage.get('secondary') or '') or ''
-        key = (model,secondary)
-        unique[key] = unique.get(key,True) and stage.get('noSmallOrders',False)
 
-    review_columns = sorted(REVIEW_COLUMNS)
-    review_fields = [SUMMARY_FIELDS[col-1] for col in review_columns]
-    # Imported sheets share one cell budget, including blank cells in each populated row.
-    review_cells = (len(unique)+1) * (len(review_fields)+2)
-    progress_rows = sum(1 + len(unique) - (sum(unique.values()) if name in PREORDER_SHEETS else 0)
-                        for name in REPORT_QUANTITIES)
-    day_count = min(DEFAULT_PROGRESS_DAYS, (MAX_CELLS-review_cells)//progress_rows - 2)
-    days = [f'D{n}' for n in range(1,day_count+1)]
+def reporting_workbook(data, selection):
+    """Project the six reporting views. Daily columns use each stage's own D1."""
+    sheets = selection.get('sheets', IMPORT_SHEETS)
+    if not isinstance(sheets,(list,tuple)) or not sheets or any(n not in IMPORT_SHEETS for n in sheets):
+        raise ValueError('请选择填报工作表')
+    models = selection.get('models', [])
+    if not isinstance(models,list) or any(not isinstance(m,str) for m in models):
+        raise ValueError('导出车型条件无效')
+    models = set(models)
+    start, end = (_date(selection[k]) if selection.get(k) else None for k in ('dateFrom','dateTo'))
+    if start and end and start>end:
+        raise ValueError('导出结束日期早于开始日期')
+    source = {sheet['name']:sheet for sheet in data['sheets']} if data else {}
+    summary = source[SUMMARY]['rows'][1:] if source else []
+    starts = {_key(row,1):_get(row,8) for row in summary}
     book = Workbook()
     book.remove(book.active)
+    remaining = MAX_CELLS
     for name in IMPORT_SHEETS:
-        ws = book.create_sheet(name)
-        columns = [PRIMARY, SECONDARY, *(review_fields if name == SUMMARY else days)]
-        ws.append(columns)
-        for j,cell in enumerate(ws[1],1):
+        if name not in sheets:
+            continue
+        ws = book.create_sheet({SUMMARY:'阶段汇总',DAILY:'小订进度'}.get(name,name))
+        if name == SUMMARY:
+            cols = [0,1] + [c-1 for c in sorted(REVIEW_COLUMNS | (set(RATIOS) if data else set()))]
+            ws.append([SUMMARY_FIELDS[i] for i in cols])
+            row_number = 1
+            for row in summary:
+                if _get(row,0) and (not models or models.intersection(_key(row,1))):
+                    row_number += 1
+                    ws.append([_get(row,i) for i in cols])
+                    for j,col in enumerate(cols,1):
+                        cell = ws.cell(row_number,j)
+                        if isinstance(cell.value,str):
+                            cell.data_type = 's'
+                        elif col+1 in RATIOS:
+                            cell.number_format = '0.00%'
+            remaining -= ws.max_row*len(cols)
+        else:
+            records = {}
+            days = set()
+            if source:
+                sheet = source[name]
+                for n,row,head,secondary in _detail_rows(sheet):
+                    if name != DAILY and len(sheet['headerRows'])>1 and n >= sheet['headerRows'][1]:
+                        break
+                    key = _key(row,secondary)
+                    if key[0]=='总计' or (models and not models.intersection(key)):
+                        continue
+                    values = records.setdefault(key,{})
+                    for i,axis in enumerate(head):
+                        value = _get(row,i)
+                        if value is None or not _quantity_axis(name,axis):
+                            continue
+                        if name == DAILY:
+                            if (start and axis<start) or (end and axis>end):
+                                continue
+                            anchor = starts.get(key)
+                            offset = (date.fromisoformat(axis)-date.fromisoformat(anchor)).days+1 if _is_date(anchor) else 0
+                            day = offset if 1<=offset<=MAX_COLUMNS-20 else REFERENCE_DATE+axis
+                        else:
+                            day = int(axis[1:])
+                        if day in values:
+                            raise ValueError(f'{key[0]} {key[1]} 在「{ws.title}」存在重复的 D{day}')
+                        values[day] = value
+                        days.add(day)
+            axis = sorted(day for day in days if isinstance(day,int)) + sorted(day for day in days if isinstance(day,str))
+            if not axis:
+                axis = range(1,DEFAULT_PROGRESS_DAYS+1)
+            remaining -= (sum(bool(values) for values in records.values())+1)*(2+len(axis))
+            if remaining < 0 or len(axis)+2 > MAX_COLUMNS:
+                raise ValueError('导出范围过大，请缩小车型或日期范围')
+            ws.append([PRIMARY,SECONDARY,*(f'D{day}' if isinstance(day,int) else day for day in axis)])
+            row_number = 1
+            for key,values in records.items():
+                if values:
+                    row_number += 1
+                    ws.append([*key,*(values.get(day) for day in axis)])
+                    for col in (1,2):
+                        ws.cell(row_number,col).data_type = 's'
+        ws.freeze_panes = 'C2'
+        for cell in ws[1]:
             cell.font = Font(bold=True,color='FFFFFF')
             cell.fill = PatternFill('solid',fgColor='36547C')
-            if name == SUMMARY and j > 2:
-                col = review_columns[j-3]
-                note = ('明细齐全时自动回填。填入不同数量会将该项设为手动核定。'
-                        if col in BACKFILLED else '手动填报。')
-                if col in PREORDER_TOTAL_COLUMNS:
-                    note += '灰色单元格对应无小订阶段。'
-                cell.comment = Comment(note,'车型配置')
-            if name == DAILY and j == 3:
-                cell.comment = Comment('D1 对应该车型、发布阶段的小订开始日期。','车型配置')
-            width = 34 if j == 1 else 30 if j == 2 else 14
-            ws.column_dimensions[cell.column_letter].width = width
-        row_number = 1
-        for (model,secondary),no_preorder in unique.items():
-            if no_preorder and name in PREORDER_SHEETS:
-                continue
-            row_number += 1
-            ws.cell(row_number,1,model).data_type = 's'
-            if secondary:
-                ws.cell(row_number,2,secondary).data_type = 's'
-            if name == SUMMARY and no_preorder:
-                for j,col in enumerate(review_columns,3):
-                    if col in PREORDER_TOTAL_COLUMNS:
-                        ws.cell(row_number,j).fill = PatternFill('solid',fgColor='E5E7EB')
-        ws.freeze_panes = 'C2'
-    book.active = book[REPORT_VIEWS.get(view,SUMMARY)]
+            ws.column_dimensions[cell.column_letter].width = 32 if cell.column<=2 else 15
     stream = BytesIO()
     book.save(stream)
     book.close()
@@ -1871,6 +1643,8 @@ def module_template(scope, stages=None, view=None):
 
 
 def export_workbook(data, selection=None):
+    if isinstance(selection,dict) and selection.get('scope')=='reporting':
+        return reporting_workbook(data,selection)
     book = build_export_workbook(data, selection)
     stream = BytesIO()
     book.save(stream)

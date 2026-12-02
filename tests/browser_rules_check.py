@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from campaign_store import CampaignStore
-from catalog import Store
+from types import SimpleNamespace
 from server import make_server
 from shared_rules import RuleStore
 
@@ -66,9 +66,9 @@ def isolated_server(directory, *, readonly=False, source=None):
     if not source.exists():
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(SOURCE, encoding='utf-8')
-    store = Store(root / 'catalog')
+    store = SimpleNamespace(root=root / 'data')
     rules = RuleStore(store.root, source)
-    server = make_server(store, port=0, readonly=readonly, rules=rules)
+    server = make_server(store.root, port=0, readonly=readonly, rules=rules)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -77,7 +77,6 @@ def isolated_server(directory, *, readonly=False, source=None):
         server.shutdown()
         server.server_close()
         thread.join(timeout=10)
-        store.db.close()
 
 
 def ready(page):

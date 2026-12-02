@@ -1132,7 +1132,7 @@ const campaignEditor = (() => {
     const check=(name,value,label)=>`<label><input type="checkbox" name="${name}" value="${esc(value)}" ${name==='sheets'?'checked':''}>${esc(label)}</label>`;
     const publishedData=saved.publishedRevision?await api('campaign/published'):null;
     const exportData=publishedData||saved;
-    const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name)).join('');
+    const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name===summaryName?'阶段汇总':s.name===dailyName?'小订进度':s.name)).join('');
     const modelBoxes=dataset=>{
       const rows=dataset.sheets.find(s=>s.name===summaryName).rows.slice(1);
       return [...new Set(rows.filter(r=>r[0]).map(r=>r[1]||r[0]))].map(m=>check('models',m,m)).join('');
@@ -1147,9 +1147,7 @@ const campaignEditor = (() => {
       <details class="campaign-export-models" ${models?'':'hidden'}><summary>筛选车型（默认全部）</summary><div class="members">${models}</div></details></form>`,async values=>{
       const sheets=values.getAll('sheets');
       if(!sheets.length)throw Error('请至少选择一个工作表');
-      const selection={models:values.getAll('models'),source:values.get('source')};
-      // A full export includes the derived sheets used by downstream reports.
-      if(sheetArea.querySelector('input:not(:checked)'))selection.sheets=sheets;
+      const selection={scope:'reporting',sheets,models:values.getAll('models'),source:values.get('source')};
       if(sheets.includes(dailyName)) {
         const start=values.get('dateFrom'),end=values.get('dateTo');
         if(start && end && start>end)throw Error('小订截止日期不能早于开始日期');

@@ -6,7 +6,6 @@ from openpyxl import Workbook, load_workbook
 
 from stage_workbook import (
     DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, module_import_edits, module_template,
-    template_stages,
 )
 
 
@@ -55,6 +54,23 @@ class ModuleImportTests(unittest.TestCase):
             daily_entry('二期', '2026-11-01', 12),
         ]
         self.data = apply_edits(empty_workbook(), edits)
+
+    def test_off_schedule_dates_export_losslessly_and_reimport_as_read_only(self):
+        selection = {'scope':'reporting','sheets':[DAILY]}
+        raw = export_workbook(self.data,selection)
+        with BytesIO(raw) as stream:
+            book = load_workbook(stream)
+            sheet = book['小订进度']
+            column = next(cell.column for cell in sheet[1] if cell.value=='只读日期 2026-11-01')
+            cell = sheet.cell(3,column)
+            self.assertEqual(cell.value,12)
+            cell.value = 10
+            output = BytesIO()
+            book.save(output)
+            book.close()
+        self.assertEqual(module_import_edits(self.data,raw,'reporting'),[])
+        with self.assertRaisesRegex(ValueError,'只读日期'):
+            module_import_edits(self.data,output.getvalue(),'reporting')
 
     def assert_import_matches_edits(self, raw, scope, expected_edits):
         edits = module_import_edits(self.data, raw, scope)
@@ -172,11 +188,11 @@ class ModuleImportTests(unittest.TestCase):
     def test_review_template_preserves_backfill_until_a_different_total_is_entered(self):
         data = apply_edits(self.data,[summary_cell(2,9,'2026-11-01'),summary_cell(2,10,'2026-11-02')])
         self.assertEqual(data['sheets'][0]['rows'][1][15],14)
-        book = load_workbook(BytesIO(module_template('reporting',template_stages(data),'businessTotals')))
+        book = load_workbook(BytesIO(module_template('reporting')))
         self.addCleanup(book.close)
         review = book.active
+        review.append(['测试车型','一期'])
         total = review.cell(2,[cell.value for cell in review[1]].index('总小订')+1)
-        self.assertIn('自动回填',review.cell(1,total.column).comment.text)
         def preview(value):
             total.value = value
             out = BytesIO()
@@ -195,13 +211,11 @@ class ModuleImportTests(unittest.TestCase):
         data = apply_edits(self.data,[summary_cell(2,9,'NA')])
         data = apply_edits(data,[summary_cell(2,16,88)])
         self.assertEqual(module_import_edits(data,export_workbook(data,{'sheets':[SUMMARY]}),'reporting'),[])
-        for name, cells in ((SUMMARY,[('C2',6)]),
-                            (DAILY,[('A3','测试车型'),('B3','一期'),('C3',1)])):
+        for name in ('阶段汇总','小订进度'):
             with self.subTest(name=name):
-                book = load_workbook(BytesIO(module_template('reporting',template_stages(data))))
+                book = load_workbook(BytesIO(module_template('reporting')))
                 sheet = book[name]
-                for address,value in cells:
-                    sheet[address].value = value
+                sheet.append(['测试车型','一期',6])
                 out = BytesIO()
                 book.save(out)
                 book.close()

@@ -68,8 +68,8 @@ def check(browser):
                 if control=='export':
                     page.locator('#confirm').click()
             book=load_workbook(BytesIO(event.value.path().read_bytes()))
-            assert book.active.title=='车型汇总'
-            assert set(book.sheetnames)=={'车型汇总','购车权益','竞品车型'}
+            assert book.active.title=='车型与日程'
+            assert set(book.sheetnames)=={'车型与日程','购车权益','竞品车型'}
             return book
 
         def upload(book):
@@ -146,13 +146,12 @@ def check(browser):
         book=download('template')
         sheet=book['竞品车型']
         assert [cell.value for cell in sheet[1]]==['车系','竞品车型']
-        assert [row[0] for row in list(sheet.values)[1:]]==families
+        assert sheet.max_row==1
         sheet.append(['尊界 V800','竞品预告'])
         upload(book)
         expect(page.locator('#error-notice')).to_contain_text('车型不存在')
         sheet.delete_rows(sheet.max_row)
-        own=next(row for row in sheet.iter_rows(min_row=2) if row[0].value=='车型甲')
-        own[1].value='竞品二'
+        sheet.append(['车型甲','竞品二'])
         upload(book)
         expect(dialog).to_contain_text('车型甲')
         page.locator('#cancel').click()
@@ -196,11 +195,13 @@ def check(browser):
         sheet=book['购车权益']
         assert sheet.column_dimensions['F'].hidden
         assert [c.value for c in sheet[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
-        assert [row[0] for row in list(sheet.values)[1:]]==benefit_order
+        assert sheet.max_row==1
         sheet.append(['尊界 V800 2030款','','','','预告权益',''])
         upload(book)
         expect(page.locator('#error-notice')).to_contain_text('车型不存在')
         sheet.delete_rows(sheet.max_row)
+        sheet['A2']='问界 M9 2025款'
+        sheet['A3']='问界 M9 2027款'
         sheet['E2']='质保'
         sheet['E3']='充电'
         upload(book)
@@ -288,7 +289,7 @@ def check(browser):
         page.locator('[data-tab=schedule]').click()
         page.locator('[data-view=benefits]').click()
         bundled=download('template')
-        bundled['车型汇总'].append(['问界 M6 2030款','首发'])
+        bundled['车型与日程'].append(['问界 M6 2030款','首发'])
         bundled['购车权益'].append(['问界 M6 2030款','','','','跨页权益',''])
         bundled['竞品车型'].append(['问界 M6','跨页竞品'])
         upload(bundled)

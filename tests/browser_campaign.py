@@ -62,6 +62,9 @@ def legacy_file(model):
     summary['X2'], summary['Y2'], summary['AA2'] = 91, .59, .46
     curve = book['小转大进度']
     d1 = next(cell.column for cell in curve[1] if cell.value == 'D1')
+    # A legacy sheet had a separate rate block below the quantity block.
+    curve.append([cell.value for cell in curve[1]])
+    curve.append([model])
     curve.cell(curve.max_row, d1).value = '=1/0'
     history = book.create_sheet('小订进度')
     for value in (63, .37):
@@ -140,8 +143,8 @@ def check_configuration(page):
     ready(page)
     expect(page.locator('[name=sheets], [name=dateFrom]')).to_have_count(0)
     sheets = download(page)
-    assert set(sheets) == {'车型汇总','竞品车型','购车权益'}
-    headers, row = sheets['车型汇总']
+    assert set(sheets) == {'车型与日程','竞品车型','购车权益'}
+    headers, row = sheets['车型与日程']
     assert list(headers) == SUMMARY_FIELDS[:14]
     assert headers[5] == '小订发布时段' and row[5] == '晚上'
     assert row[2] == '中大型' and row[12] == 3
@@ -261,13 +264,13 @@ def check_reporting(page):
     ready(page)
     expect(page.locator('[name=sheets]')).to_have_count(6)
     complete = download(page)
-    assert len(complete) == 7 and '大定进度' in complete
-    assert '小订进度' not in complete and '小订by天' in complete
-    headers, row = complete['车型汇总']
+    assert len(complete) == 6 and '大定进度' not in complete
+    assert '小订进度' in complete and '小订by天' not in complete
+    headers, row = complete['阶段汇总']
     result = dict(zip(headers, row))
-    assert (result['小订待转单'], result['小订待转单占比'], result['净大定率']) == (91, .59, .46)
+    assert '小订待转单' not in result and result['净大定率']==.46
     curve = complete['小转大进度']
-    assert abs(curve[-1][curve[0].index('D1')] - 8 / 60) < 1e-12
+    assert curve[-1][curve[0].index('D1')] == 8
     page.locator('#export').click()
     ready(page)
     for box in page.locator('[name=sheets]').all():
@@ -278,10 +281,10 @@ def check_reporting(page):
     page.locator('#dialog summary').click()
     page.get_by_role('checkbox', name='纯电版').check()
     sheets = download(page)
-    assert list(sheets) == ['小订by天']
-    entries = sheets['小订by天']
+    assert list(sheets) == ['小订进度']
+    entries = sheets['小订进度']
     assert any(16 in row for row in entries)
-    assert any('2026-11-02' in str(cell) for row in entries for cell in row)
+    assert 'D2' in entries[0]
     assert all('2026-11-01' not in str(cell) for row in entries for cell in row)
 
 
@@ -704,15 +707,15 @@ def check_review_backfill(browser):
         page.locator('#export').click()
         expect(page.locator('[name=sheets]')).to_have_count(6)
         source = page.locator('[name=source]')
-        daily = page.get_by_role('checkbox', name='小订by天', exact=True)
+        daily = page.get_by_role('checkbox', name='小订进度', exact=True)
         daily.uncheck()
         for version in ('draft', 'published'):
             source.select_option(version)
-            expect(page.get_by_role('checkbox', name='小订进度', exact=True)).to_have_count(0)
+            expect(daily).not_to_be_checked()
             expect(page.get_by_role('checkbox', name='大定进度', exact=True)).to_have_count(0)
             expect(page.get_by_role('checkbox', name='直接大定进度', exact=True)).to_be_checked()
             expect(daily).not_to_be_checked()
-        assert set(download(page)) == {'车型汇总', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度'}
+        assert set(download(page)) == {'阶段汇总', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度'}
         page.close()
 
 
@@ -726,13 +729,13 @@ def check_module_imports(browser):
         book = load_workbook(BytesIO(Path(received.value.path()).read_bytes()))
         try:
             if reporting:
-                assert book.active.title == '车型汇总'
-                assert set(book.sheetnames) == {'车型汇总','小订by天','小订期退订进度','小转大进度','直接大定进度','首销期退订进度'}
-                for title in set(book.sheetnames) - {'车型汇总'}:
+                assert book.active.title == '阶段汇总'
+                assert set(book.sheetnames) == {'阶段汇总','小订进度','小订期退订进度','小转大进度','直接大定进度','首销期退订进度'}
+                for title in set(book.sheetnames) - {'阶段汇总'}:
                     headers = [cell.value for cell in book[title][1]]
                     assert headers[:5] == ['代际名','二级代际名','D1','D2','D3']
-                assert book[sheet]['A2'].value == '导入车型'
-                assert book[sheet]['A3'].value == '另一车型'
+                assert book[sheet]['A2'].value is None
+                assert book[sheet]['A3'].value is None
                 assert book[sheet]['C2'].value is None
             for address, value in values.items():
                 book[sheet][address] = value
@@ -763,8 +766,8 @@ def check_module_imports(browser):
         upload(page, raw)
         page.locator('#cancel').click()
         expect(page.locator('#content')).not_to_contain_text('导入车型')
-        schedule_template = '车型资料-导入模板.xlsx'
-        raw = filled_template(page, schedule_template, '车型汇总', {
+        schedule_template = '车型资料.xlsx'
+        raw = filled_template(page, schedule_template, '车型与日程', {
             'A2':'导入车型', 'C2':'模板档位', 'I2':date(2026,11,26),
             'A3':'另一车型', 'B3':'首发', 'I3':date(2026,11,30)})
         upload(page, raw, schedule_template)
@@ -776,9 +779,9 @@ def check_module_imports(browser):
         raw = export_workbook(data, {'sheets':['小订by天'],'dateFrom':'2026-11-26'})
         upload(page, raw, expected_error='D1')
         expect(page.get_by_role('heading',name='导入预览')).to_have_count(0)
-        reporting_template = '小订首销填报-导入模板.xlsx'
-        raw = filled_template(page, reporting_template, '小订by天',
-                              {'C2':0, 'D3':3}, reporting=True)
+        reporting_template = '小订首销填报.xlsx'
+        raw = filled_template(page, reporting_template, '小订进度',
+                              {'A2':'导入车型','C2':0, 'A3':'另一车型','B3':'首发','D3':3}, reporting=True)
         upload(page, raw, reporting_template)
         confirm(page)
         # The reporting import previews against the unsaved stage and can be undone separately.
@@ -932,6 +935,7 @@ def check_running_previous_backend(browser):
         page = browser.new_page()
         page.route('**/api/session', lambda route: route.fulfill(
             status=404, content_type='application/json', body='{"error":"unknown endpoint"}'))
+        page.route('**/api/state', lambda route: route.fulfill(json={'csrf':'legacy-readonly-session'}))
         exports = []
         page.on('request', lambda request: exports.append(request.url) if request.url.endswith('/campaign/export') else None)
         page.goto(url)
