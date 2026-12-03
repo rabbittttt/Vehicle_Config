@@ -158,7 +158,7 @@ def check_configuration(page):
 def check_summary_layout(page):
     priority = page.locator('#report-priority').bounding_box()
     batch = action(page, 'batch').bounding_box()
-    assert priority and batch and priority['x'] >= batch['x'] + batch['width']
+    assert priority and batch and batch['x'] >= priority['x'] + priority['width']
     assert priority['y'] < batch['y'] + batch['height'] and batch['y'] < priority['y'] + priority['height']
     assert page.locator('.campaign-totals thead .review-heading').evaluate_all('''headings =>
         headings.length && headings.every(heading => {

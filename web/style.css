@@ -138,7 +138,7 @@ textarea{font:inherit;background:var(--surface);resize:vertical;border:1px solid
 .view-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:6px 18px;border-bottom:1px solid var(--border)}
 #report-priority{margin:0 0 0 auto;text-align:right;line-height:1.5;font-size:var(--type-note)}
 .view-toolbar:has([data-view=businessTotals]){flex-wrap:nowrap}
-.view-toolbar:has([data-view=businessTotals]) #actions{flex-shrink:0}
+.view-toolbar:has([data-view=businessTotals]) #actions{flex-shrink:0;margin-inline-start:0}
 header:not(:has([data-tab="reporting"][aria-current="page"])) + main #report-priority{display:none}
 .view-toolbar:has(> .view-tabs[hidden]):has(> #actions:empty){display:none}
 .view-tabs{display:flex;gap:4px;max-width:100%;min-width:0;overflow-x:auto;padding:4px;scrollbar-width:thin}
@@ -782,7 +782,6 @@ footer #error-notice {
 @media (max-width:1100px) {
   .view-toolbar:has([data-view=businessTotals]):has(#actions:not(:empty)) { flex-wrap:wrap; }
   .view-toolbar:has(#actions:not(:empty)) .view-tabs:has([data-view=businessTotals]) { flex-basis:100%; }
-  .view-toolbar:has([data-view=businessTotals]) #actions { margin-inline-start:0; }
   #report-priority { flex:1 1 0; }
   .view-toolbar:has([data-view=businessTotals]):has(#actions:empty) .view-tabs { flex:2 1 0; }
 }
