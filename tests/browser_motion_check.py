@@ -191,7 +191,7 @@ def main():
             modal = page.evaluate("""async () => {
                 const frames=[], dialog=document.querySelector('dialog');
                 const tick=()=>new Promise(requestAnimationFrame);
-                const trigger=document.querySelector('[data-campaign-action="report-add"]');
+                const trigger=document.querySelector('.report-actions button');
                 let last=await tick();
                 for(let n=0;n<72;n++){
                     const frame=await tick();

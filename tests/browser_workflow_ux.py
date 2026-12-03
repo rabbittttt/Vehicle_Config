@@ -74,7 +74,7 @@ def test_editor(browser):
         expect(page.locator("#import")).to_have_attribute("title", "导入车型资料（Excel）")
         switch_view(page, "reporting", "dailyOrders")
         expect(page.locator('[data-campaign-action=batch]')).to_be_visible()
-        expect(page.locator('.report-matrix tr[data-model="未保存车型甲"] [data-campaign-action=report-add]')).to_be_visible()
+        expect(page.locator('.report-matrix tr[data-model="未保存车型甲"] [data-campaign-action=report-entry]')).to_be_visible()
         expect(page.locator("#export")).to_have_accessible_name("导出小订首销填报（Excel）")
         excel_captions = page.locator("#template span, #import span, #export span")
 

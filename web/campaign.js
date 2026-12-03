@@ -527,9 +527,15 @@ const campaignEditor = (() => {
       const attrs = `class="link" data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}"`;
       const actions = [];
       const missingStart=progressName===dailyName && !stage.start;
-      if (!readonly && stage.hasSummary && acceptsMetric(stage) && !missingStart && entries.length<=1) actions.push(action('report-add','填报',attrs));
-      if (progressName!==dailyName) entries.forEach((entry,n)=>actions.push(action('report-detail',entries.length>1?'明细 '+(n+1):'明细',`${attrs} data-row="${entry.row}"`)));
-      else if ((!missingStart && entries.length) || (stage.noSmallOrders && stage.observed.has(dailyName))) actions.push(action('report-detail','明细',attrs));
+      const editable=!readonly && acceptsMetric(stage);
+      const label=editable?'修改':'查看';
+      if (progressName!==dailyName && entries.length) {
+        entries.forEach((entry,n)=>actions.push(action('report-detail',entries.length>1?label+' '+(n+1):label,`${attrs} data-row="${entry.row}"`)));
+      } else if (progressName===dailyName && stage.observed.has(dailyName) && (!missingStart || stage.noSmallOrders)) {
+        actions.push(action('report-detail',label,attrs));
+      } else if (editable && stage.hasSummary && !missingStart && entries.length<=1) {
+        actions.push(action('report-entry',label,attrs));
+      }
       const issue=missingStart && !stage.noSmallOrders?'<small>请核对小订开始日期</small>':'';
       return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,issue)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
     }).join('');
@@ -1044,7 +1050,7 @@ const campaignEditor = (() => {
     const inputs = `<label>日序<input type="number" name="day" min="1" step="1" ${target.key?'readonly':''} required></label><label>${amountName}<input name="amount" type="number" min="0" step="1"></label>`;
     let sourceCell=null;
     const storageKey=raw=>daily?offsetDate(stage.start,Number(raw.slice(1))-1):raw;
-    modal('填报 · '+title,`<form class="form campaign-form">${stageSelect(target)}${inputs}</form>`,async values=>{
+    modal('修改 · '+title,`<form class="form campaign-form">${stageSelect(target)}${inputs}</form>`,async values=>{
       lastModel=values.get('stage');
       const [model,secondary]=JSON.parse(lastModel);
       const raw=String(values.get('amount')).trim();
@@ -1155,7 +1161,7 @@ const campaignEditor = (() => {
     }
     if(kind==='order-analysis') return previewOrderAnalysis();
     if(kind==='batch' && pasteTable) return batchForm();
-    if(kind==='report-cell'||kind==='report-add')return entryForm(target);
+    if(kind==='report-cell'||kind==='report-entry')return entryForm(target);
   }
   function downloadTemplate() {
     const source=saved.publishedRevision?'published':'draft';
