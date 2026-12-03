@@ -1045,6 +1045,22 @@ def check_running_previous_backend(browser):
         page.close()
 
 
+def check_table_scroll(page, table_headers=True):
+    grid = page.locator('#content .scroll')
+    header = page.locator('body > header')
+    tabs = page.locator('.view-toolbar')
+    pinned = [header, tabs]
+    if table_headers:
+        pinned.append(grid.locator('thead th').first)
+    before = [item.bounding_box()['y'] for item in pinned]
+    grid.hover()
+    page.mouse.wheel(0, 420)
+    expect(grid).not_to_have_js_property('scrollTop', 0, timeout=3000)
+    assert [item.bounding_box()['y'] for item in pinned] == before
+    assert page.evaluate('window.scrollY') == 0
+    grid.evaluate('el => el.scrollTop = 0')
+
+
 def check_release_order(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         stages = [('待定车型', '', None), ('双阶段车型', '旧阶段', '2025-12-01')]
@@ -1057,6 +1073,15 @@ def check_release_order(browser):
         page = browser.new_page()
         page.goto(url)
         ready(page)
+        for width, height in [(1360, 800), (390, 750), (920, 500)]:
+            page.set_viewport_size({'width':width, 'height':height})
+            tab(page, 'schedule')
+            check_table_scroll(page, table_headers=width>700)
+            tab(page, 'reporting')
+            for subview in ('businessTotals','dailyOrders'):
+                view(page, subview)
+                check_table_scroll(page)
+        tab(page, 'schedule')
         first = page.locator('#content tbody tr').first
         expect(first).to_contain_text('新阶段')
         first.get_by_role('button', name='编辑').click()

@@ -748,20 +748,14 @@ footer #error-notice {
   font-weight:400; line-height:1.4; color:var(--muted); background:var(--neutral-bg);
 }
 .review-mode.manual { color:var(--accent-text); background:var(--selected); }
-@media (min-height:600px) {
-  body:has(.report-matrix) { display:flex; flex-direction:column; height:100dvh; }
-  body:has(.report-matrix) > header,.panel:has(.report-matrix) > :is(.view-toolbar,.results-summary) { flex:none; }
-  body:has(.report-matrix) > footer { position:static; flex:none; }
-  main:has(.report-matrix) { display:flex; flex-direction:column; flex:1; min-height:0; padding-bottom:var(--dashboard-gap); }
-  .panel:has(.report-matrix),#content:has(.report-matrix) { display:flex; flex-direction:column; min-height:0; }
-  #content > .report-matrix { min-height:0; max-height:none; }
-}
-@media (max-height:599px) {
-  body:has(.report-matrix) > footer { position:static; }
-  main:has(.report-matrix) { padding-bottom:var(--dashboard-gap); }
-  #content > .report-matrix { max-height:none; }
-  #content > .report-timeline { max-height:max(13rem,68dvh); }
-}
+body { display:flex; flex-direction:column; height:100dvh; }
+body > header, .panel > :is(.view-toolbar,.results-summary) { flex:none; }
+body > footer { position:static; flex:none; }
+main { display:flex; flex-direction:column; flex:1; min-height:0; padding-bottom:var(--dashboard-gap); }
+main > .panel, #content, .schedule-list { display:flex; flex-direction:column; min-height:0; }
+#content { overflow:auto; }
+#content .scroll { min-height:0; overscroll-behavior:contain; }
+#content > .report-matrix { max-height:none; }
 @media (hover:hover) {
   .report-matrix tbody tr:hover > :is(th,td) { background:var(--row-hover); }
   .report-matrix .report-value:hover { background:var(--selected); color:var(--accent-text); }
