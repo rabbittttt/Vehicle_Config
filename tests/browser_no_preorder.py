@@ -75,7 +75,7 @@ def check(browser):
         view(page, 'businessTotals')
         report_row(page, '直接首销').get_by_role('button', name='核对').click()
         expect(page.get_by_label('总小订', exact=True)).to_have_count(0)
-        expect(page.get_by_label('首销期净大定', exact=True)).to_be_visible()
+        expect(page.get_by_label('首销期留存大定', exact=True)).to_be_visible()
         page.locator('#cancel').click()
 
         tab(page, 'schedule')

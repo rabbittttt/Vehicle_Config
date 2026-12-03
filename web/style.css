@@ -657,6 +657,13 @@ footer #error-notice {
 .campaign-table th:first-child,.campaign-table td:first-child { position:sticky;left:0;z-index:1;background:var(--surface); }
 .campaign-table th:first-child { background:var(--table-head); }
 .campaign-table td { font-variant-numeric:tabular-nums; }
+.order-analysis-preview > p:first-child { margin-top:0; color:var(--muted); }
+.order-analysis-preview .scroll { max-height:43vh; }
+.order-analysis-preview th { position:sticky; top:0; z-index:1; }
+.order-analysis-preview :is(th,td) { padding:8px 12px; }
+.order-analysis-preview td { font-variant-numeric:tabular-nums; }
+.order-analysis-preview td:last-child { min-width:12em; white-space:normal; overflow-wrap:anywhere; }
+.order-analysis-preview .pagination { margin-top:8px; }
 .campaign-form output { display:block;min-height:38px;padding:8px 0;color:var(--muted); }
 .benefit-versions { margin:0; padding:0; border:0; }
 .benefit-versions legend { padding:0; font-size:13px; }

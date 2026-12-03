@@ -1,0 +1,178 @@
+import unittest
+from unittest.mock import patch
+
+from campaign_order_fill import build_order_preview
+from stage_workbook import CONVERTED, DAILY, DIRECT, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook
+
+
+def schedule(model='甲', secondary='', small=('2026-01-01', '2026-01-02'),
+             launch=('2026-01-02', '2026-01-03')):
+    return [model, secondary, *([None] * 6), *small, *launch]
+
+
+def workbook(*stages):
+    data = empty_workbook()
+    data['sheets'][0]['rows'].extend(stages)
+    return data
+
+
+def days(**metrics):
+    facts = {}
+    for metric, amounts in metrics.items():
+        for n, value in enumerate(amounts, 1):
+            if value is not None:
+                stamp = f'2026-01-{n:02d}'
+                facts.setdefault(stamp, {})[metric] = {'value':value, 'source':metric + ' ' + stamp}
+    return facts
+
+
+def preview(data, facts, today='2026-01-05', scope=None):
+    with patch('campaign_order_fill.load_order_facts', return_value=(facts, [])) as load:
+        result = build_order_preview(data['sheets'], '.', today, scope)
+    return result['rows'], load
+
+
+class OrderPreviewTests(unittest.TestCase):
+    def test_five_curves_keep_zero_and_split_stages_by_actual_date(self):
+        data = workbook(schedule())
+        facts = {'甲':days(small=[4, 0, 15], small_cancel=[1, 2, 3], converted=[9, 1, 2],
+                          direct=[9, 3, 4], net=[9, 1, 0], lock=[9, 0, 0])}
+        rows, _ = preview(data, facts)
+        self.assertTrue(all('edit' in r for r in rows))
+        edits = [r['edit'] for r in rows]
+        updated = apply_edits(data, edits)
+        summary = updated['sheets'][0]['rows'][1]
+        self.assertEqual([summary[c-1] for c in (16, 17, 19, 20, 22, 26, 28)],
+                         [4, 3, 10, 7, 6, 1, 0])
+        values = {(r['sheet'], r['day']):r['after'] for r in rows if 'day' in r}
+        self.assertEqual(values[('小订期退订进度', 2)], 2)
+        self.assertEqual(values[('首销期退订进度', 1)], 2)
+        self.assertEqual(values[(CONVERTED, 1)], 1)
+        self.assertEqual(values[(DIRECT, 1)], 3)
+        self.assertEqual(values[(DAILY, 2)], 0)
+        self.assertEqual(preview(updated, facts)[0], [])
+
+    def test_as_of_does_not_write_today_future_or_partial_totals(self):
+        data = workbook(schedule())
+        facts = {'甲':days(small=[1, 9, 8], small_cancel=[0, 1, 1], converted=[None, 1, 7],
+                          cumulative_cancel=[None, 1, 2], direct=[None, 0, 2])}
+        rows, _ = preview(data, facts, '2026-01-02')
+        self.assertTrue(any(r.get('partial') and r['after'] == 9 for r in rows))
+        self.assertTrue(all('edit' not in r for r in rows if r.get('partial') or r.get('stageTotal')))
+        self.assertFalse(any(r.get('date') == '2026-01-03' for r in rows if not r.get('stageTotal')))
+        self.assertEqual({r.get('date') for r in rows if 'edit' in r}, {'2026-01-01'})
+
+    def test_single_stage_uses_exact_terminal_cancellation_not_later_or_prior_totals(self):
+        data = workbook(schedule())
+        facts = {'甲':days(small_cancel=[1, None, None], cumulative_cancel=[None, 2, 3, 88], net=[None, 0, None])}
+        rows, _ = preview(data, facts)
+        amounts = {r['field']:r for r in rows if r.get('stageTotal')}
+        self.assertEqual(amounts['小订后退定']['after'], 3)
+        self.assertNotIn('edit', amounts['首销期净大定'])
+        del facts['甲']['2026-01-03']['cumulative_cancel']
+        rows, _ = preview(data, facts)
+        self.assertFalse(any(r['field'] == '小订后退定' and 'edit' in r for r in rows))
+
+    def test_scope_checks_same_model_peers_and_sums_nonoverlapping_stages_separately(self):
+        data = workbook(schedule(secondary='一期'), schedule(secondary='二期', small=('2026-01-03','2026-01-04'),
+                        launch=('2026-01-03','2026-01-04')), schedule('乙'))
+        facts = {'甲':days(small=[1, 2, 3, 4], small_cancel=[0, 0, 7, 1], direct=[None, 2, 99, 4],
+                          cumulative_cancel=[None, None, 7, 8], net=[None, 2, 7, 4])}
+        scope = {('甲', '二期')}
+        rows, load = preview(data, facts, scope=scope)
+        load.assert_called_once_with('.', {'甲', '二期'})
+        self.assertTrue(all((r['model'], r['secondary']) in scope for r in rows))
+        self.assertTrue(any(r.get('reason', '').startswith('同一代际') for r in rows))
+        self.assertFalse(any(r['sheet'] == DIRECT and r.get('after') == 99 for r in rows))
+        self.assertFalse(any(r.get('stageTotal') and 'edit' in r for r in rows))
+        data['sheets'][0]['rows'][1][11] = '2026-01-02'
+        rows, _ = preview(data, facts, scope=scope)
+        amounts = {r['field']:r['after'] for r in rows if r.get('stageTotal')}
+        self.assertEqual(amounts['首销期净大定'], 11)
+        facts['甲']['2026-01-04']['cumulative_cancel']['value'] = 100
+        rows, _ = preview(data, facts, scope=scope)
+        self.assertEqual(next(r['after'] for r in rows if r['field'] == '小订后退定'), 8)
+
+    def test_no_preorder_duplicates_and_empty_scope(self):
+        data = workbook(schedule(small=('NA', 'NA')), schedule('乙'), schedule('乙'))
+        facts = {'甲':days(small=[2], direct=[1, 2, 3], small_cancel=[1, 2, 3])}
+        rows, _ = preview(data, facts)
+        self.assertEqual({r['field'] for r in rows if r['model']=='甲'},
+                         {'直接大定量', '首销期锁单', '首销期净大定'})
+        self.assertEqual([r['reason'] for r in rows if r['model']=='乙'], ['车型与日程存在同名重复阶段'])
+        rows, load = preview(data, facts, scope=set())
+        self.assertEqual(rows, [])
+        load.assert_not_called()
+
+    def test_historical_d1_retained_and_does_not_extend_beyond_last_record(self):
+        data = workbook()
+        daily = data['sheets'][1]
+        daily['rows'] = [[PRIMARY, SECONDARY, '2026-01-01', '2026-01-02', '2026-01-03'],
+                         ['甲', None, None, None, 5]]
+        daily['historicalDayStarts'] = [['甲', '', '2026-01-01']]
+        facts = {'甲':days(small=[1, 2, 5, 8], converted=[None, 2])}
+        rows, _ = preview(data, facts)
+        self.assertEqual([(r['sheet'],r['day'],r['after']) for r in rows], [(DAILY,1,1),(DAILY,2,2)])
+
+    def test_apply_existing_addresses_before_any_logical_edit_can_insert_columns(self):
+        data = workbook(schedule(), schedule('乙'))
+        daily = data['sheets'][1]
+        daily['rows'] = [[PRIMARY, '2026-01-02', SECONDARY], ['甲', 8], ['乙', 8]]
+        facts = {m:days(small=[100, 0]) for m in ('甲', '乙')}
+        rows, _ = preview(data, facts)
+        edits = [r['edit'] for r in rows if 'edit' in r]
+        actual = apply_edits(data, edits)['sheets'][1]['rows']
+        self.assertEqual(actual,[ [PRIMARY, '2026-01-01', '2026-01-02', SECONDARY], ['甲', 100, 0], ['乙', 100, 0]])
+
+    def test_exact_secondary_has_priority_and_owns_overlapping_dates(self):
+        data = workbook(schedule('甲', '甲初版'), schedule('甲', '甲改款', launch=('2026-01-03','2026-01-04')))
+        facts = {'甲':days(direct=[None, 11, 22, 33], small=[2, 8]),
+                 '甲初版':days(direct=[None, 0, 4], small=[9])}
+        rows, load = preview(data, facts, scope={('甲', '甲初版')})
+        load.assert_called_once_with('.', {'甲', '甲初版'})
+        self.assertEqual([(r['day'],r['after']) for r in rows if r['sheet'] == DIRECT and 'edit' in r],
+                         [(1,0),(2,4)])
+        self.assertEqual([(r['day'],r['after']) for r in rows if r['sheet'] == DAILY and 'edit' in r],[(1,9)])
+        facts['甲初版'] = days(direct=[None, None, 0])
+        rows, _ = preview(data, facts, scope={('甲', '甲初版')})
+        self.assertEqual([(r['day'],r['after']) for r in rows if r['sheet'] == DIRECT and 'edit' in r],
+                         [(1,11),(2,0)])
+
+    def test_ambiguous_stage_name_and_hidden_primary_cannot_claim_their_report(self):
+        for other in (schedule('乙','改款'), schedule('改款'), schedule('改 款')):
+            with self.subTest(other=other[:2]):
+                data = workbook(schedule('甲', '改款'), other)
+                facts = {'改款':days(direct=[None, 1, 2]), '甲':days(direct=[None, 3, 4])}
+                rows, load = preview(data, facts, scope={('甲','改款')})
+                load.assert_called_once_with('.', {'甲'})
+                self.assertEqual([r['after'] for r in rows if r.get('edit') and r['sheet'] == DIRECT], [3,4])
+                self.assertTrue(any(r['field']=='报表归属' for r in rows))
+
+    def test_terminal_net_and_lock_must_start_on_maintained_launch_d1(self):
+        data = workbook(schedule())
+        facts = {'甲':days(cumulative_net=[None, None, 11], cumulative_lock=[None, None, 7])}
+        terminal = facts['甲']['2026-01-03']
+        terminal['cumulative_net']['start'] = '2026-01-01'
+        terminal['cumulative_lock']['start'] = '2026-01-02'
+        rows, _ = preview(data, facts)
+        amounts = {r['field']:r for r in rows if r.get('stageTotal')}
+        self.assertNotIn('edit', amounts['首销期净大定'])
+        self.assertEqual(amounts['首销期锁单']['after'], 7)
+        self.assertEqual(amounts['首销期锁单']['date'], '2026-01-03')
+
+    def test_coverage_includes_unchanged_and_partial_observations_excludes_future_out_of_phase_and_hidden(self):
+        data = workbook(schedule(), schedule('乙'))
+        facts = {'甲':days(small=[3, 8, 99], direct=[None, None, 3, 99]), '乙':days(direct=[None, 10, 7])}
+        data = apply_edits(data,[{'sheet':DAILY,'model':'甲','date':'2026-01-01','value':3}])
+        facts['甲']['2026-01-02']['small']['partial'] = True
+        with patch('campaign_order_fill.load_order_facts', return_value=(facts, [])):
+            result = build_order_preview(data['sheets'], '.', '2026-01-05', {('甲','')})
+            self.assertEqual(result['dataThrough'], '2026-01-03')
+            small = next(r for r in result['rows'] if r.get('partial'))
+            self.assertNotIn('edit', small)
+            self.assertIn('分时', small['reason'])
+            result = build_order_preview(data['sheets'], '.', '2026-01-01', {('甲','')})
+            self.assertEqual(result['dataThrough'], '2026-01-01')
+            del facts['甲']['2026-01-02'], facts['甲']['2026-01-03']['direct']
+            result = build_order_preview(data['sheets'], '.', '2026-01-05', {('甲','')})
+            self.assertEqual(result['dataThrough'], '2026-01-01')

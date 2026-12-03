@@ -1,9 +1,11 @@
 """Browser acceptance for separated configuration, rule and daily reporting views."""
+from datetime import datetime, timedelta, timezone
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import fill_owner, isolated_server, ready
@@ -157,8 +159,10 @@ def check_configuration(page):
 
 def check_summary_layout(page):
     priority = page.locator('#report-priority').bounding_box()
+    fill = action(page, 'order-analysis').bounding_box()
     batch = action(page, 'batch').bounding_box()
-    assert priority and batch and batch['x'] >= priority['x'] + priority['width']
+    assert priority and fill and batch and fill['x'] >= priority['x'] + priority['width']
+    assert batch['x'] >= fill['x'] + fill['width']
     assert priority['y'] < batch['y'] + batch['height'] and batch['y'] < priority['y'] + priority['height']
     assert page.locator('.campaign-totals thead .review-heading').evaluate_all('''headings =>
         headings.length && headings.every(heading => {
@@ -173,7 +177,7 @@ def check_stage_summary(page):
     expect(page.locator('#content')).not_to_contain_text('小订待转单')
     expect(page.locator('#content')).not_to_contain_text('小订转化率')
     check_summary_layout(page)
-    metrics = {SUMMARY_FIELDS[col-1]: '只读' if col in BACKFILLED else '手动填报'
+    metrics = {('首销期留存大定' if col == 26 else SUMMARY_FIELDS[col-1]): '只读' if col in BACKFILLED else '手动填报'
                for col in sorted(BACKFILLED | {22, 26, 28})}
     headings = page.locator('.campaign-totals thead th')
     for i, (metric, mode) in enumerate(metrics.items(), 1):
@@ -199,8 +203,8 @@ def check_stage_summary(page):
     net_rate = rates.locator('div').filter(has=page.get_by_text('净大定率', exact=True))
     expect(net_rate.locator('output')).to_have_text('46%')
     expect(net_rate).to_contain_text('历史值，按数量计算 25%')
-    expect(net_rate).to_contain_text('首销期净大定 40 ÷ 总小订 160')
-    for rate, formula in [('留存大定到锁单率', '首销期锁单 30 ÷ 首销期净大定 40'),
+    expect(net_rate).to_contain_text('首销期留存大定 40 ÷ 总小订 160')
+    for rate, formula in [('留存大定到锁单率', '首销期锁单 30 ÷ 首销期留存大定 40'),
                           ('大定到锁单率', '首销期锁单 30 ÷ 大定量 77')]:
         entry = rates.locator('div').filter(has=page.get_by_text(rate, exact=True))
         expect(entry).to_contain_text(formula)
@@ -215,7 +219,7 @@ def check_stage_summary(page):
     confirm(page)
     expect(page.locator('[data-summary-col="27"]')).to_have_text('32')
     action(page, 'batch').click()
-    expect(dialog.locator('[name=start] option')).to_have_text(['小订后退定', '首销期净大定', '首销期锁单'])
+    expect(dialog.locator('[name=start] option')).to_have_text(['小订后退定', '首销期留存大定', '首销期锁单'])
     dialog.locator('[name=rows]').fill('总小订\n999')
     expect(page.locator('#dialog-error')).to_contain_text('只读')
     expect(page.locator('#confirm')).to_be_disabled()
@@ -633,6 +637,7 @@ def check_readonly(browser):
         expect(action(page, 'report-cell')).to_have_count(0)
         expect(action(page, 'report-add')).to_have_count(0)
         expect(action(page, 'batch')).to_have_count(0)
+        expect(action(page, 'order-analysis')).to_have_count(0)
         action(page, 'report-detail').click()
         expect(page.locator('#dialog')).to_be_visible()
         expect(page.locator('#dialog input[type=number]')).to_have_count(0)
@@ -737,6 +742,12 @@ def check_grid_paste(browser):
         expect(first.locator('[data-summary-col="27"]')).to_have_text('6')
         expect(second.locator('[data-summary-col="25"]')).to_have_text('3')
         expect(second.locator('[data-summary-col="27"]')).to_have_text('0')
+        paste(first.locator('[data-summary-col="25"]'), '首销期留存大定\n9')
+        expect(preview).to_contain_text('首销期留存大定')
+        confirm(page)
+        expect(first.locator('[data-summary-col="25"]')).to_have_text('9')
+        page.locator('#undo').click()
+        expect(first.locator('[data-summary-col="25"]')).to_have_text('8')
         page.locator('#save').click()
         ready(page)
         expect(page.locator('#save')).to_be_disabled()
@@ -748,6 +759,81 @@ def check_grid_paste(browser):
         expect(report_cell(first,'D2')).to_have_text('7')
         expect(report_cell(second,'D2')).to_have_text('4')
         page.close()
+
+
+def check_order_analysis_fill(browser):
+    today = datetime.now(timezone(timedelta(hours=8))).date()
+    start = today - timedelta(days=2)
+    model = '填报车型甲'
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        book = Workbook()
+        ws = book.active
+        ws.title = model + 'by天'
+        for row in [('周期', 'D1', 'D2', 'D3'), ('时间', start, start + timedelta(days=1), today),
+                    ('当日直接大定数量', 8, 0, 18), ('当日小订转大定数量', None, 4, None)]:
+            ws.append(row)
+        book.save(Path(directory) / '鸿蒙智行首销期订单节奏.xlsx')
+        book.close()
+        campaign = CampaignStore(store.root)
+        edits = [dict(sheet='阶段汇总', row=2, col=col, value=value) for col, value in
+                 [(1, model), (2, '首发'), (11, start.isoformat()), (12, today.isoformat())]]
+        edits.extend(dict(sheet='阶段汇总', row=n+3, col=1, value=f'其他车型{n}') for n in range(40))
+        campaign.save(0, edits, '测试')
+        with patch('server.order_reports_directory', return_value=Path(directory)):
+            page = browser.new_page()
+            requests = []
+            page.on('request', lambda r: requests.append(r.post_data_json)
+                    if r.url.endswith('/campaign/order-analysis-preview') else None)
+            page.goto(url)
+            ready(page)
+            revision = campaign.get()['revision']
+            tab(page, 'reporting')
+            button = page.get_by_role('button', name='从订单分析填报')
+            preview = page.get_by_role('dialog', name='从订单分析填报')
+            button.click()
+            expect(preview).to_be_visible()
+            assert len(requests[-1]['scopeStages']) == 41
+            page.locator('#cancel').click()
+            page.locator('#search').fill(model)
+            view(page, 'directOrders')
+            target = report_row(page, model, '首发')
+            report_cell(target, 'D1').click()
+            page.locator('[name=amount]').fill('0')
+            confirm(page)
+            view(page, 'businessTotals')
+            expect(page.locator('#actions button')).to_have_text(['从订单分析填报', '批量粘贴'])
+            button.click()
+            expect(preview).to_be_visible()
+            assert requests[-1]['scopeStages'] == [[model, '首发']]
+            existing = preview.get_by_role('checkbox', name=f'{model} · 首发 · 直接大定量 · D1', exact=False)
+            blank = preview.get_by_role('checkbox', name=f'{model} · 首发 · 直接大定量 · D2', exact=False)
+            expect(existing).not_to_be_checked()
+            expect(blank).to_be_checked()
+            partial = preview.get_by_role('row').filter(has_text='D3')
+            expect(partial).to_contain_text('仅预览')
+            expect(partial.get_by_role('checkbox')).to_have_count(0)
+            expect(preview).to_contain_text('鸿蒙智行首销期订单节奏.xlsx')
+            existing.check()
+            confirm(page)
+            view(page, 'directOrders')
+            expect(report_cell(target, 'D1')).to_have_text('8')
+            expect(report_cell(target, 'D2')).to_have_text('0')
+            expect(report_cell(target, 'D3')).to_have_text('—')
+            view(page, 'conversions')
+            expect(report_cell(target, 'D2')).to_have_text('4')
+            assert campaign.get()['revision'] == revision
+            action(page, 'order-analysis').click()
+            expect(preview).to_be_visible()
+            expect(preview.get_by_role('checkbox')).to_have_count(0)
+            expect(page.locator('#confirm')).to_be_hidden()
+            page.locator('#cancel').click()
+            page.locator('#undo').click()
+            expect(report_cell(target, 'D2')).to_have_text('—')
+            view(page, 'directOrders')
+            expect(report_cell(target, 'D1')).to_have_text('0')
+            expect(report_cell(target, 'D2')).to_have_text('—')
+            expect(page.locator('#save')).to_be_enabled()
+            page.close()
 
 
 def check_review_backfill(browser):
@@ -772,7 +858,7 @@ def check_review_backfill(browser):
         action(page, 'totals').click()
         for label, expected in [('总小订', '12'), ('小订转大定量', '3'), ('直接大定量', '—'), ('大定量', '—')]:
             expect(page.get_by_label(label, exact=True)).to_have_text(expected)
-        for label in ('小订后退定', '首销期净大定', '首销期锁单'):
+        for label in ('小订后退定', '首销期留存大定', '首销期锁单'):
             expect(page.get_by_label(label, exact=True)).to_have_value('')
         page.locator('#cancel').click()
         view(page, 'directOrders')
@@ -1111,6 +1197,7 @@ if __name__ == '__main__':
         check_release_order(browser)
         check_legacy_daily_stage_identity(browser)
         check_grid_paste(browser)
+        check_order_analysis_fill(browser)
         check_review_backfill(browser)
         check_readonly(browser)
         check_module_imports(browser)

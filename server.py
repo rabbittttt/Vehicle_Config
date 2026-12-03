@@ -10,6 +10,7 @@ import profile_excel
 import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
+from campaign_order_fill import build_order_preview
 from stage_workbook import module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
@@ -52,9 +53,7 @@ def import_preview(body, draft, preview, validate, conflict_message):
             raise ValueError(errors[0])
     return {**preview(base, body.get('files')), 'revision': draft['revision']}
 
-def lock_workbook_path(data_dir):
-    if os.environ.get('SOP_SOURCE_DIR'):
-        return (ROOT.parent/'SOP维护'/os.environ['SOP_SOURCE_DIR']).resolve()/product_profiles.LOCK_WORKBOOK
+def order_reports_directory(data_dir):
     if os.environ.get('SHARED_DATA_ROOT'):
         shared = ROOT/os.environ['SHARED_DATA_ROOT']
     elif os.environ.get('PLANHUB_DATA_ROOT'):
@@ -65,9 +64,28 @@ def lock_workbook_path(data_dir):
         shared = data_dir.parent
     else:
         shared = ROOT.parent/'工作台数据'/'shared'
-    if not shared.exists() and not os.environ.get('SHARED_DATA_ROOT'):
+    return shared/'订单汇总'
+
+
+def lock_workbook_path(data_dir):
+    if os.environ.get('SOP_SOURCE_DIR'):
+        return (ROOT.parent/'SOP维护'/os.environ['SOP_SOURCE_DIR']).resolve()/product_profiles.LOCK_WORKBOOK
+    directory = order_reports_directory(data_dir)
+    if not directory.parent.exists() and not os.environ.get('SHARED_DATA_ROOT'):
         return ROOT.parent/'SOP维护'/'input_file'/product_profiles.LOCK_WORKBOOK
-    return shared/'订单汇总'/product_profiles.LOCK_WORKBOOK
+    return directory/product_profiles.LOCK_WORKBOOK
+
+
+def requested_stage_keys(body):
+    if 'scopeStages' not in body:
+        return None
+    pairs = body['scopeStages']
+    if not isinstance(pairs, list) or any(
+        not isinstance(pair, list) or len(pair) != 2 or not all(isinstance(key, str) for key in pair)
+        for pair in pairs
+    ):
+        raise ValueError('所选车型阶段无效，请重新筛选')
+    return {tuple(pair) for pair in pairs}
 
 
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
@@ -186,7 +204,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
-                            '/api/campaign/profile-import-preview','/api/campaign/profile-save','/api/profiles/category-workbook'):
+                            '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview',
+                            '/api/campaign/profile-save','/api/profiles/category-workbook'):
                     limit_mb = 64
                 if size <= 0 or size > limit_mb * 1_000_000:
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
@@ -218,6 +237,11 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.campaign_template()
                     merge_args = dict(merge=body.get('merge') is True,view_token=body.get('viewToken'),
                                       base_sheets=body.get('baseSheets'))
+                    if path=='/api/campaign/order-analysis-preview':
+                        stages = requested_stage_keys(body)
+                        base = campaigns.preview(body['revision'], body.get('edits', []), **merge_args)
+                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages)
+                        return self.send(200, result)
                     if path=='/api/campaign/profile-import-preview':
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
                         return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models']))

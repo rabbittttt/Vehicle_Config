@@ -376,7 +376,7 @@ async function showHistoryDetails(button) {
   const {changes,hasMore}=await api(source+'/history/'+id+'?page='+n);
   const value=v=>Array.isArray(v)?v.filter(x=>x!=null).join('、'):v==null || v===''?'—':v;
   const rows=changes.map(([section,item,action,field,before,after])=>
-    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(field)}</td><td>${esc(value(before))}</td><td>${esc(value(after))}</td></tr>`).join('');
+    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign'?campaignEditor.fieldLabel(field):field)}</td><td>${esc(value(before))}</td><td>${esc(value(after))}</td></tr>`).join('');
   const nav=(p,label,disabled)=>`<button data-history-source="${esc(source)}" data-history-id="${esc(id)}" data-detail-page="${p}" ${disabled?'disabled':''}>${label}</button>`;
   const pages=n>1 || hasMore ? `<div class="pagination">${nav(n-1,'上一页',n===1)}第 ${n} 页${nav(n+1,'下一页',!hasMore)}</div>` : '';
   modal((source==='campaign'?'日程与填报':'车型资料')+' #'+id, rows?

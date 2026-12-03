@@ -1,17 +1,19 @@
 import base64
 import json
 import sqlite3
+import os
 from contextlib import closing
 from datetime import datetime
 from io import BytesIO
 from tempfile import TemporaryDirectory
 from threading import Thread
 import unittest
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
 from pathlib import Path
 from server import make_server
 from stage_workbook import DAILY, PROGRESS_SHEETS, RATIOS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
@@ -47,6 +49,37 @@ class CampaignApiTests(unittest.TestCase):
     def draft(self):
         with urlopen(self.base + 'campaign/state') as response:
             return json.load(response)
+
+    def test_order_analysis_preview_uses_shared_files_and_unsaved_editor_without_saving(self):
+        directory = self.root/'shared'/'订单汇总'
+        directory.mkdir(parents=True)
+        book = Workbook()
+        model = '车型甲'
+        sheet = book.active
+        sheet.title = model + 'by天'
+        sheet.append(['周期', 'D1', 'D2'])
+        sheet.append(['时间', datetime(2020, 1, 1), datetime(2020, 1, 2)])
+        sheet.append(['当日直接大定数量', 12, 0])
+        book.save(directory/'鸿蒙智行首销期订单节奏.xlsx')
+        book.close()
+        edits = [stage_field(2, 1, model), stage_field(2, 11, '2020-01-01'),
+                 stage_field(2, 12, '2020-01-02'),
+                 {'sheet':'直接大定进度', 'model':model, 'secondary':'', 'day':1, 'section':1, 'value':9}]
+        body = {'revision':0, 'merge':True, 'edits':edits, 'scopeStages':[[model, '']]}
+        with patch.dict(os.environ, SHARED_DATA_ROOT=str(directory.parent)):
+            with self.post('order-analysis-preview',body) as response:
+                preview = json.load(response)
+            with self.post('order-analysis-preview',{**body, 'scopeStages':[]}) as response:
+                self.assertFalse(json.load(response)['rows'])
+        values = [r for r in preview['rows'] if r['sheet']=='直接大定进度' and r.get('edit')]
+        self.assertEqual([(r['day'], r['before'], r['after']) for r in values], [(1, 9, 12), (2, None, 0)])
+        self.assertEqual(self.draft()['revision'],0)
+        selected = next(r['edit'] for r in values if r['day']==2)
+        with self.post('save', {**body, 'edits':[*edits, selected], 'owner':'测试'}) as response:
+            state = json.load(response)
+        row = next(s for s in state['sheets'] if s['name']=='直接大定进度')['rows'][1]
+        self.assertEqual(row[1:3], [9, 0])
+        self.assertEqual(state['publishedRevision'], 0)
 
     def test_vehicle_profile_workbook_previews_new_model_and_saves_both_drafts_atomically(self):
         def download(**options):

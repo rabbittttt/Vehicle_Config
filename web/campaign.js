@@ -4,6 +4,7 @@ const campaignEditor = (() => {
   const draftName = '车型日程与填报草稿';
   const summaryName = '阶段汇总';
   const dailyName = '小订进度';
+  const fieldLabel = name => name==='首销期净大定' ? '首销期留存大定' : name;
   const reportMetrics = {
     dailyOrders:dailyName, smallOrderCancellations:'小订期退订进度', conversions:'小转大进度',
     directOrders:'直接大定进度', launchCancellations:'首销期退订进度',
@@ -73,7 +74,7 @@ const campaignEditor = (() => {
   }
   function chooseConflicts(conflicts,previous,owner,profiles) {
     const fields=conflicts.map((item,i)=>{
-      const heading=[item.sheet,item.model,item.secondary,item.field].filter(Boolean).map(esc).join(' · ');
+      const heading=[item.sheet,item.model,item.secondary,fieldLabel(item.field)].filter(Boolean).map(esc).join(' · ');
       const choice=(key,label,value)=>`<label><input type="radio" name="c${i}" value="${key}" required><span>${label}<strong>${esc(conflictValue(value))}</strong></span></label>`;
       if (item.structural) return `<fieldset data-save-conflict><legend>${heading}</legend>
         <p>${esc(conflictValue(item.current))}</p><p class="muted">我的修改　${esc(conflictValue(item.local))}</p>
@@ -152,7 +153,7 @@ const campaignEditor = (() => {
         .filter(([,count])=>count).map(([label,count])=>`${label} ${count} 行`).join('、');
       const details = counts
         ? [counts, sample(stages, change.stageCount, '个车型阶段'),
-           sample(change.fields, change.fieldCount, '个字段')].filter(Boolean).join(' · ')
+           sample(change.fields.map(fieldLabel), change.fieldCount, '个字段')].filter(Boolean).join(' · ')
         : '表结构、行序或计算设置有变更';
       return `<dt>${esc(change.name)}</dt><dd>${details}</dd>`;
     }).join('');
@@ -283,7 +284,7 @@ const campaignEditor = (() => {
   }
   function renderTotals(query) {
     $('#actions').innerHTML = !readonly && !stages().length ? action('new-stage','新增发布日程') : '';
-    const info=sheet(summaryName), labels=info.rows[0];
+    const info=sheet(summaryName), labels=info.rows[0].map(fieldLabel);
     const entries=summaryRows(query,[0,1,...totalColumns]).map(({r,row})=>({
       r,row,model:r[0],secondary:r[1] || '',
     }));
@@ -307,13 +308,13 @@ const campaignEditor = (() => {
       <th scope="col">车型与阶段<span class="report-count">（${entries.length}）</span></th>${headings}<th scope="col">操作</th>
       </tr></thead><tbody>${body}</tbody></table></div>`;
     if (!readonly) {
-      $('#actions').innerHTML=action('batch','批量粘贴');
+      $('#actions').innerHTML=orderAnalysisButton(entries)+action('batch','批量粘贴');
       installPasteTable($('#content .campaign-totals'),visible,'totals',
         {length:totalColumns.length,key:i=>labels[totalColumns[i]],index:key=>totalColumns.findIndex(col=>labels[col]===key)});
     }
   }
   function reviewTotals(info,row,subject) {
-    const labels=info.rows[0], record=info.rows[row-1];
+    const labels=info.rows[0].map(fieldLabel), record=info.rows[row-1];
     const noOrders=noSmallOrders(record);
     const groups=noOrders ? totalsGroups.map(([name,cols])=>[name,cols.filter(i=>!smallOrderTotals.includes(i) || used(record[i]))])
       .filter(([,cols])=>cols.length) : totalsGroups;
@@ -632,6 +633,7 @@ const campaignEditor = (() => {
       matched([stage.model,stage.secondary],query));
     const toolbar = [];
     if (!readonly) {
+      if (stages.length) toolbar.push(orderAnalysisButton(stages));
       if (stages.some(stage=>acceptsMetric(stage) && (!daily || stage.start))) toolbar.push(action('batch','批量粘贴'));
       else if (!index.stageList.some(stage=>stage.hasSummary)) toolbar.push(action('new-stage','新增发布日程'));
     }
@@ -644,6 +646,7 @@ const campaignEditor = (() => {
   function renderView(view,query) {
     stopTimeline?.();
     pasteTable=null;
+    orderAnalysisStages=[];
     if (!ready()) {
       $('#count').textContent = '';
       $('#pagination').innerHTML = $('#actions').innerHTML = '';
@@ -672,7 +675,7 @@ const campaignEditor = (() => {
     const labels = info.rows[head-1];
     const changes = [];
     function control(i) {
-      const field = labels[i]==='小订发布时间' ? '小订发布时段' : String(labels[i]);
+      const field = labels[i]==='小订发布时间' ? '小订发布时段' : String(fieldLabel(labels[i]));
       const computed = isComputed(info,row,i+1);
       const date = dateField(field);
       const number = !date && field!=='二级代际名' && ((info.name===summaryName && i>=12) || (info.name!==summaryName && i>0));
@@ -809,7 +812,7 @@ const campaignEditor = (() => {
   }
   function pasteChange(stage,key,value,axis,sourceRow) {
     if (axis==='totals') {
-      const info=sheet(summaryName), index=info.rows[0].indexOf(key);
+      const info=sheet(summaryName), index=info.rows[0].findIndex(label=>fieldLabel(label)===key);
       if (!totalColumns.includes(index) || lockedTotal(info,stage,index)) throw Error('该汇总格为只读，请核对明细');
       return {change:{sheet:summaryName,row:stage.row,col:index+1,value},previous:stage.r[index],label:key};
     }
@@ -836,8 +839,8 @@ const campaignEditor = (() => {
     const cells=parseClipboardGrid(text);
     const headings=(cells[0] || []).map(item=>item.trim());
     const named=['车型','代际名'].includes(headings[0]);
-    const totals=summary?sheet(summaryName).rows[0]:[];
-    const dataHeads=named?headings.slice(2):headings;
+    const totals=summary?sheet(summaryName).rows[0].map(fieldLabel):[];
+    const dataHeads=(named?headings.slice(2):headings).map(h=>summary?fieldLabel(h):h);
     const keyedHead=!summary && (['第几天','日序'].includes(dataHeads[0]) || (daily && dataHeads[0]==='日期'));
     // Without identity columns a numeric first row is data. Only explicit D1 / 第1天 labels identify a header.
     const dayLabel=named?/^(?:D?\d+|第\d+天)$/i:/^(?:D\d+|第\d+天)$/i;
@@ -884,6 +887,83 @@ const campaignEditor = (() => {
     }
     return {changes:plan,needsStage:!named,needsStart:!explicit && !summaryHead && !dayHead};
   }
+  let orderAnalysisStages=[];
+  function orderAnalysisButton(entries) {
+    const stages=new Map();
+    for (const {model,secondary} of entries) {
+      const pair=[model,secondary];
+      stages.set(JSON.stringify(pair),pair);
+    }
+    orderAnalysisStages=[...stages.values()];
+    return action('order-analysis','从订单分析填报');
+  }
+  async function previewOrderAnalysis() {
+    const scopeStages=orderAnalysisStages;
+    if (!scopeStages.length) return;
+    let preview;
+    await run(async()=>{
+      preview=await draftRequest('campaign/order-analysis-preview',edits,{scopeStages});
+    },'正在读取订单分析…');
+    if (!preview) return;
+
+    const {dataThrough,rows,notes=[]}=preview;
+    const selected=new Set();
+    const writable=row=>row.edit && !row.partial && used(row.after) && row.before!==row.after;
+    rows.forEach((row,i)=>{if (writable(row) && !used(row.before)) selected.add(i);});
+    const hasChanges=rows.some(writable);
+    const pageLength=50, pages=Math.ceil(rows.length/pageLength);
+    let at=0;
+    const notesHtml=notes.length ? `<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>` : '';
+    const paging=pages>1 ? '<div class="pagination"><button type="button" data-prev>上一页</button><span data-page-count></span><button type="button" data-next>下一页</button></div>' : '';
+    const html=`<section class="order-analysis-preview">
+      <p>${scopeStages.length} 个车型阶段${dataThrough?' · 最近数据 '+esc(dataThrough):''}</p>${notesHtml}
+      ${rows.length ? '<div class="scroll"><table><thead><tr><th>选择</th><th>车型与阶段</th><th>填报指标</th><th>当前值</th><th>订单分析值</th><th>核对结果</th></tr></thead><tbody></tbody></table></div>'+paging : '<p>当前范围没有可填报的变更</p>'}</section>`;
+    modal('从订单分析填报',html,hasChanges ? async()=>{
+      // Keep the service's edit order: adding a date can shift physical cell coordinates.
+      const changes=rows.filter((_,i)=>selected.has(i)).map(row=>row.edit);
+      if (!changes.length) return false;
+      await apply(changes);
+      notice('已应用 '+changes.length+' 项填报值');
+    } : null,'应用');
+    if (!hasChanges) $('#cancel').textContent='关闭';
+    const panel=$('#dialog-body .order-analysis-preview');
+    function updateButton() {
+      $('#confirm').textContent=`应用（${selected.size}）`;
+      $('#confirm').disabled=!selected.size;
+    }
+    function renderPage() {
+      const start=at*pageLength;
+      panel.querySelector('tbody').innerHTML=rows.slice(start,start+pageLength).map((row,offset)=>{
+        const i=start+offset, stage=stageLabel(row.model,row.secondary), field=fieldLabel(row.field);
+        const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
+        const label=[stage,field,when].filter(Boolean).join(' · ');
+        const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
+        const status=row.partial?(row.reason || '分时快照')+'，仅预览':row.reason || (writable(row)?(used(row.before)?'已有填报值':'填补空值'):'跳过');
+        return `<tr><td>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
+          <td>${esc(numericText(row.before))}</td><td>${esc(numericText(row.after))}</td>
+          <td>${esc(status)}${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
+      }).join('');
+      if (pages>1) {
+        panel.querySelector('.scroll').scrollTop=0;
+        panel.querySelector('[data-page-count]').textContent=`第 ${at+1} / ${pages} 页`;
+        panel.querySelector('[data-prev]').disabled=at===0;
+        panel.querySelector('[data-next]').disabled=at===pages-1;
+      }
+    }
+    if (rows.length) renderPage();
+    if (pages>1) {
+      panel.querySelector('[data-prev]').onclick=()=>{at--; renderPage();};
+      panel.querySelector('[data-next]').onclick=()=>{at++; renderPage();};
+    }
+    panel.onchange=event=>{
+      if (!event.target.matches('[data-index]')) return;
+      const i=Number(event.target.dataset.index);
+      if (event.target.checked) selected.add(i);
+      else selected.delete(i);
+      updateButton();
+    };
+    updateButton();
+  }
   function applyPaste(plan) {
     // Write physical coordinates before adding any dates or stage rows that could move them.
     const changes=plan.map(item=>item.change);
@@ -910,7 +990,7 @@ const campaignEditor = (() => {
     const selected=lastFocus?.row ?? rows.findIndex(s=>JSON.stringify([s.model,s.secondary])===lastModel);
     const options=rows.map((s,i)=>option(String(i),stageLabel(s.model,s.secondary),String(Math.max(0,selected)))).join('');
     const start=lastFocus?.key || columns.key(0);
-    const manualFields=axis==='totals'?manualTotalColumns.map(col=>sheet(summaryName).rows[0][col]):[];
+    const manualFields=axis==='totals'?manualTotalColumns.map(col=>fieldLabel(sheet(summaryName).rows[0][col])):[];
     const startInput=axis==='totals'?`<select name="start">${manualFields.map(label=>option(label,label,start)).join('')}</select>`:
       `<input name="start" type="text" value="${esc(start)}">`;
     const mode=axis==='totals' || progressName===dailyName?'':'<label>粘贴格式<select name="format"><option value="auto">表格区域</option><option value="pairs">日序＋数量</option></select></label>';
@@ -1057,6 +1137,7 @@ const campaignEditor = (() => {
       const s=sheet(summaryName);
       return rowForm(s,s.rows.length+1,scheduleColumns,'新增车型',scheduleGroups);
     }
+    if(kind==='order-analysis') return previewOrderAnalysis();
     if(kind==='batch' && pasteTable) return batchForm();
     if(kind==='report-cell'||kind==='report-add')return entryForm(target);
   }
@@ -1162,7 +1243,7 @@ const campaignEditor = (() => {
       notice('已恢复导入前的草稿');
     },'恢复草稿');
   }
-  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
+  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),
