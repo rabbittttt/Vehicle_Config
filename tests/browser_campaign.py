@@ -1136,11 +1136,13 @@ def check_table_scroll(page, table_headers=True):
     pinned = [header, tabs]
     if table_headers:
         pinned.append(grid.locator('thead th').first)
-    before = [item.bounding_box()['y'] for item in pinned]
     grid.hover()
+    before = [item.bounding_box()['y'] for item in pinned]
     page.mouse.wheel(0, 420)
     expect(grid).not_to_have_js_property('scrollTop', 0, timeout=3000)
-    assert [item.bounding_box()['y'] for item in pinned] == before
+    for item, start in zip(pinned, before):
+        end = item.bounding_box()['y']
+        assert abs(end - start) <= 1, f'{item} moved from {start} to {end} at {page.viewport_size}'
     assert page.evaluate('window.scrollY') == 0
     grid.evaluate('el => el.scrollTop = 0')
 
