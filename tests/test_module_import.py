@@ -154,10 +154,9 @@ class ModuleImportTests(unittest.TestCase):
         changes = [(SUMMARY,'M2',4), (SUMMARY,'N2','=BROKEN()'), (SUMMARY,'M3','#REF!'),
                    (SUMMARY,'O1','小订期天数'), (SUMMARY,'O3','#DIV/0!')]
         raw = change_export(self.data, {'scope':'schedule'}, changes)
-        self.assert_import_matches_edits(raw,'schedule',[summary_cell(2,13,4)])
+        self.assert_import_matches_edits(raw,'schedule',[])
         bad = change_export(self.data, {'scope':'schedule'}, [(SUMMARY,'M2','#REF!')])
-        with self.assertRaisesRegex(ValueError,'阶段汇总 M2'):
-            module_import_edits(self.data,bad,'schedule')
+        self.assertEqual(module_import_edits(self.data,bad,'schedule'),[])
 
     def test_reporting_daily_rejects_calendar_quantities(self):
         for rows in [
@@ -223,7 +222,7 @@ class ModuleImportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'多条|重复|唯一|冲突'):
             module_import_edits(data,raw,'reporting')
 
-    def test_review_template_preserves_backfill_until_a_different_total_is_entered(self):
+    def test_review_template_import_cannot_override_calculated_quantities(self):
         data = apply_edits(self.data,[summary_cell(2,9,'2026-11-01'),summary_cell(2,10,'2026-11-02')])
         self.assertEqual(data['sheets'][0]['rows'][1][15],14)
         book = load_workbook(BytesIO(module_template('reporting')))
@@ -238,22 +237,20 @@ class ModuleImportTests(unittest.TestCase):
             return module_import_edits(data,out.getvalue(),'reporting')
         self.assertEqual(preview(None),[])
         self.assertEqual(preview(14),[])
-        edits = preview(18)
-        self.assertEqual(edits,[summary_cell(2,16,18)])
-        saved = apply_edits(data,edits)
-        self.assertIn('2:16',saved['sheets'][0]['reportedTotals'])
-        changed = apply_edits(saved,[daily_entry('一期','2026-11-01',9)])
-        self.assertEqual(changed['sheets'][0]['rows'][1][15],18)
+        self.assertEqual(preview(18),[])
+        changed = apply_edits(data,[daily_entry('一期','2026-11-01',9)])
+        self.assertEqual(changed['sheets'][0]['rows'][1][15],15)
 
     def test_no_preorder_stage_cannot_receive_preorder_amounts_through_reporting_import(self):
         data = apply_edits(self.data,[summary_cell(2,9,'NA')])
-        data = apply_edits(data,[summary_cell(2,16,88)])
         self.assertEqual(module_import_edits(data,export_workbook(data,{'sheets':[SUMMARY]}),'reporting'),[])
         for name in ('阶段汇总','小订进度'):
             with self.subTest(name=name):
                 book = load_workbook(BytesIO(module_template('reporting')))
                 sheet = book[name]
-                sheet.append(['测试车型','一期',6])
+                sheet.append(['测试车型','一期'])
+                column = [c.value for c in sheet[1]].index('小订后退定' if name==SUMMARY else 'D1')+1
+                sheet.cell(2,column,6)
                 out = BytesIO()
                 book.save(out)
                 book.close()
@@ -322,12 +319,14 @@ class ModuleImportTests(unittest.TestCase):
             sheet['C1'] = '总小订'
             self.assertEqual(apply_edits(self.data,read()),expected)
             sheet['C2'] = 0
+            self.assertEqual(apply_edits(self.data,read()),expected)
+            sheet['C1'] = '首销期锁单'
             with self.assertRaisesRegex(ValueError,'缺少代际名'):
                 read()
             sheet['D1'], sheet['E1'] = '车型名称','二级代际名'
             sheet['D2'], sheet['E2'] = '测试车型','二期'
             sheet['D3'], sheet['E3'] = '#REF!','忽略行'
-            expected = apply_edits(expected,[summary_cell(3,16,0)])
+            expected = apply_edits(expected,[summary_cell(3,28,0)])
             self.assertEqual(apply_edits(self.data,read()),expected)
         finally:
             book.close()

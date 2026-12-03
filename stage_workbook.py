@@ -447,9 +447,9 @@ def _summary_layout(cells, scope, source):
     ignored = set()
     included_fields = None
     if scope == 'schedule':
-        included_fields = SUMMARY_FIELDS[:14]
+        included_fields = SUMMARY_FIELDS[:12]
     elif scope == 'reporting':
-        included_fields = {PRIMARY, SECONDARY} | {SUMMARY_FIELDS[col-1] for col in REVIEW_COLUMNS}
+        included_fields = {PRIMARY, SECONDARY} | {SUMMARY_FIELDS[col-1] for col in REPORT_INPUTS}
     for j,cell in enumerate(cells):
         field = str(cell.value or '').strip()
         title = _summary_title(cell)
@@ -462,7 +462,7 @@ def _summary_layout(cells, scope, source):
         if title not in SUMMARY_FIELDS:
             raise ValueError(f'{source} {cell.coordinate} 含未识别字段「{field}」，请核对表头')
         idx = SUMMARY_FIELDS.index(title)
-        if idx in mapping.values() and title != '小订开始日期' and not (scope == 'schedule' and idx in (12,13)):
+        if idx in mapping.values() and title != '小订开始日期':
             raise ValueError(f'{source} {cell.coordinate} 重复对应字段「{title}」')
         mapping[j] = idx
     if 0 not in mapping.values():
@@ -557,8 +557,6 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, source, full_import=
         field = SUMMARY_FIELDS[idx]
         if na_dates and field=='小订天数':
             continue  # No duration applies, including stale Excel formula results.
-        if not full_import and col in (13,14) and (row[idx] is not None or col in pending):
-            raise ValueError(f'{source} {cell.coordinate} 重复对应字段「{field}」')
         cache = caches[j]
         kind = _summary_formula(cell.value,col,n,mapping) if cell.data_type=='f' and col in COMPUTED else None
         division_error = col in RATIOS and cache.data_type=='e' and cache.value=='#DIV/0!'
@@ -729,35 +727,28 @@ def _read_detail(name,cells,caches,headers,epoch,columns=None, *, mixed_daily=Fa
     return _trim(row)
 
 
-def _read_summary(row_pairs, epoch, scope, other_sources, schedule_days, source):
+def _read_summary(row_pairs, epoch, scope, other_sources, source):
     head, _ = next(row_pairs, ((), ()))
     result = _sheet(SUMMARY, [SUMMARY_FIELDS.copy()])
     if scope == 'reporting':
-        fields = {SUMMARY_FIELDS[col-1] for col in REVIEW_COLUMNS}
+        fields = {SUMMARY_FIELDS[col-1] for col in REPORT_INPUTS}
         quantities = [j for j,cell in enumerate(head) if _summary_title(cell) in fields]
         if not quantities:
-            if not other_sources:
+            displayed = {SUMMARY_FIELDS[col-1] for col in BACKFILLED.union(RATIOS)}
+            if not other_sources and not any(_summary_title(cell) in displayed for cell in head):
                 raise ValueError('填报导入需要阶段汇总字段或逐日数量工作表')
             return result
         # An accompanying schedule with no reported quantities contributes no stage keys.
         mapping = None
     else:
         mapping, ignored = _summary_layout(head,scope,source)
-    if scope == 'schedule':
-        key_columns = [next(j for j,idx in mapping.items() if idx == field) for field in (0,1)]
-        duration_columns = [(j,idx) for j,idx in mapping.items() if idx in (12,13)]
     for n,(cells,caches) in enumerate(row_pairs,2):
         if scope == 'reporting':
             if not any(j < len(cells) and cells[j].value not in (None,'') for j in quantities):
                 continue
             if mapping is None:
                 mapping, ignored = _summary_layout(head,scope,source)
-        row_ignored = ignored
-        if scope == 'schedule' and duration_columns:
-            key = tuple(str(cells[j].value or '').strip() if j < len(cells) else '' for j in key_columns)
-            writable = (schedule_days or {}).get(key, ())
-            row_ignored = ignored | {j for j,idx in duration_columns if idx not in writable}
-        row,special,zeros = _summary_row(cells,caches,mapping,row_ignored,n,epoch,source,full_import=scope is None)
+        row,special,zeros = _summary_row(cells,caches,mapping,ignored,n,epoch,source,full_import=scope is None)
         result['rows'].append(row)
         result['literalCells'].extend(special)
         if zeros:
@@ -865,7 +856,7 @@ def _report_entries(name, head, row_pairs, first_number, *, mixed_daily=False):
     return entries
 
 
-def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
+def _read_workbook_sheets(path_or_bytes, scope=None):
     if isinstance(path_or_bytes, bytes):
         raw = path_or_bytes
     else:
@@ -899,7 +890,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, schedule_days=None):
             section_headers = {PRIMARY, *HEADER_ALIASES[PRIMARY]} if progress else set()
             row_pairs = batch.worksheet_value_rows(ws, cached_ws, MAX_ROWS, MAX_COLUMNS, MAX_CELLS, section_headers)
             if name == SUMMARY:
-                result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,schedule_days,ws.title))
+                result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,ws.title))
                 if scope is None:
                     for row in result[-1]['rows'][1:]:
                         model, stage = _key(row,1)
@@ -1088,7 +1079,8 @@ def _add_axis(sheet, start, end, label):
 # One-based columns of the review sheet backed by reported quantities.
 PROGRESS_TOTALS = {CONVERTED:17, DIRECT:20}
 BACKFILLED = {16, 17, 19, 20}
-REVIEW_COLUMNS = BACKFILLED | {22, 26, 28}
+REPORT_INPUTS = {22, 26, 28}
+REVIEW_COLUMNS = BACKFILLED | REPORT_INPUTS
 PREORDER_TOTAL_COLUMNS = {16,17,22}
 
 
@@ -1097,8 +1089,7 @@ def _summary_import_edits(target, source, scope):
     for n,row in enumerate(target['rows'][1:],2):
         records.setdefault(_key(row,1),[]).append((n,row))
     next_row = len(target['rows'])+1
-    existing_literals = set(target['literalCells'])
-    columns = range(1,15) if scope=='schedule' else sorted(REVIEW_COLUMNS)
+    columns = range(1,13) if scope=='schedule' else sorted(REPORT_INPUTS)
     seen = set()
     for row in source['rows'][1:]:
         if not row:
@@ -1120,8 +1111,6 @@ def _summary_import_edits(target, source, scope):
                 continue
             if scope=='reporting' and col in PREORDER_TOTAL_COLUMNS and NO_PREORDER in current[8:10]:
                 raise ValueError(f'{key[0]} {key[1]} 为无小订阶段，不能填报「{SUMMARY_FIELDS[col-1]}」')
-            if col in target['computed'] and f'{n}:{col}' not in existing_literals:
-                continue
             yield dict(sheet=SUMMARY,row=n,col=col,value=value)
 
 
@@ -1220,15 +1209,8 @@ def module_import_edits(data, raw_bytes, scope):
     for row in current[SUMMARY]['rows'][1:]:
         key = _key(row,1)
         stages.setdefault(key,[]).append(row)
-    schedule_days = {}
-    if scope == 'schedule':
-        summary = current[SUMMARY]
-        for address in summary['literalCells']:
-            n, col = map(int,address.split(':'))
-            if col in (13,14):
-                schedule_days.setdefault(_key(summary['rows'][n-1],1),set()).add(col-1)
     fixed, additions = [], []
-    for source in _read_workbook_sheets(raw_bytes, scope, schedule_days):
+    for source in _read_workbook_sheets(raw_bytes, scope):
         name = source['name']
         changes = (_summary_import_edits(current[name],source,scope) if name==SUMMARY else
                    _report_import_edits(current[name],source,stages))
@@ -1308,29 +1290,27 @@ def _observed_totals(sheets):
     return totals
 
 
-def _reconcile_totals(sheets, previous, manual):
+def _reconcile_totals(sheets, previous=None):
     summary = sheets[SUMMARY]
     current = _observed_totals(sheets)
+    historical_reports = set(summary.get('reportedTotals', ()))
     if previous is None:
-        previous = current  # On initial backfill, only empty summary cells can change.
+        previous = {}
     for n in previous.keys() | current.keys():
         row = summary['rows'][n-1]
         changed = set()
         before,after = previous.get(n,{}),current.get(n,{})
         for col in before.keys() | after.keys():
-            coord = f'{n}:{col}'
+            historical_reports.discard(f'{n}:{col}')
             value = _get(row,col-1)
-            if coord in manual or (value is not None and value != before.get(col)):
-                # Preserve an independent total even if a later detail edit happens to match it.
-                if value is not None and value == after.get(col) and value != before.get(col):
-                    manual.add(coord)
-                continue
+            # When evidence disappears, clear a formerly calculated total. Historical
+            # totals without a complete source are outside both sets and stay intact.
             if value != after.get(col):
                 _put(row,col-1,after.get(col))
                 changed.add(col)
         _summary_calculate(summary,n,changed)
-    if manual:
-        summary['reportedTotals'] = sorted(manual)
+    if historical_reports:
+        summary['reportedTotals'] = sorted(historical_reports)
     else:
         summary.pop('reportedTotals',None)
 
@@ -1342,6 +1322,8 @@ def prune_progress_data(data):
         name = sheet['name']
         if name not in IMPORT_SHEETS:
             continue
+        if name == SUMMARY and sheet['computed'] != COMPUTED:
+            sheet = {**sheet, 'computed':COMPUTED.copy()}
         if name in PROGRESS_SHEETS:
             rows = sheet['rows']
             head = rows[0]
@@ -1359,8 +1341,7 @@ def prune_progress_data(data):
 def backfill_totals(data):
     data = anchor_historical_days(prune_progress_data(data))
     sheets = {sheet['name']:sheet for sheet in data['sheets']}
-    summary = sheets[SUMMARY]
-    _reconcile_totals(sheets,None,set(summary.get('reportedTotals',[])))
+    _reconcile_totals(sheets)
     return data
 
 
@@ -1439,7 +1420,6 @@ def apply_edits(data, edits, *, observe=None):
         return result
     sheets = {s['name']:s for s in result['sheets']}
     previous = _observed_totals(sheets)
-    manual = set(sheets[SUMMARY].get('reportedTotals',[]))
     schedule_identity_changed = False
     for edit in edits:
         if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or 'value' not in edit:
@@ -1465,7 +1445,7 @@ def apply_edits(data, edits, *, observe=None):
         header = _header(sheet,n)
         if not 1 <= col <= len(header) or header[col-1] is None:
             raise ValueError('请选择有字段名的数据列')
-        if (col in sheet['computed'] and f'{n}:{col}' not in sheet['literalCells']) or (sheet['name']==DAILY and header[col-1]=='合计'):
+        if col in sheet['computed'] or (sheet['name']==SUMMARY and col in BACKFILLED) or (sheet['name']==DAILY and header[col-1]=='合计'):
             raise ValueError('此项由系统计算')
         if n == len(rows)+1:
             rows.append([])
@@ -1494,19 +1474,13 @@ def apply_edits(data, edits, *, observe=None):
         if sheet['name'] == SUMMARY:
             if col in (1,2):
                 schedule_identity_changed = True
-            if col in BACKFILLED:
-                coord = f'{n}:{col}'
-                if _get(rows[n-1],col-1) is None:
-                    manual.discard(coord)
-                else:
-                    manual.add(coord)
             _summary_calculate(sheet,n,{col})
             if before:
                 _update_dependents(sheets,sheet,n,before)
     if schedule_identity_changed:
         result = normalize_daily_identities(result)
         sheets = {sheet['name']:sheet for sheet in result['sheets']}
-    _reconcile_totals(sheets, previous, manual)
+    _reconcile_totals(sheets, previous)
     size = sum(len(row) for s in result['sheets'] for row in s['rows'])
     if size > MAX_CELLS or any(len(s['rows'])>MAX_ROWS for s in result['sheets']):
         raise ValueError('数据表超出大小限制')

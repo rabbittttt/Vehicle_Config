@@ -121,7 +121,7 @@ class CampaignStoreTests(unittest.TestCase):
     def test_legacy_import_reads_daily_counts_and_skips_percentage_errors(self):
         inputs = [('小订期退订进度', '小订结束日退订率', 0, 0), ('小转大进度', '小订转化率', 7, .5),
                   ('直接大定进度', '直接大定占比', 3, .5), ('首销期退订进度', '退订率', 1, .05)]
-        data = self.store.preview(0, self.edits + [edit(16, 20), edit(17, 14), edit(20, 6)])
+        data = self.store.preview(0, self.edits)
         book = load_workbook(BytesIO(export_workbook(data)))
         try:
             for name, rate, count, _ in inputs:
@@ -293,7 +293,8 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(self.store.history_page()['total'], 1)
 
     def test_existing_draft_backfills_without_changing_published_history(self):
-        schedule = [*self.edits, edit(12, '2026-01-09'), edit(16, 20)]
+        schedule = [*self.edits, edit(12, '2026-01-09'), edit(10, '2026-01-01'),
+                    dict(sheet='小订进度', model='测试车型 2026款', date='2026-01-01', value=20)]
         summary_before = self.store.preview(0, schedule)['sheets'][0]
         quantities = [{'sheet': '小转大进度', 'model': '测试车型 2026款', 'day': day, 'value': qty}
                       for day, qty in [(1, 0), (2, 5)]]

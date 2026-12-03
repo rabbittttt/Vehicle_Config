@@ -69,11 +69,12 @@ class CampaignWorkbookTests(unittest.TestCase):
                           {'B2':('n','0.2'),'C2':('n','10')})
         data = import_workbook(raw)
         self.assertIn('2:18',data['sheets'][0]['literalCells'])
-        edited = apply_edits(data,summary(2,**{'16':20}))
+        quantities = [daily('甲', '', '2026-01-01', 20)]
+        edited = apply_edits(data, quantities)
         self.assertEqual(.2,edited['sheets'][0]['rows'][1][17])
         raw = self.legacy(['代际名','小订转化率','总小订','小订转大定量'],
                           ['甲','=D2/C2',10,2],{'B2':('n','0.2')})
-        edited = apply_edits(import_workbook(raw),summary(2,**{'16':20}))
+        edited = apply_edits(import_workbook(raw), quantities)
         self.assertEqual(.1,edited['sheets'][0]['rows'][1][17])
 
     def test_wrapped_canonical_and_legacy_summary_headers(self):
@@ -328,7 +329,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         raw = self.legacy(['代际名','二级代际名','总小订'], ['甲',None,2],configure=archive_only)
         with self.assertRaisesRegex(ValueError,'小订by天.*自然日期'):
             import_workbook(raw)
-        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','9':'2026-06-01','16':2}))
+        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','9':'2026-06-01'}))
         with self.assertRaisesRegex(ValueError,'旧统计页'):
             module_import_edits(current,raw,'reporting')
 
@@ -347,10 +348,9 @@ class CampaignWorkbookTests(unittest.TestCase):
 
         date_header = 'D1'
         raw = self.legacy(['代际名','二级代际名','总小订'],['甲','一期',8],configure=configure)
-        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','2':'一期','9':'2026-06-01'}))
+        current = apply_edits(empty_workbook(),summary(2,**{'1':'甲','2':'一期','9':'2026-06-01','10':'2026-06-01'}))
         edits = module_import_edits(current,raw,'reporting')
-        self.assertEqual(len(edits),2)
-        self.assertEqual({edit['sheet'] for edit in edits},{SUMMARY,DAILY})
+        self.assertEqual([edit['sheet'] for edit in edits],[DAILY])
         self.assertEqual(apply_edits(current,edits)['sheets'][0]['rows'][1][15],8)
 
     def test_daily_percentage_section_is_rejected_as_a_quantity(self):
@@ -430,7 +430,10 @@ class CampaignWorkbookTests(unittest.TestCase):
     def test_inclusive_windows_calculated_and_guarded(self):
         base = empty_workbook()
         edits = summary(2, **{'1':'测试代际', '9':'2024-02-28','10':'2024-03-01',
-                              '11':'2024-03-01','12':'2024-03-01','16':100,'17':30,'22':20})
+                              '11':'2024-03-01','12':'2024-03-01','22':20})
+        edits += [daily('测试代际', '', day, value) for day, value in
+                  [('2024-02-28', 25), ('2024-02-29', 50), ('2024-03-01', 25)]]
+        edits.append(dict(sheet='小转大进度', model='测试代际', day=1, value=30))
         data = apply_edits(base,edits)
         validate_publication(data)
         row = data['sheets'][0]['rows'][1]
@@ -484,7 +487,9 @@ class CampaignWorkbookTests(unittest.TestCase):
             apply_edits(data,[entry(1,1.1)])
 
     def test_preserve_imported_literal_overrides(self):
-        edits = summary(2, **{'1':'测试','16':100,'17':10,'22':25,'19':50,'28':20})
+        edits = summary(2, **{'1':'测试','11':'2026-01-02','12':'2026-01-02','22':25,'28':20})
+        edits += [daily('测试','','2026-01-01',100),
+                  dict(sheet='小转大进度', model='测试', day=1, value=10)]
         base = apply_edits(empty_workbook(),edits)
         book = load_workbook(BytesIO(export_workbook(base)))
         book[SUMMARY]['X1'] = '小订待转单'
@@ -495,7 +500,8 @@ class CampaignWorkbookTests(unittest.TestCase):
         book.save(memory)
         book.close()
         imported = import_workbook(memory.getvalue())
-        edited = apply_edits(imported,summary(2,**{'17':23,'22':32}))
+        edited = apply_edits(imported, [dict(sheet='小转大进度', model='测试', day=1, value=23),
+                                        *summary(2,**{'22':32})])
         self.assertEqual([None,None],edited['sheets'][0]['rows'][1][23:25])
         self.assertEqual(.23,edited['sheets'][0]['rows'][1][17])
 
@@ -546,7 +552,7 @@ class CampaignWorkbookTests(unittest.TestCase):
     def test_daily_counts_drive_progress_rates_and_keep_unknown_distinct(self):
         def observation(sheet, day, value, section=1):
             return {'sheet':sheet,'model':'甲','section':section,'day':day,'value':value}
-        edits = summary(2,**{'1':'甲','19':20,'20':8})
+        edits = summary(2,**{'1':'甲','11':'2026-01-01','12':'2026-01-01'})
         edits += [observation('直接大定进度',1,2),observation('小转大进度',1,8)]
         result = apply_edits(empty_workbook(),edits)
         sheets = {s['name']:s for s in result['sheets']}
@@ -576,8 +582,10 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertEqual(result['sheets'][1]['rows'][1:], [['甲',0,None],['乙',4,None],['合计']])
         self.assertEqual(sheet['rows'][3], ['合计',7,7])
 
-    def test_complete_daily_detail_updates_summary_without_overwriting_separate_total(self):
-        schedule = summary(2,**{'1':'甲','9':'2026-01-01','10':'2026-01-02','17':4,'22':1})
+    def test_complete_daily_detail_updates_summary_and_dependent_rates(self):
+        schedule = summary(2,**{'1':'甲','9':'2026-01-01','10':'2026-01-02',
+                                '11':'2026-01-03','12':'2026-01-03','22':1})
+        schedule.append(dict(sheet='小转大进度', model='甲', day=1, value=4))
         first = daily('甲','','2026-01-01',5)
         second = daily('甲','','2026-01-02',3)
         combined = apply_edits(empty_workbook(),schedule+[first,second])
@@ -588,8 +596,6 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertFalse(any(row[23:25]))
         absent = apply_edits(corrected,[daily('甲','','2026-01-02',None)])
         self.assertIsNone(absent['sheets'][0]['rows'][1][15])
-        external = apply_edits(empty_workbook(),schedule+summary(2,**{'16':100})+[first,second])
-        self.assertEqual(100,external['sheets'][0]['rows'][1][15])
 
 
 if __name__ == '__main__':

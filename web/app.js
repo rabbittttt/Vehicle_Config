@@ -409,16 +409,19 @@ function closeOrKeepEditing() {
   if(discardPrompt){
     $('#dialog-title').textContent=discardPrompt.title;
     $('#confirm').textContent=discardPrompt.confirm;
+    $('#confirm').disabled=discardPrompt.disabled;
     $('#cancel').textContent='取消';
     $('#dialog-body').hidden=$('#dialog-error').hidden=false;
     const focus=discardPrompt.focus;
     discardPrompt=null;
     (focus?.isConnected?focus:$('#dialog-body form input, #dialog-body form select, #dialog-body form textarea'))?.focus();
   }else if(hasFormInput()){
-    discardPrompt={title:$('#dialog-title').textContent, confirm:$('#confirm').textContent, focus:$('#dialog-body form :focus')};
+    discardPrompt={title:$('#dialog-title').textContent, confirm:$('#confirm').textContent,
+      disabled:$('#confirm').disabled, focus:$('#dialog-body form :focus')};
     $('#dialog-title').textContent='放弃尚未应用的输入？';
     $('#dialog-body').hidden=$('#dialog-error').hidden=true;
     $('#confirm').textContent='放弃输入';
+    $('#confirm').disabled=false;
     $('#cancel').textContent='继续编辑';
     $('#cancel').focus();
   }else $('#dialog').close();

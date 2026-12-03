@@ -212,9 +212,11 @@ const campaignEditor = (() => {
     ['锁单',[27]],
   ];
   const backfillColumns = [15,16,18,19];
-  const totalColumns = [...backfillColumns,21,25,27];
+  const manualTotalColumns = [21,25,27];
+  const totalColumns = [...backfillColumns,...manualTotalColumns];
   const computedCoordinates = new WeakMap();
   function isComputed(info,row,col) {
+    if (info.name===summaryName) return info.computed.includes(col) || backfillColumns.includes(col-1);
     if (!computedCoordinates.has(info)) computedCoordinates.set(info,{
       derived:new Set(info.derivedCells),literal:new Set(info.literalCells),
     });
@@ -225,16 +227,17 @@ const campaignEditor = (() => {
   const lockedTotal=(info,stage,col)=>isComputed(info,stage.row,col+1) || (noSmallOrders(stage.r) && smallOrderTotals.includes(col));
   function reviewHeading(label,index,noteId='') {
     const manual = !backfillColumns.includes(index);
-    const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'可自动回填'}</span>`;
+    const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'只读'}</span>`;
     return `<span class="review-heading">${esc(label)}${note}</span>`;
   }
   // Zero-based summary columns: ratio, numerator, denominator.
   const reviewRates = [[17,16,15],[20,19,18],[22,21,15],[26,25,15],[28,27,25],[29,27,18]];
   function summaryRows(query, columns) {
     const info = sheet(summaryName);
-    return info.rows.map((r,i)=>({r,row:i+1})).slice(1)
+    return info.rows.map((r,i)=>({r,row:i+1,release:dateKey(r[10])})).slice(1)
       .filter(({r})=>r[0] && matchesModelAndYear(r[0],r[1]) &&
-        (matched(columns.map(index=>r[index]),query) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))));
+        (matched(columns.map(index=>r[index]),query) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
+      .sort(byRelease);
   }
   function stageLabel(primary,secondary) {
     return secondary && !String(secondary).startsWith(primary) ? primary+' · '+secondary : secondary || primary;
@@ -281,25 +284,19 @@ const campaignEditor = (() => {
   function renderTotals(query) {
     $('#actions').innerHTML = !readonly && !stages().length ? action('new-stage','新增发布日程') : '';
     const info=sheet(summaryName), labels=info.rows[0];
-    const models=new Map();
-    for(const {r,row} of summaryRows(query,[0,1,...totalColumns])) {
-      const model=r[0], secondary=r[1] || '';
-      if(!models.has(model))models.set(model,[]);
-      models.get(model).push({model,secondary,r,row});
-    }
-    const [first,last]=paginator(models.size);
+    const entries=summaryRows(query,[0,1,...totalColumns]).map(({r,row})=>({
+      r,row,model:r[0],secondary:r[1] || '',
+    }));
+    const visible=entries.slice(...paginator(entries.length));
     $('#count').textContent='';
-    const groups=[...models.values()].slice(first,last);
-    const visible=groups.map(variants=>activeVariant(variants,query));
-    const body=groups.map((variants,n)=>{
-      const stage=visible[n];
+    const body=visible.map(stage=>{
       const {r,row}=stage;
       const difference=grossDifference(r[16],r[19],r[18]);
       const cells=totalColumns.map(index=>{
         const anchor=readonly || lockedTotal(info,stage,index)?'':` tabindex="0" data-summary-col="${index}" title="从此格开始粘贴"`;
         return `<td${anchor}>${esc(numericText(r[index]))}${index===18 && difference ? `<small class="campaign-discrepancy">${esc(difference)}</small>` : ''}</td>`;
       }).join('');
-      return `<tr data-model="${esc(stage.model)}">${reportIdentity(variants,stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
+      return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');
     if(!body) {
       $('#content').innerHTML=empty(query||brand||model||year?'没有匹配的车型':'暂无可核对的车型');
@@ -307,12 +304,11 @@ const campaignEditor = (() => {
     }
     const headings=totalColumns.map(i=>`<th scope="col">${reviewHeading(labels[i],i)}</th>`).join('');
     $('#content').innerHTML=`<div class="report-matrix scroll campaign-totals"><table><thead><tr>
-      <th scope="col">车型<span class="report-count">（${models.size}）</span></th>${headings}<th scope="col">操作</th>
+      <th scope="col">车型与阶段<span class="report-count">（${entries.length}）</span></th>${headings}<th scope="col">操作</th>
       </tr></thead><tbody>${body}</tbody></table></div>`;
-    wireReportStages();
     if (!readonly) {
       $('#actions').innerHTML=action('batch','批量粘贴');
-      installPasteTable($('#content .campaign-totals'),visible,groups,'totals',
+      installPasteTable($('#content .campaign-totals'),visible,'totals',
         {length:totalColumns.length,key:i=>labels[totalColumns[i]],index:key=>totalColumns.findIndex(col=>labels[col]===key)});
     }
   }
@@ -365,7 +361,6 @@ const campaignEditor = (() => {
     form.addEventListener('input',update);
     update();
   }
-  const reportVariants = new Map();
   const timelinePositions = new Map();
   let indexedWorkbook, indexedReports, stopTimeline;
   function dateKey(value) {
@@ -383,7 +378,7 @@ const campaignEditor = (() => {
       if (!models.has(model)) models.set(model, new Map());
       const variants = models.get(model);
       if (!variants.has(secondary)) variants.set(secondary, {
-        model, secondary, label:stageLabel(model,secondary), start:'', records:new Map(), observed:new Set(),
+        model, secondary, label:stageLabel(model,secondary), start:'', release:'', records:new Map(), observed:new Set(),
       });
       return variants.get(secondary);
     }
@@ -391,6 +386,7 @@ const campaignEditor = (() => {
       const stage = findStage(row[0], row[1] || '');
       // Duplicate summary identities do not unambiguously specify an anchor.
       stage.start = stage.hasSummary ? '' : dateKey(row[8]);
+      stage.release = stage.hasSummary ? '' : dateKey(row[10]);
       stage.noSmallOrders = noSmallOrders(row) && (!stage.hasSummary || stage.noSmallOrders);
       stage.hasSummary = true;
       const end = dateKey(row[9]);
@@ -431,7 +427,7 @@ const campaignEditor = (() => {
         }
       }
     }
-    const stageList = Array.from(models.values()).flatMap(variants=>Array.from(variants.values()));
+    const stageList = Array.from(models.values()).flatMap(variants=>Array.from(variants.values())).sort(byRelease);
     indexedWorkbook = current;
     for (const stage of stageList) {
       if (!stage.hasSummary && !stage.start) stage.start=stage.firstDate || '';
@@ -467,34 +463,13 @@ const campaignEditor = (() => {
     const days = labels.map((name,i)=>/^D\d+$/i.test(name)?i:-1).filter(i=>i>=0);
     return {s,start,end,labels,days};
   }
-  function activeVariant(variants,query='') {
-    const matching = variants.filter(stage=>matched([stage.model,stage.secondary],query));
-    const visible = matching.length ? matching : variants;
-    return visible.find(stage=>stage.secondary === reportVariants.get(stage.model)) ||
-      visible.find(stage=>stage.observed?.has(progressName)) || visible[0];
+  function byRelease(a,b) {
+    return b.release.localeCompare(a.release);
   }
-  function reportIdentity(variants,stage,extra='') {
-    const shortName = item => {
-      const name = item.secondary;
-      if (!name) return '未分阶段';
-      return name.startsWith(item.model) ? name.slice(item.model.length).trim() || '本代际' : name;
-    };
-    let secondary = '';
-    if (variants.length > 1) {
-      const options = variants.map(item=>`<option value="${esc(item.secondary)}" title="${esc(item.secondary)}" ${item.secondary===stage.secondary?'selected':''}>${esc(shortName(item))}</option>`).join('');
-      secondary = `<select data-report-stage aria-label="${esc(stage.model+' · 二级代际')}" title="${esc(stage.secondary)}">${options}</select>`;
-    } else if (stage.secondary && stage.secondary !== stage.model) secondary = `<small title="${esc(stage.secondary)}">${esc(shortName(stage))}</small>`;
+  function reportIdentity(stage,extra='') {
+    const secondary=stage.secondary && stage.secondary!==stage.model
+      ? `<small>${esc(stage.secondary)}</small>` : '';
     return `<th scope="row" aria-colindex="1"><span class="report-name">${esc(stage.model)}</span>${secondary}${extra}</th>`;
-  }
-  function wireReportStages() {
-    for (const select of $('#content').querySelectorAll('[data-report-stage]')) {
-      select.onchange = () => {
-        const model = select.closest('tr').dataset.model;
-        reportVariants.set(model,select.value);
-        renderKeepingScroll();
-        $(`#content tr[data-model="${CSS.escape(model)}"] [data-report-stage]`)?.focus({preventScroll:true});
-      };
-    }
   }
   function timelineDays(index) {
     let days = index.lastDailyDay, extra = [];
@@ -531,13 +506,12 @@ const campaignEditor = (() => {
     });
     return `<td aria-colindex="${colIndex}">${buttons.join(' ')}</td>`;
   }
-  function showTimeline(groups,count,times,query) {
+  function showTimeline(stages,count,times) {
     const positionKey = progressName;
-    const variants = groups.map(items=>activeVariant(items,query));
-    const records = variants.map(stage=>stage.records.get(progressName) || []);
+    const records = stages.map(stage=>stage.records.get(progressName) || []);
     const spacer = '<td class="report-spacer" aria-hidden="true"></td>';
-    const rows = groups.map((group,i)=>{
-      const stage = variants[i], entries = records[i];
+    const rows = stages.map((stage,i)=>{
+      const entries = records[i];
       const attrs = `class="link" data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}"`;
       const actions = [];
       const missingStart=progressName===dailyName && !stage.start;
@@ -545,13 +519,12 @@ const campaignEditor = (() => {
       if (progressName!==dailyName) entries.forEach((entry,n)=>actions.push(action('report-detail',entries.length>1?'明细 '+(n+1):'明细',`${attrs} data-row="${entry.row}"`)));
       else if ((!missingStart && entries.length) || (stage.noSmallOrders && stage.observed.has(dailyName))) actions.push(action('report-detail','明细',attrs));
       const issue=missingStart && !stage.noSmallOrders?'<small>请核对小订开始日期</small>':'';
-      return `<tr data-model="${esc(stage.model)}">${reportIdentity(group,stage,issue)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
+      return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,issue)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
     }).join('');
     const blankHead = '<th class="report-spacer" aria-hidden="true"></th>';
-    $('#content').innerHTML = `<div class="report-matrix report-timeline scroll" tabindex="0" role="region" aria-label="填报时间表"><table aria-colcount="${times.length+2}"><colgroup></colgroup><thead><tr><th scope="col" aria-colindex="1">车型<span class="report-count">（${count}）</span></th>${blankHead}${blankHead}<th scope="col" aria-colindex="${times.length+2}">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-    wireReportStages();
+    $('#content').innerHTML = `<div class="report-matrix report-timeline scroll" tabindex="0" role="region" aria-label="填报时间表"><table aria-colcount="${times.length+2}"><colgroup></colgroup><thead><tr><th scope="col" aria-colindex="1">车型与阶段<span class="report-count">（${count}）</span></th>${blankHead}${blankHead}<th scope="col" aria-colindex="${times.length+2}">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     const grid = $('#content .report-timeline'), table = grid.firstElementChild;
-    if (!readonly) installPasteTable(grid,variants,groups,'day',times);
+    if (!readonly) installPasteTable(grid,stages,'day',times);
     const columns = table.querySelector('colgroup');
     const bands = [...table.rows].map(row=>({before:row.cells[1], after:row.cells[2]}));
     let start=0, end=0, cellWidth=0, scale=1, track=0, available=0, modelWidth=0, actionsWidth=0, outerWidth, scrollFrame;
@@ -583,7 +556,7 @@ const campaignEditor = (() => {
           for(let i=from;i<to;i++) {
             const key=times.key(i);
             if (!r) html+=`<th scope="col" aria-colindex="${i+2}">${esc(key)}</th>`;
-            else html+=reportCell(variants[r-1],records[r-1],key,i+2);
+            else html+=reportCell(stages[r-1],records[r-1],key,i+2);
           }
           return html;
         };
@@ -653,20 +626,20 @@ const campaignEditor = (() => {
     const index = reportIndex();
     const daily = progressName === dailyName;
     const times = timelineDays(index);
-    const groups = Array.from(index.models.values(),variants=>[...variants.values()].filter(stage=>
+    const stages = index.stageList.filter(stage=>
       matchesModelAndYear(stage.model,stage.secondary) && (acceptsMetric(stage) || stage.observed.has(progressName)) &&
       (stage.hasSummary || stage.records.has(progressName)) &&
-      matched([stage.model,stage.secondary],query))).filter(variants=>variants.length);
+      matched([stage.model,stage.secondary],query));
     const toolbar = [];
     if (!readonly) {
-      if (groups.some(variants=>variants.some(stage=>acceptsMetric(stage) && (!daily || stage.start)))) toolbar.push(action('batch','批量粘贴'));
+      if (stages.some(stage=>acceptsMetric(stage) && (!daily || stage.start))) toolbar.push(action('batch','批量粘贴'));
       else if (!index.stageList.some(stage=>stage.hasSummary)) toolbar.push(action('new-stage','新增发布日程'));
     }
     $('#actions').innerHTML = toolbar.join('');
-    const window = paginator(groups.length);
+    const shown = stages.slice(...paginator(stages.length));
     $('#count').textContent = '';
-    if (!groups.length) { $('#content').innerHTML = empty(query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
-    showTimeline(groups.slice(...window),groups.length,times,query);
+    if (!stages.length) { $('#content').innerHTML = empty(query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
+    showTimeline(shown,stages.length,times);
   }
   function renderView(view,query) {
     stopTimeline?.();
@@ -776,8 +749,12 @@ const campaignEditor = (() => {
     dailyOrders:'小订量',smallOrderCancellations:'小订期退订量',conversions:'小转大量',
     directOrders:'直接大定量',launchCancellations:'首销期退订量',
   };
-  function installPasteTable(grid,rows,groups,axis,columns) {
-    const variantsByModel=new Map(groups.map(variants=>[variants[0].model,variants]));
+  function installPasteTable(grid,rows,axis,columns) {
+    const variantsByModel=new Map();
+    for (const stage of rows) {
+      if (!variantsByModel.has(stage.model)) variantsByModel.set(stage.model,[]);
+      variantsByModel.get(stage.model).push(stage);
+    }
     const context={rows,variantsByModel,axis,columns};
     pasteTable=context;
     function anchor(event) {
@@ -885,7 +862,8 @@ const campaignEditor = (() => {
       if (named) {
         const variants=context.variantsByModel.get(line[0]) || [];
         const matches=variants.filter(s=>s.secondary===(line[1] || ''));
-        stage=matches.length===1?matches[0]:!line[1] && variants.length===1?variants[0]:null;
+        stage=matches.length===1?matches[0]:!line[1] && variants.length===1 &&
+          reportIndex().models.get(line[0])?.size===1?variants[0]:null;
       }
       if (!stage) throw Error(`第 ${r+1} 行未匹配当前车型和阶段，请核对粘贴范围`);
       if (explicit && values.length!==2) throw Error(`第 ${r+1} 行应为${datePairs?'日期':'日序'}和数量两列`);
@@ -932,7 +910,8 @@ const campaignEditor = (() => {
     const selected=lastFocus?.row ?? rows.findIndex(s=>JSON.stringify([s.model,s.secondary])===lastModel);
     const options=rows.map((s,i)=>option(String(i),stageLabel(s.model,s.secondary),String(Math.max(0,selected)))).join('');
     const start=lastFocus?.key || columns.key(0);
-    const startInput=axis==='totals'?`<select name="start">${totalColumns.map((col,i)=>option(columns.key(i),columns.key(i),start)).join('')}</select>`:
+    const manualFields=axis==='totals'?manualTotalColumns.map(col=>sheet(summaryName).rows[0][col]):[];
+    const startInput=axis==='totals'?`<select name="start">${manualFields.map(label=>option(label,label,start)).join('')}</select>`:
       `<input name="start" type="text" value="${esc(start)}">`;
     const mode=axis==='totals' || progressName===dailyName?'':'<label>粘贴格式<select name="format"><option value="auto">表格区域</option><option value="pairs">日序＋数量</option></select></label>';
     const html=`<form class="form campaign-form"><label>起始车型与阶段<select name="stage">${options}</select></label><label>起始${axis==='totals'?'指标':'日序'}${startInput}</label>${mode}<label class="wide">Excel 数据<textarea name="rows" rows="5" required></textarea></label><div class="wide" data-paste-preview></div></form>`;

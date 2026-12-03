@@ -3,7 +3,7 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
-from stage_workbook import SUMMARY, apply_edits, backfill_totals, empty_workbook, export_workbook, import_workbook
+from stage_workbook import BACKFILLED, COMPUTED, DAILY, SUMMARY, apply_edits, backfill_totals, empty_workbook, export_workbook, import_workbook
 
 
 def header_edit(col, value, row=2):
@@ -32,13 +32,14 @@ def review(data,col):
 
 class BackfillTests(unittest.TestCase):
     def test_compact_quantity_sheet_uses_stage_total_and_stops_at_a_missing_day(self):
-        base = apply_edits(empty_workbook(), schedule()+[header_edit(17,20)])
+        base = apply_edits(empty_workbook(), schedule())
         book = load_workbook(BytesIO(export_workbook(base)))
         try:
             progress = book['小转大进度']
             progress.delete_rows(1,progress.max_row)
             progress.append(['代际名','二级代际名','开始大定日期','小转大结束日期','首销期天数','D1','D2','D3','D4'])
             progress.append(['甲','一期','2026-01-31','2026-02-05',None,2,0,None,5])
+            book[SUMMARY]['Q2'] = 20
             stream = BytesIO()
             book.save(stream)
             book[SUMMARY]['Q2'] = None
@@ -50,8 +51,9 @@ class BackfillTests(unittest.TestCase):
         waiting = import_workbook(no_total.getvalue())
         progress = sheet(waiting,'小转大进度')
         self.assertEqual(progress['headerRows'],[1])
-        filled = apply_edits(waiting,[header_edit(17,20)])
-        for data in (imported,filled):
+        self.assertEqual(review(imported,17),20)
+        self.assertIsNone(review(waiting,17))
+        for data in (imported,waiting):
             progress = sheet(data,'小转大进度')
             quantity = dict(zip(*progress['rows'][:2]))
             self.assertNotIn('小转大结束日期',progress['rows'][0])
@@ -62,7 +64,9 @@ class BackfillTests(unittest.TestCase):
 
     def test_quantity_series_write_preview_totals_but_never_assume_missing_days(self):
         names = ['小转大进度','直接大定进度']
-        base = apply_edits(empty_workbook(),schedule()+[header_edit(16,10)])
+        daily = [dict(sheet=DAILY,model='甲',secondary='一期',date=day,value=count)
+                 for day,count in [('2026-01-01',4),('2026-01-02',6)]]
+        base = apply_edits(empty_workbook(),schedule()+daily)
         partial = apply_edits(base,[observation(name,1,qty) for name,qty in zip(names,[3,4])])
         self.assertEqual([review(partial,col) for col in (17,19,20)], [None]*3)
         full = apply_edits(partial,[observation(name,2,0) for name in names])
@@ -78,7 +82,7 @@ class BackfillTests(unittest.TestCase):
         self.assertIsNone(review(extended,17))
         self.assertEqual(review(apply_edits(extended,[observation('小转大进度',3,0)]),17),3)
 
-    def test_stage_cutoff_and_independent_review_value(self):
+    def test_stage_cutoff_and_read_only_legacy_total(self):
         name = '小转大进度'
         full = apply_edits(empty_workbook(),schedule()+[observation(name,1,2),observation(name,2,0)])
         self.assertEqual(review(full,17),2)
@@ -86,9 +90,25 @@ class BackfillTests(unittest.TestCase):
         self.assertIsNone(review(extended,17))
         changes = [observation(name,3,1),observation(name,4,7)]
         self.assertEqual(review(apply_edits(extended,changes),17),10)
-        override = apply_edits(extended,[header_edit(17,10)]+changes)
-        self.assertEqual(review(apply_edits(override,[observation(name,4,9)]),17),10)
-        self.assertEqual(review(apply_edits(override,[header_edit(17,None),observation(name,4,9)]),17),12)
+        summary = sheet(extended,SUMMARY)
+        summary['rows'][1][16] = 99
+        summary['reportedTotals'] = ['2:17']
+        historical = apply_edits(extended,[])
+        self.assertEqual(review(historical,17),99)
+        self.assertEqual(sheet(historical,SUMMARY)['reportedTotals'],['2:17'])
+        calculated = apply_edits(extended,changes)
+        self.assertEqual(review(calculated,17),10)
+        self.assertNotIn('reportedTotals',sheet(calculated,SUMMARY))
+        self.assertEqual(review(apply_edits(calculated,[observation(name,4,9)]),17),12)
+
+    def test_derived_summary_cells_are_read_only_even_for_historical_values(self):
+        data = apply_edits(empty_workbook(), schedule())
+        sheet(data,SUMMARY)['computed'] = []  # A saved edition predating calculated fields.
+        sheet(data,SUMMARY)['literalCells'] = [f'2:{col}' for col in COMPUTED]
+        for col in BACKFILLED.union(COMPUTED):
+            for value in (0,None):
+                with self.subTest(col=col,value=value), self.assertRaisesRegex(ValueError,'系统计算'):
+                    apply_edits(data,[header_edit(col,value)])
 
     def test_old_draft_rate_blocks_do_not_enter_a_new_edition(self):
         data = apply_edits(empty_workbook(),schedule()+[observation('小转大进度',1,5)])
@@ -124,7 +144,7 @@ class BackfillTests(unittest.TestCase):
         sheet(complete,SUMMARY)['rows'][1][18]=14
         self.assertEqual(review(apply_edits(complete,[observation(source,2,9)]),19),14)
         matched=apply_edits(complete,[observation(source,2,9)])
-        self.assertEqual(review(apply_edits(matched,[observation(source,2,10)]),19),14)
+        self.assertEqual(review(apply_edits(matched,[observation(source,2,10)]),19),15)
 
     def test_daily_gross_is_absent_from_all_new_data_and_rejects_edits(self):
         base = apply_edits(empty_workbook(),schedule()+[

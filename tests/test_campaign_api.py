@@ -375,7 +375,7 @@ class CampaignApiTests(unittest.TestCase):
 
     def test_schedule_only_exports_selected_stage_and_saved_edition(self):
         values = [(2, 1, '车型甲'), (2, 2, '甲一期'), (2, 3, '标准'),
-                  (2, 9, '2026-11-04'), (2, 10, '2026-11-06'), (2, 16, 35),
+                  (2, 9, '2026-11-04'), (2, 10, '2026-11-06'), (2, 28, 35),
                   (3, 1, '车型甲'), (3, 2, '甲二期')]
         edits = [{'sheet': SUMMARY, 'row': row, 'col': col, 'value': value}
                  for row, col, value in values]
