@@ -21,6 +21,32 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_rival_series_can_be_added_with_or_without_competitors(self):
+        existing = dict(id='linked',name='保留竞品',version='',price='',models=['问界 M5'])
+        data = {'benefits':[], 'rivals':[existing], 'rivalSeries':['原有车系']}
+        file = {'raw':workbook('rivals', [['问界 M5',''],['享界 S7','竞品甲、竞品乙'],
+                                          ['尊界 V800',''],['原有车系','']])}
+        result = category_preview(empty_workbook(),file,data,{'rivals':[], 'benefits':[]})
+        self.assertEqual(result['edits'], [])
+        imported = result['profiles']['rivals']
+        self.assertEqual(imported['rivalSeries'], ['原有车系','享界 S7','尊界 V800'])
+        self.assertEqual(imported['changes'], [
+            ['享界 S7','','新增车系'], ['尊界 V800','','新增车系'], ['享界 S7','','竞品甲、竞品乙']])
+        self.assertEqual([(r['name'],r['models']) for r in imported['rows']], [
+            ('保留竞品',['问界 M5']), ('竞品甲',['享界 S7']), ('竞品乙',['享界 S7'])])
+        self.assertEqual(data['rivalSeries'], ['原有车系'])
+        saved = {**data,'rivals':imported['rows'],'rivalSeries':imported['rivalSeries']}
+        self.assertEqual(preview('rivals',file,saved,[])['changes'], [])
+
+    def test_only_explicit_single_series_can_be_created_from_excel(self):
+        data = {'benefits':[],'rivals':[]}
+        for header, model, error in [('车型','未知车型','车型不存在'),('车系','','有效的车系'),
+                                    ('车系','尚界 Z7&Z7T','分别新增'),('车系','甲、乙','有效的车系')]:
+            with self.subTest(header=header,model=model):
+                file = legacy_file('竞品车型',[header,'竞品车型'],[[model,'竞品甲']])
+                with self.assertRaisesRegex(ValueError, f'第 2 行.*{error}'):
+                    preview('rivals',file,data,[])
+
     def test_category_import_recognizes_partial_workbooks_and_names_invalid_sheets(self):
         empty = {'benefits':[], 'rivals':[]}
         models = {'benefits':['甲'], 'rivals':['甲']}

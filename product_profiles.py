@@ -88,9 +88,29 @@ def series_profiles(data):
     ]}
 
 
+def manual_series_name(name):
+    if (not isinstance(name, str) or not name.strip() or len(name) > 256
+            or re.search(r'[\x00-\x1f\x7f、]', name)):
+        raise ValueError('请填写有效的车系名称')
+    members = series_members(name)
+    if len(members) != 1:
+        raise ValueError('请分别新增每个车系')
+    if len(members[0]) > 256:
+        raise ValueError('车系名称不能超过 256 字')
+    return members[0]
+
+
 def validate(data):
-    if not isinstance(data, dict) or data.keys() != FIELDS.keys():
+    if not isinstance(data, dict) or data.keys() - {'rivalSeries'} != FIELDS.keys():
         raise ValueError('车型资料格式无效')
+    if 'rivalSeries' in data:
+        names = data['rivalSeries']
+        if not isinstance(names, list) or len(names) > 10000:
+            raise ValueError('车系列表无效或超过 10000 条')
+        normalized = [manual_series_name(name) for name in names]
+        if len({name.casefold() for name in normalized}) != len(names):
+            raise ValueError('车系列表有重复名称')
+        data = {**data, 'rivalSeries': normalized}
     for table, fields in FIELDS.items():
         rows = data[table]
         if not isinstance(rows, list) or len(rows) > 10000:
@@ -147,6 +167,7 @@ def validate(data):
                         raise ValueError('指导价须为非负数字') from None
                     if not price.is_finite() or price < 0:
                         raise ValueError('指导价须为非负数字')
+    return data
 
 
 def state(db):
@@ -173,6 +194,12 @@ def history_changes(connect, ident):
             AND (? != '发布' OR kind='发布') ORDER BY id DESC LIMIT 1""", (ident, current['kind'])).fetchone()
     before = json.loads(previous['data']) if previous else EMPTY
     after = json.loads(current['data'])
+    old_series = set(before.get('rivalSeries', []))
+    new_series = set(after.get('rivalSeries', []))
+    for series in sorted(new_series - old_series):
+        yield ['竞品车型', series, '新增', '车系', None, series]
+    for series in sorted(old_series - new_series):
+        yield ['竞品车型', series, '移除', '车系', series, None]
     labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容',
               'name':'名称','models':'关联车型','price':'指导价'}
     for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
@@ -202,11 +229,15 @@ def save(connect, data, revision, actor, publish):
 
 
 def save_in_transaction(db, data, revision, actor, publish=False):
-    validate(data)
-    data = series_profiles(data)
+    data = series_profiles(validate(data))
     current = state(db)
     if current['revision'] != revision:
         raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
+    # A client predating manual series can still edit benefits and competitor links.
+    if 'rivalSeries' not in data and current['draft'].get('rivalSeries'):
+        data['rivalSeries'] = current['draft']['rivalSeries']
+    elif data.get('rivalSeries') == []:
+        del data['rivalSeries']
     if data != current['draft'] or (publish and data != current['published']):
         db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
                    ('发布' if publish else '保存草稿', actor, now(), json.dumps(data, ensure_ascii=False)))

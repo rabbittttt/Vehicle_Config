@@ -6,10 +6,42 @@ from tempfile import TemporaryDirectory
 
 from campaign_store import CampaignStore
 from catalog import Conflict
-from product_profiles import read, save, series_members
+from product_profiles import history_changes, read, save, series_members
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_empty_manual_series_survives_reload_publish_and_older_clients(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            empty = {'benefits': [], 'rivals': []}
+            draft = save(store.connect, {**empty, 'rivalSeries':['问界M9 2027款']}, 0, '甲', False)
+            expected = {**empty, 'rivalSeries':['问界 M9']}
+            self.assertEqual(draft['draft'], expected)
+            self.assertEqual(draft['published'], empty)
+            store = CampaignStore(directory)
+            self.assertEqual(read(store.connect), draft)
+            self.assertEqual(save(store.connect, empty, 1, '旧页面', False), draft)
+            published = save(store.connect, empty, 1, '旧页面', True)
+            self.assertEqual(published['published'], expected)
+            self.assertEqual(list(history_changes(store.connect, published['revision'])),
+                             [['竞品车型','问界 M9','新增','车系',None,'问界 M9']])
+            with self.assertRaises(Conflict):
+                save(store.connect, {**empty, 'rivalSeries':[]}, 1, '过期页面', False)
+            removed = save(store.connect, {**empty, 'rivalSeries':[]}, published['revision'], '甲', False)
+            self.assertEqual(removed['draft'], empty)
+            self.assertEqual(removed['published'], expected)
+            self.assertEqual(list(history_changes(store.connect, removed['revision'])),
+                             [['竞品车型','问界 M9','移除','车系','问界 M9',None]])
+
+    def test_invalid_manual_series_are_rejected_without_writing(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            for names in ('问界 M9', [None], [''], ['甲\n乙'], ['甲、乙'], ['尚界 Z7&Z7T'],
+                          ['车型甲'*100], ['问界 M9 2027款','问界 m9']):
+                with self.subTest(names=names), self.assertRaises(ValueError):
+                    save(store.connect, {'benefits':[], 'rivals':[], 'rivalSeries':names}, 0, '甲', True)
+            self.assertEqual(read(store.connect)['revision'], 0)
+
     def test_series_identity_preserves_distinct_models_and_unrecognised_names(self):
         for source, expected in (
             ('问界 M9 2024款', '问界 M9'),

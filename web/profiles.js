@@ -2,7 +2,7 @@
 const productProfiles = (() => {
   let state, draft, undo = [], redo = [];
   let onDate = localDate(), allDates = false;
-  let rivalSeries = '';
+  let rivalSeries = '', revealSeries = '';
   function localDate() {
     const now = new Date();
     return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
@@ -14,10 +14,9 @@ const productProfiles = (() => {
   function filterNames(known,data=draft) {
     const names=new Set([...known,...(data?.benefits || []).map(row=>row.model)]);
     const represented=new Set([...names].flatMap(seriesMembers));
-    for (const row of data?.rivals || []) {
-      for (const series of row.models.flatMap(seriesMembers)) {
-        if (!represented.has(series)) names.add(series);
-      }
+    const linked=(data?.rivals || []).flatMap(row=>row.models.flatMap(seriesMembers));
+    for (const series of [...(data?.rivalSeries || []),...linked]) {
+      if (!represented.has(series)) names.add(series);
     }
     return [...names];
   }
@@ -42,7 +41,7 @@ const productProfiles = (() => {
     let names=[...known,...(data?.benefits || []).map(row=>row.model)];
     if (scope==='rivals') {
       const linked=data?.rivals.flatMap(row=>row.models) || [];
-      names=[...names,...linked].flatMap(seriesMembers);
+      names=[...names,...linked,...(data?.rivalSeries || [])].flatMap(seriesMembers);
     }
     // Order Analysis's full model selector sorts by brand and compact subject name.
     const rows=[...new Set(names)].map(name=>{
@@ -84,6 +83,10 @@ const productProfiles = (() => {
     }
     if (!pending()) return null;
     const changes=[];
+    const beforeSeries=new Set(state.published.rivalSeries || []);
+    const afterSeries=new Set(draft.rivalSeries || []);
+    for (const name of afterSeries) if (!beforeSeries.has(name)) changes.push('新增车系 · '+name);
+    for (const name of beforeSeries) if (!afterSeries.has(name)) changes.push('移除车系 · '+name);
     for(const key of ['benefits','rivals']) {
       const before=new Map(state.published[key].map(r=>[r.id,r]));
       for(const row of draft[key]) {
@@ -175,6 +178,45 @@ const productProfiles = (() => {
   function rivalTiles(names) {
     return names.map(name=>`<span class="rival-tile">${esc(name)}</span>`).join('');
   }
+  function addRivalSeries() {
+    modal('新增车型',`<form class="form">
+      <label class="wide">车系<input name="series" required maxlength="256" placeholder="问界 M9"></label>
+      <label class="wide">竞品车型<input name="competitors" placeholder="竞品甲、竞品乙"></label>
+      <button type="submit" hidden>添加</button></form>`,values=>{
+      const raw=values.get('series').trim();
+      const members=seriesMembers(raw);
+      if (!raw) throw Error('请填写车系');
+      if (members.length!==1 || /[\x00-\x1f\x7f、]/.test(raw)) throw Error('请一次填写一个车系');
+      const [name]=members;
+      if (name.length>256) throw Error('车系名称不能超过 256 字');
+      if (namesFor('rivals').some(m=>m.toLowerCase()===name.toLowerCase())) throw Error('车系「'+name+'」已存在');
+      const rivals=values.get('competitors').split('、').map(v=>v.trim()).filter(Boolean);
+      if (rivals.some(n=>n.length>256)) throw Error('竞品名称不能超过 256 个字符');
+      const next={...draft,rivalSeries:[...(draft.rivalSeries || []),name],
+        rivals:linkedRows(draft.rivals,name,rivals,new Map())};
+      if (next.rivalSeries.length>10000 || next.rivals.length>10000) throw Error('车系或竞品记录不能超过 10000 条');
+      if (!matchesBrand(name)) brand='';
+      model=''; year='';
+      const query=searchValue().toLowerCase();
+      if (![name,...rivals].some(n=>n.toLowerCase().includes(query))) {
+        queries[searchScope()]=''; $('#search').value='';
+      }
+      if (rivalSeries) rivalSeries=name;
+      revealSeries=name;
+      replace(next);
+      notice('已添加「'+name+'」');
+    },'添加');
+    $('#dialog-body form').onsubmit=e=>{e.preventDefault();$('#confirm').click();};
+  }
+  function removeRivalSeries(name) {
+    const linked=draft.rivals.filter(r=>r.models.includes(name));
+    modal('移除「'+name+'」？',linked.length?'同时移除这个车系的竞品关联。':'',()=>{
+      const remaining=(draft.rivalSeries || []).filter(series=>series!==name);
+      const next={...draft,rivalSeries:remaining,rivals:linkedRows(draft.rivals,name,[],new Map())};
+      if (!remaining.length && !state.draft.rivalSeries?.length) delete next.rivalSeries;
+      replace(next);
+    },'移除');
+  }
   function batchRivals(families, pasted='') {
     const target=pasted?'':rivalSeries || (families.length===1?families[0]:'');
     const choices=option('','多个车系',target)+families.map(m=>option(m,m,target)).join('');
@@ -231,9 +273,11 @@ const productProfiles = (() => {
     if (!families.includes(rivalSeries)) rivalSeries='';
     $('#actions').innerHTML='<label class="profile-date">车系<select id="rival-series">'+
       option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>'+
+      (readonly?'':'<button id="new-rival-series">新增车型</button>')+
       (!readonly && families.length?'<button id="batch-rivals">批量粘贴</button>':'');
     $('#rival-series').onchange=e=>{rivalSeries=e.target.value;page=1;render();};
     if ($('#batch-rivals')) $('#batch-rivals').onclick=()=>batchRivals(families);
+    if ($('#new-rival-series')) $('#new-rival-series').onclick=addRivalSeries;
     const rows=families.filter(name=>!rivalSeries || name===rivalSeries)
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
@@ -241,12 +285,24 @@ const productProfiles = (() => {
       $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车系</strong></div>';
       return;
     }
+    if (revealSeries) {
+      const name=revealSeries;
+      revealSeries='';
+      const index=rows.findIndex(([series])=>series===name);
+      if (index>=0) {
+        page=Math.floor(index/pageSize)+1;
+        requestAnimationFrame(()=>$('#content [data-rival-model="'+CSS.escape(name)+'"]')?.focus());
+      }
+    }
     const [start,end]=paginator(rows.length);
     $('#count').textContent=rows.length+' 个车系';
+    const removable=new Set(draft.rivalSeries || []);
+    for (const series of namesFor('benefits').flatMap(seriesMembers)) removable.delete(series);
     const body=rows.slice(start,end).map(([m,names])=>{
       const tiles=`<div class="rival-tiles"${readonly?'':' aria-hidden="true"'}>${rivalTiles(names)}</div>`;
       const cell=readonly?tiles:`<div class="rival-cell">${tiles}<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" value="${esc(names.join('、'))}"></div>`;
-      return `<tr><th scope="row">${esc(m)}</th><td>${cell}</td></tr>`;
+      const remove=!readonly && removable.has(m)?`<button class="link" data-profile-action="remove-series" data-model="${esc(m)}" aria-label="移除${esc(m)}">移除</button>`:'';
+      return `<tr><th scope="row">${esc(m)}</th><td>${remove?`<div class="manual-rival-row">${cell}${remove}</div>`:cell}</td></tr>`;
     });
     $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车系</th><th>竞品车型</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
     for(const field of $('#content').querySelectorAll('[data-rival-model]')) {
@@ -350,8 +406,10 @@ const productProfiles = (() => {
     $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
   }
   function handle(b) {
-    if (!ready() || readonly || busy || view!=='benefits') return;
+    if (!ready() || readonly || busy) return;
     const action=b.dataset.profileAction;
+    if (view==='rivals' && action==='remove-series') return removeRivalSeries(b.dataset.model);
+    if (view!=='benefits') return;
     if (action==='new') return run(()=>editBenefit(b.dataset.model));
     const row=draft.benefits.find(r=>r.id===b.dataset.id);
     if (!row) return;
@@ -478,6 +536,7 @@ const scheduleExcel = (() => {
     for (const key of changes) {
       const entries=result.profiles[key];
       next[key]=entries.rows;
+      if (key==='rivals' && entries.rivalSeries) next.rivalSeries=entries.rivalSeries;
       groups.push(`<dt>${viewLabels[key]}</dt><dd>${entries.changes.length} 处更改</dd>`);
       rows.push(...entries.changes);
     }

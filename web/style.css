@@ -841,6 +841,7 @@ footer #error-notice {
 .rival-tiles { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; }
 .rival-tile { padding:4px 10px; border:1px solid var(--border); border-radius:5px; background:var(--surface); color:var(--text); max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .rival-cell { display:grid; min-width:0; }
+.manual-rival-row { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:8px; }
 .rival-cell > * { grid-area:1 / 1; }
 .rival-cell .rival-tiles { padding:3px 0; }
 .rival-cell .rival-tiles:empty::after { content:'添加竞品'; padding:4px 10px; border:1px dashed var(--border); border-radius:5px; color:var(--muted); }

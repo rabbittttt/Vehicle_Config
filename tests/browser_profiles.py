@@ -9,7 +9,7 @@ from openpyxl import Workbook, load_workbook
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_rules_check import SOURCE, isolated_server, ready
+from browser_rules_check import SOURCE, fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
 from product_profiles import LOCK_WORKBOOK
 
@@ -149,7 +149,9 @@ def check(browser):
         assert sheet.max_row==1
         sheet.append(['尊界 V800','竞品预告'])
         upload(book)
-        expect(page.locator('#error-notice')).to_contain_text('车型不存在')
+        expect(dialog).to_contain_text('尊界 V800')
+        page.locator('#cancel').click()
+        expect(content.get_by_role('rowheader',name='尊界 V800',exact=True)).to_have_count(0)
         sheet.delete_rows(sheet.max_row)
         sheet.append(['车型甲','竞品二'])
         upload(book)
@@ -317,9 +319,91 @@ def check(browser):
         page.close()
 
 
+def check_new_rival_series(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, *_):
+        page = browser.new_page(viewport={'width':390, 'height':844})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        rivals_tab = page.locator('[data-view=rivals]')
+        rivals_tab.click()
+        add = page.get_by_role('button', name='新增车型', exact=True)
+        dialog = page.get_by_role('dialog')
+        name = dialog.get_by_label('车系', exact=True)
+        confirm = dialog.get_by_role('button', name='添加', exact=True)
+        field = page.get_by_label('问界 M9的竞品车型', exact=True)
+        expect(add).to_be_in_viewport()
+        expect(page.locator('.rival-table tbody tr')).to_have_count(0)
+        add.click()
+        expect(name).to_be_focused()
+        name.fill('问界 M9')
+        confirm.click()
+        expect(field).to_have_value('')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#undo').click()
+        expect(field).to_have_count(0)
+        page.locator('#redo').click()
+        expect(field).to_have_value('')
+        page.locator('#save').click()
+        ready(page)
+        page.reload()
+        ready(page)
+        page.locator('[data-view=schedule]').click()
+        expect(page.locator('#content')).not_to_contain_text('问界 M9')
+        rivals_tab.click()
+        expect(field).to_have_value('')
+        page.set_viewport_size({'width':1440,'height':850})
+        page.locator('#search').fill('问界 M9')
+        page.locator('#rival-series').select_option('问界 M9')
+        add.click()
+        name.fill('问界M9 Ultra 2027款')
+        confirm.click()
+        expect(page.locator('#dialog-error')).to_contain_text('问界 M9')
+        expect(dialog).to_be_visible()
+        name.fill('问界 M6')
+        dialog.get_by_label('竞品车型',exact=True).fill('竞品甲、竞品乙')
+        confirm.click()
+        expect(page.get_by_label('问界 M6的竞品车型',exact=True)).to_have_value('竞品甲、竞品乙')
+        page.locator('#publish').click()
+        expect(dialog).to_contain_text('问界 M9')
+        dialog.get_by_role('button',name='确认发布').click()
+        expect(dialog).to_be_hidden()
+        with page.expect_download() as download:
+            page.locator('#export').click()
+            dialog.locator('[name=source]').select_option('published')
+            dialog.get_by_role('button',name='下载 Excel').click()
+        book = load_workbook(BytesIO(download.value.path().read_bytes()),read_only=True)
+        try:
+            assert list(book['竞品车型'].values) == [('车系','竞品车型'),('问界 M6','竞品甲、竞品乙'),('问界 M9',None)]
+            assert book['车型与日程'].max_row == 1
+        finally:
+            book.close()
+        remove = page.get_by_role('button',name='移除问界 M6',exact=True)
+        field_m6 = page.get_by_label('问界 M6的竞品车型',exact=True)
+        remove.click()
+        dialog.get_by_role('button',name='取消').click()
+        expect(field_m6).to_have_value('竞品甲、竞品乙')
+        remove.click()
+        dialog.get_by_role('button',name='移除',exact=True).click()
+        expect(field_m6).to_have_count(0)
+        page.locator('#undo').click()
+        expect(field_m6).to_have_value('竞品甲、竞品乙')
+        page.close()
+        with isolated_server(directory, readonly=True) as (readonly_url, *_):
+            viewer = browser.new_page()
+            viewer.goto(readonly_url)
+            ready(viewer)
+            viewer.locator('[data-view=rivals]').click()
+            expect(viewer.get_by_role('rowheader',name='问界 M9',exact=True)).to_be_visible()
+            expect(viewer.get_by_role('button',name='新增车型',exact=True)).to_have_count(0)
+            expect(viewer.locator('[data-profile-action=remove-series]')).to_have_count(0)
+            viewer.close()
+
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel='msedge')
         check(browser)
+        check_new_rival_series(browser)
         browser.close()
     print('Product benefits and many-to-many competitor workflows passed.')

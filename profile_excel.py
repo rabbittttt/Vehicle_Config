@@ -13,7 +13,7 @@ from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 from excel_style import style_header
-from product_profiles import series_members, series_profiles, validate
+from product_profiles import manual_series_name, series_members, series_profiles, validate
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
@@ -243,13 +243,15 @@ def preview(scope, file, data, models):
 
 def preview_rows(scope, incoming, data, models):
     layout(scope)
-    validate(data)
+    data = validate(data)
     if not isinstance(models,list) or any(not isinstance(n,str) for n in models):
         raise ValueError('车型列表无效')
     changes = []
     if scope == 'rivals':
         data = series_profiles(data)
         allowed = {series for model in models for series in series_members(model)}
+        registered = list(data.get('rivalSeries', []))
+        allowed.update(registered)
         rows = data['rivals']
         targets = {}
         explicit = set()
@@ -260,15 +262,29 @@ def preview_rows(scope, incoming, data, models):
         for r in rows:
             for m in r['models']:
                 existing.setdefault(m, {})[r['name'].casefold()] = r['name']
+        allowed.update(existing)
+        by_name = {series.casefold():series for series in sorted(allowed)}
+        added = []
         for i,record in incoming:
             model = record['series'] if 'series' in record else record['model']
             names = rival_names(record['rivals'])
-            if not names:
+            if not names and 'series' not in record:
                 continue
-            members = series_members(model)
+            members = tuple(series if series in allowed else by_name.get(series.casefold(),series)
+                            for series in series_members(model))
             if any(series not in allowed for series in members):
-                raise ValueError(f'第 {i} 行车型不存在：{model}')
-            if 'series' in record and len(members) == 1 and model == members[0]:
+                if 'series' not in record:
+                    raise ValueError(f'第 {i} 行车型不存在：{model}')
+                try:
+                    new = manual_series_name(model)
+                except ValueError as exc:
+                    raise ValueError(f'第 {i} 行：{exc}') from exc
+                added.append(new)
+                allowed.add(new)
+                by_name[new.casefold()] = new
+            if not names:
+                continue  # A blank competitor cell never clears existing associations.
+            if 'series' in record and len(members) == 1 and model.casefold() == members[0].casefold():
                 explicit.add(members[0])
             for series in members:
                 add_rival_names(targets, series, names)
@@ -288,12 +304,18 @@ def preview_rows(scope, incoming, data, models):
                     index[key]['models'].append(model)
         for r in rows:
             r['models'] = [m for m in r['models'] if m not in targets or r['name'].casefold() in targets[m]]
+        if added:
+            data['rivalSeries'] = registered + added
+            changes[:0] = [[name,'','新增车系'] for name in added]
     else:
         data = {**data, scope:deepcopy(data[scope])}
         rows = data['benefits']
         changes = merge_benefits(rows, incoming, set(models))
     validate(data)
-    return {'rows':rows,'changes':changes}
+    result = {'rows':rows,'changes':changes}
+    if scope == 'rivals' and added:
+        result['rivalSeries'] = data['rivalSeries']
+    return result
 
 
 def category_preview(base, file, data, models):
