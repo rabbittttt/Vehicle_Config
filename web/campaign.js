@@ -543,7 +543,7 @@ const campaignEditor = (() => {
       const missingStart=progressName===dailyName && !stage.start;
       if (!readonly && stage.hasSummary && acceptsMetric(stage) && !missingStart && entries.length<=1) actions.push(action('report-add','填报',attrs));
       if (progressName!==dailyName) entries.forEach((entry,n)=>actions.push(action('report-detail',entries.length>1?'明细 '+(n+1):'明细',`${attrs} data-row="${entry.row}"`)));
-      else if (!missingStart && entries.length) actions.push(action('report-detail','明细',attrs));
+      else if ((!missingStart && entries.length) || (stage.noSmallOrders && stage.observed.has(dailyName))) actions.push(action('report-detail','明细',attrs));
       const issue=missingStart && !stage.noSmallOrders?'<small>请核对小订开始日期</small>':'';
       return `<tr data-model="${esc(stage.model)}">${reportIdentity(group,stage,issue)}${spacer}${spacer}<td class="report-actions" aria-colindex="${times.length+2}">${actions.join(' ')}</td></tr>`;
     }).join('');
@@ -1031,13 +1031,13 @@ const campaignEditor = (() => {
     const fields=entries.map(({date,row,value},i)=>{
       const repeated=entries[i-1]?.date===date || entries[i+1]?.date===date;
       const source=repeated?'第 '+row+' 行':'';
-      const offset=dayNumber(date)-dayNumber(stage.start);
-      const day=offset<0?'开始前 '+(-offset)+' 天':'D'+(offset+1);
+      const offset=stage.start ? dayNumber(date)-dayNumber(stage.start) : null;
+      const day=offset===null ? date : offset<0?'开始前 '+(-offset)+' 天':'D'+(offset+1);
       const dayCell=esc(day)+(repeated?`<small>${source}</small>`:'');
       const input=`<input type="number" name="n${i}" aria-label="${esc([day,source,'小订量'].filter(Boolean).join(' '))}" min="0" step="1" value="${esc(value)}">`;
       return `<tr><td>${dayCell}</td><td>${readOnly?esc(numericText(value)):input}</td></tr>`;
     }).join('');
-    modal(title,`<form class="campaign-form">${table(['日序','小订量'],fields)}</form>`,readOnly?null:async values=>{
+    modal(title,`<form class="campaign-form">${table([stage.start?'日序':'日期','小订量'],fields)}</form>`,readOnly?null:async values=>{
       const changes=[];
       entries.forEach(({row,col,value},i)=>{
         const raw=values.get('n'+i);

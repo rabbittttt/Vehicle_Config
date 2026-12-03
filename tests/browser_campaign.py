@@ -273,7 +273,7 @@ def check_reporting(page):
     expect(page.locator('[name=sheets]')).to_have_count(6)
     complete = download(page)
     assert len(complete) == 6 and '大定进度' not in complete
-    assert '小订进度' in complete and '小订进度' not in complete
+    assert '小订进度' in complete and '小订by天' not in complete
     headers, row = complete['阶段汇总']
     result = dict(zip(headers, row))
     assert '小订待转单' not in result and result['净大定率']==.46
