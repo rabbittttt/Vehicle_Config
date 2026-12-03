@@ -771,12 +771,17 @@ def check_order_analysis_fill(browser):
         for row in [('周期', 'D1', 'D2', 'D3'), ('时间', start, start + timedelta(days=1), today),
                     ('当日直接大定数量', 8, 0, 18), ('当日小订转大定数量', None, 4, None)]:
             ws.append(row)
+        other = book.create_sheet('其他车型0by天')
+        other.append(['时间', start])
+        other.append(['当日直接大定数量', 29])
         book.save(Path(directory) / '鸿蒙智行首销期订单节奏.xlsx')
         book.close()
         campaign = CampaignStore(store.root)
         edits = [dict(sheet='阶段汇总', row=2, col=col, value=value) for col, value in
                  [(1, model), (2, '首发'), (11, start.isoformat()), (12, today.isoformat())]]
         edits.extend(dict(sheet='阶段汇总', row=n+3, col=1, value=f'其他车型{n}') for n in range(40))
+        edits.extend(dict(sheet='阶段汇总', row=3, col=col, value=value) for col, value in
+                     [(11, start.isoformat()), (12, today.isoformat())])
         campaign.save(0, edits, '测试')
         with patch('server.order_reports_directory', return_value=Path(directory)):
             page = browser.new_page()
@@ -804,7 +809,23 @@ def check_order_analysis_fill(browser):
             expect(problems.locator('li').first).to_be_hidden()
             problems.locator('summary').click()
             expect(problems.locator('li').first).to_be_visible()
-            page.locator('#cancel').click()
+            picker = preview.get_by_role('combobox', name='车型', exact=True)
+            picker.select_option(model)
+            first = preview.get_by_role('checkbox').first
+            first.uncheck()
+            picker.select_option('其他车型1')
+            expect(preview.get_by_text('当前范围没有可填报的变更')).to_be_visible()
+            expect(page.locator('#confirm')).to_be_disabled()
+            picker.select_option(model)
+            expect(first).not_to_be_checked()
+            picker.select_option('其他车型0')
+            expect(page.locator('#confirm')).to_have_text('应用（1）')
+            assert len(requests) == 1
+            confirm(page)
+            view(page, 'directOrders')
+            expect(report_cell(report_row(page, '其他车型0'), 'D1')).to_have_text('29')
+            expect(report_cell(report_row(page, model, '首发'), 'D1')).to_have_text('—')
+            page.locator('#undo').click()
             page.locator('#search').fill(model)
             view(page, 'directOrders')
             target = report_row(page, model, '首发')

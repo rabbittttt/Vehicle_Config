@@ -944,15 +944,17 @@ const campaignEditor = (() => {
       const paging=count>pageLength ? '<div class="pagination"><button type="button" data-prev>上一页</button><span data-page-count></span><button type="button" data-next>下一页</button></div>' : '';
       return `<div data-results="${id}"><div class="scroll"><table><thead><tr><th>选择</th><th>车型与阶段</th><th>填报指标</th><th>当前值</th><th>订单分析值</th><th>核对结果</th></tr></thead><tbody></tbody></table></div>${paging}</div>`;
     }
-    const quantities=candidates.concat(snapshots);
+    const models=[...new Set(scopeStages.map(([model])=>model))];
+    let modelFilter='';
+    const inScope=i=>!modelFilter || rows[i].model===modelFilter;
     const html=`<section class="order-analysis-preview">
-      <p>${scopeStages.length} 个车型阶段 · 可填报 ${candidates.length} 项${snapshots.length?' · 快照 '+snapshots.length+' 项':''}${dataThrough?' · 最近数据 '+esc(dataThrough):''}</p>
-      ${quantities.length ? resultsTable('quantities',quantities.length) : '<p>当前范围没有可填报的变更</p>'}
-      ${notes.length ? `<details><summary>源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
-      ${skipped.length ? `<details><summary>未取数（${skipped.length}）</summary>${resultsTable('skipped',skipped.length)}</details>` : ''}</section>`;
+      <label>车型 <select data-model-filter>${option('','全部车型','')}${models.map(m=>option(m,m,'')).join('')}</select></label>
+      <p data-counts></p><div data-quantities></div>
+      ${notes.length ? `<details><summary>本次取数的源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
+      <details data-skipped><summary></summary><div data-missing></div></details></section>`;
     modal('从订单分析填报',html,hasChanges ? async()=>{
       // Keep the service's edit order: adding a date can shift physical cell coordinates.
-      const changes=rows.filter((_,i)=>selected.has(i)).map(row=>row.edit);
+      const changes=rows.filter((_,i)=>inScope(i) && selected.has(i)).map(row=>row.edit);
       if (!changes.length) return false;
       await apply(changes);
       notice('已应用 '+changes.length+' 项填报值');
@@ -960,8 +962,9 @@ const campaignEditor = (() => {
     if (!hasChanges) $('#cancel').textContent='关闭';
     const panel=$('#dialog-body .order-analysis-preview');
     function updateButton() {
-      $('#confirm').textContent=`应用（${selected.size}）`;
-      $('#confirm').disabled=!selected.size;
+      const count=[...selected].filter(inScope).length;
+      $('#confirm').textContent=`应用（${count}）`;
+      $('#confirm').disabled=!count;
     }
     function resultRow(i) {
       const row=rows[i], stage=stageLabel(row.model,row.secondary), field=fieldLabel(row.field);
@@ -991,8 +994,22 @@ const campaignEditor = (() => {
       };
       renderPage(0);
     }
-    showResults('quantities',quantities);
-    showResults('skipped',skipped);
+    function filterResults() {
+      modelFilter=panel.querySelector('[data-model-filter]').value;
+      const changes=candidates.filter(inScope), partial=snapshots.filter(inScope), missing=skipped.filter(inScope);
+      const quantities=changes.concat(partial);
+      const stages=scopeStages.filter(([model])=>!modelFilter || model===modelFilter).length;
+      panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
+      panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : '<p>当前范围没有可填报的变更</p>';
+      const detail=panel.querySelector('[data-skipped]');
+      detail.hidden=!missing.length;
+      detail.querySelector('summary').textContent=`未取数（${missing.length}）`;
+      detail.querySelector('[data-missing]').innerHTML=missing.length ? resultsTable('skipped',missing.length) : '';
+      showResults('quantities',quantities);
+      showResults('skipped',missing);
+      updateButton();
+    }
+    panel.querySelector('[data-model-filter]').onchange=filterResults;
     panel.onchange=event=>{
       if (!event.target.matches('[data-index]')) return;
       const i=Number(event.target.dataset.index);
@@ -1000,7 +1017,7 @@ const campaignEditor = (() => {
       else selected.delete(i);
       updateButton();
     };
-    updateButton();
+    filterResults();
   }
   function applyPaste(plan) {
     // Write physical coordinates before adding any dates or stage rows that could move them.
