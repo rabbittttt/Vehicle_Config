@@ -155,15 +155,18 @@ def version_names(value):
     return value if isinstance(value, list) else [value] if value else []
 
 
-def benefit_scope(row):
-    return row['model'], frozenset(version_names(row['version']))
-
-
 def version_label(value):
     return '、'.join(version_names(value)) or '全部版本'
 
 
-def merge_benefits(rows, incoming, allowed):
+def merge_benefits(rows, incoming, allowed, display_names):
+    def display(model):
+        return display_names.get(model, model)
+
+    def benefit_scope(row):
+        return display(row['model']), frozenset(version_names(row['version']))
+
+    allowed = {display(model) for model in allowed}
     ids = {row['id']: row for row in rows}
     scopes = defaultdict(list)
     for row in rows:
@@ -188,6 +191,7 @@ def merge_benefits(rows, incoming, allowed):
             candidate['version'] = names if len(names) > 1 else next(iter(names), '')
         if not candidate['model'] and old:
             candidate['model'] = old['model']
+        candidate['model'] = display(candidate['model'])
         if candidate['model'] not in allowed:
             raise ValueError(f'第 {i} 行车型不存在')
         if not ident:
@@ -204,6 +208,9 @@ def merge_benefits(rows, incoming, allowed):
             raise ValueError(f'第 {i} 行权益重复')
         seen.add(candidate['id'])
         if old:
+            model_label = candidate['model']
+            if candidate['model'] == display(old['model']):
+                candidate['model'] = old['model']  # A display alias does not move the original record.
             # A title-only historical benefit exports its title in the content column.
             # Round-tripping that fallback alone must not create a new revision.
             if not old['details'] and candidate['details'] == old.get('name'):
@@ -217,7 +224,7 @@ def merge_benefits(rows, incoming, allowed):
                 return '；'.join(BENEFIT_LABELS[k]+'：'+(
                     version_label(record[k]) if k == 'version' else record.get(k, '')
                 ) for k in edits)
-            label = candidate['model'] + ' · ' + version_label(edits.get('version', old['version']))
+            label = model_label + ' · ' + version_label(edits.get('version', old['version']))
             changes.append([label, describe(old), describe(edits)])
             scope = benefit_scope(old)
             old.update(edits)
@@ -237,11 +244,11 @@ def merge_benefits(rows, incoming, allowed):
     return changes
 
 
-def preview(scope, file, data, models):
-    return preview_rows(scope, import_rows(scope,file), data, models)
+def preview(scope, file, data, models, *, display_names=None):
+    return preview_rows(scope, import_rows(scope,file), data, models, display_names=display_names)
 
 
-def preview_rows(scope, incoming, data, models):
+def preview_rows(scope, incoming, data, models, *, display_names=None):
     layout(scope)
     data = validate(data)
     if not isinstance(models,list) or any(not isinstance(n,str) for n in models):
@@ -310,7 +317,7 @@ def preview_rows(scope, incoming, data, models):
     else:
         data = {**data, scope:deepcopy(data[scope])}
         rows = data['benefits']
-        changes = merge_benefits(rows, incoming, set(models))
+        changes = merge_benefits(rows, incoming, models, display_names or {})
     validate(data)
     result = {'rows':rows,'changes':changes}
     if scope == 'rivals' and added:
@@ -318,7 +325,7 @@ def preview_rows(scope, incoming, data, models):
     return result
 
 
-def category_preview(base, file, data, models):
+def category_preview(base, file, data, models, *, display_names=None):
     batch = WorkbookBatch([file])
     _, raw = batch.decode(file)
     profile_titles = {title for title,_ in COLUMNS.values()}
@@ -331,9 +338,9 @@ def category_preview(base, file, data, models):
             raise ValueError('车型资料文件需要车型与日程、竞品车型或购车权益工作表')
         edits = []
         if any(title not in profile_titles for title in book.sheetnames):
-            edits = module_import_edits(base, raw, 'schedule')
+            edits = module_import_edits(base, raw, 'schedule', display_names=display_names)
             if edits:
-                base = apply_edits(base, edits)
+                base = apply_edits(base, edits, display_names=display_names)
         stages = next(sheet for sheet in base['sheets'] if sheet['name']==SUMMARY)
         scheduled = {row[0] for row in stages['rows'][1:] if row and row[0]}
         profiles = {}
@@ -347,7 +354,7 @@ def category_preview(base, file, data, models):
             allowed = list(scheduled.union(models[scope]))
             incoming = sheet_records(scope,book,cached,batch)
             try:
-                profiles[scope] = preview_rows(scope,incoming,data,allowed)
+                profiles[scope] = preview_rows(scope,incoming,data,allowed,display_names=display_names)
             except ValueError as exc:
                 raise ValueError(f'{title}：{exc}') from exc
         return {'edits':edits, 'profiles':profiles}

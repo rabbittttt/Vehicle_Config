@@ -26,7 +26,7 @@ def main():
     run(sys.executable,'-B','tests/browser_profiles.py')
     run(sys.executable,'-B','tests/browser_brand_filter.py')
     if args.full:
-        for name in ['browser_rules_check','browser_workflow_ux','browser_header_check','browser_motion_check']:
+        for name in ['browser_generation_names','browser_rules_check','browser_workflow_ux','browser_header_check','browser_motion_check']:
             run(sys.executable,'-B','tests/'+name+'.py')
         run('node','tests/portal_smoke.mjs')
     if args.release:

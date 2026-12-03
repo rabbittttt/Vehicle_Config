@@ -20,6 +20,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from catalog import Conflict, read_history_page, recent_history
+from generation_names import generation_display_names
 
 TABLES = {
     'gen_names':['id','source','target'],
@@ -312,6 +313,7 @@ def validate_published_groups(rows):
 def render_source(parsed,data,published=None):
     errors=validate(data)
     if errors:raise ValueError('\n'.join(errors))
+    generation_display_names(encode_constant('gen_names',data['gen_names']), strict=True)
     validate_published_groups(data['merge_groups'])
     text=parsed['text'];lines=text.splitlines(keepends=True)
     def offset(line,column):return sum(len(value) for value in lines[:line-1])+len(lines[line-1].encode('utf-8')[:column].decode('utf-8'))
@@ -362,6 +364,10 @@ class RuleStore:
         row=self.db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone();return row[0] if row else ''
     def _state(self,ident):
         revision,data=self.db.execute('SELECT revision,data FROM state WHERE id=?',(ident,)).fetchone();return {'revision':revision,'data':json.loads(data)}
+    def published_display_names(self):
+        with self.lock:
+            raw, = self.db.execute("SELECT json_extract(data, '$.gen_names') FROM state WHERE id=2").fetchone()
+            return generation_display_names(encode_constant('gen_names',json.loads(raw)))
     def _source(self):
         info={'path':str(self.source_path) if self.source_path else '', 'hash':'','available':False,'present':[],'missing':list(CONSTANTS.values()),'error':''}
         if self.source_path is None:info['error']='未配置 shared_config.py 路径';return info
@@ -477,6 +483,7 @@ class RuleStore:
             if not source['available']:raise ValueError(source['error'])
             if source['hash']!=source_hash:raise Conflict('源文件再次变化，请重新检查')
             data=source['parsed']['data']
+            generation_display_names(encode_constant('gen_names',data['gen_names']), strict=True)
             with self.db:
                 self.db.execute('BEGIN IMMEDIATE');self._revision(revision,'规则草稿在确认期间已被其他人修改，请重新核对本次脚本载入')
                 pending=self._pending()

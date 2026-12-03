@@ -1,5 +1,9 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
+from openpyxl import Workbook
 
 from campaign_order_fill import build_order_preview
 from stage_workbook import CONVERTED, DAILY, DIRECT, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook
@@ -33,6 +37,28 @@ def preview(data, facts, today='2026-01-05', scope=None):
 
 
 class OrderPreviewTests(unittest.TestCase):
+    def test_cancellation_report_aliases_share_one_stage_and_skip_conflicting_counts(self):
+        raw, standard = '智界RX 2027款', '智界 RX 2027款'
+        aliases = {raw:standard, '老名称':standard, '发布原名':'首发阶段'}
+        data = workbook(schedule(model=raw, secondary='发布原名'), schedule('其他车型'))
+        with TemporaryDirectory() as directory:
+            book = Workbook()
+            book.remove(book.active)
+            for model, day1, day2 in [('老名称',0,4), (standard,0,9), (raw,0,4)]:
+                sheet = book.create_sheet(model+'_日度退订')
+                sheet.append(['取消日期','当日小订退订'])
+                sheet.append(['2026-01-01',day1])
+                sheet.append(['2026-01-02',day2])
+            book.save(Path(directory)/'鸿蒙智行小订退订分析.xlsx')
+            book.close()
+            result = build_order_preview(data['sheets'], directory, '2026-01-05',
+                                         {(raw,'发布原名')}, display_names=aliases)
+            self.assertTrue(all((r['model'],r['secondary'])==(standard,'首发阶段') for r in result['rows']))
+            daily = [r for r in result['rows'] if r['sheet']=='小订期退订进度' and 'edit' in r]
+            self.assertEqual([r['edit'] for r in daily], [dict(
+                sheet='小订期退订进度',model=standard,secondary='首发阶段',day=1,value=0)])
+            self.assertTrue(any(standard in note and '冲突' in note for note in result['notes']))
+
     def test_five_curves_keep_zero_and_split_stages_by_actual_date(self):
         data = workbook(schedule())
         facts = {'甲':days(small=[4, 0, 15], small_cancel=[1, 2, 3], converted=[9, 1, 2],
@@ -80,7 +106,7 @@ class OrderPreviewTests(unittest.TestCase):
                           cumulative_cancel=[None, None, 7, 8], net=[None, 2, 7, 4])}
         scope = {('甲', '二期')}
         rows, load = preview(data, facts, scope=scope)
-        load.assert_called_once_with('.', {'甲', '二期'})
+        load.assert_called_once_with('.', {'甲', '二期'}, display_names={})
         self.assertTrue(all((r['model'], r['secondary']) in scope for r in rows))
         self.assertTrue(any(r.get('reason', '').startswith('同一代际') for r in rows))
         self.assertFalse(any(r['sheet'] == DIRECT and r.get('after') == 99 for r in rows))
@@ -129,7 +155,7 @@ class OrderPreviewTests(unittest.TestCase):
         facts = {'甲':days(direct=[None, 11, 22, 33], small=[2, 8]),
                  '甲初版':days(direct=[None, 0, 4], small=[9])}
         rows, load = preview(data, facts, scope={('甲', '甲初版')})
-        load.assert_called_once_with('.', {'甲', '甲初版'})
+        load.assert_called_once_with('.', {'甲', '甲初版'}, display_names={})
         self.assertEqual([(r['day'],r['after']) for r in rows if r['sheet'] == DIRECT and 'edit' in r],
                          [(1,0),(2,4)])
         self.assertEqual([(r['day'],r['after']) for r in rows if r['sheet'] == DAILY and 'edit' in r],[(1,9)])
@@ -144,7 +170,7 @@ class OrderPreviewTests(unittest.TestCase):
                 data = workbook(schedule('甲', '改款'), other)
                 facts = {'改款':days(direct=[None, 1, 2]), '甲':days(direct=[None, 3, 4])}
                 rows, load = preview(data, facts, scope={('甲','改款')})
-                load.assert_called_once_with('.', {'甲'})
+                load.assert_called_once_with('.', {'甲'}, display_names={})
                 self.assertEqual([r['after'] for r in rows if r.get('edit') and r['sheet'] == DIRECT], [3,4])
                 self.assertTrue(any(r['field']=='报表归属' for r in rows))
 

@@ -1,6 +1,7 @@
 """SQLite-backed campaign drafts and immutable published editions."""
 from contextlib import closing, contextmanager
 from collections import Counter, defaultdict
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ from campaign_merge import merge_workbooks, recalled_base, remember_base, rename
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
-    anchor_historical_days, normalize_daily_identities, validate_publication,
+    anchor_historical_days, normalize_daily_identities, normalize_generation_names, validate_publication,
 )
 
 
@@ -129,8 +130,8 @@ def decode_workbook(payload):
     return anchor_historical_days(prune_progress_data(data))
 
 
-def _edited_workbook(draft, edits, *, observe=None):
-    data = apply_edits(draft, edits, observe=observe)
+def _edited_workbook(draft, edits, *, observe=None, display_names=None):
+    data = apply_edits(draft, edits, observe=observe, display_names=display_names)
     # Keep editor previews and restored editions identical after report padding.
     for row in data['sheets'][0]['rows'][1:]:
         if NO_PREORDER in row[8:10]:
@@ -290,7 +291,8 @@ def publication_details(before, after):
 
 
 class CampaignStore:
-    def __init__(self, root):
+    def __init__(self, root, display_names=None):
+        self.display_names = display_names
         self.root = Path(root) / 'campaigns'
         self.root.mkdir(exist_ok=True, parents=True)
         self.path = self.root / 'campaigns.sqlite3'
@@ -325,6 +327,9 @@ class CampaignStore:
                     data BLOB, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
                 );
                 CREATE INDEX IF NOT EXISTS cached_edit_bases ON edit_bases(saved_at) WHERE data IS NOT NULL;
+                CREATE TABLE IF NOT EXISTS generation_context (
+                    id INTEGER PRIMARY KEY CHECK (id=1), display_names TEXT NOT NULL
+                );
             """)
             with db:
                 db.execute('BEGIN IMMEDIATE')
@@ -446,6 +451,30 @@ class CampaignStore:
             WHERE d.id = 1
         """).fetchone()
 
+    def _editing_row(self, db):
+        """Bind the draft revision to one set of published display rules."""
+        row = dict(self._current(db))
+        names = self.display_names() if self.display_names else {}
+        if self.display_names:
+            previous = db.execute('SELECT display_names FROM generation_context WHERE id=1').fetchone()
+            signature = encode(dict(sorted(names.items())))
+            if previous is None or previous[0] != signature:
+                db.execute('INSERT OR REPLACE INTO generation_context VALUES (1,?)', (signature,))
+                if previous is not None or (names and row['revision']):
+                    # A stale editor may hold row coordinates or an as-yet-unsaved alias.
+                    # Old merge baselines cannot be replayed against a different lookup.
+                    db.execute('UPDATE draft SET revision=revision+1 WHERE id=1')
+                    db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
+                               (row['revision'],))
+                    db.execute('DELETE FROM edit_bases')
+                    row = dict(self._current(db))
+        row['display_names'] = names
+        return row
+
+    @staticmethod
+    def _draft(row):
+        return normalize_generation_names(decode_workbook(row['data']), row['display_names'])
+
     @staticmethod
     def _edition(revision, data):
         return {**data, 'schemaVersion': 1, 'revision': revision}
@@ -487,10 +516,11 @@ class CampaignStore:
     @staticmethod
     def _response(row, data=None, error='', *, shared=None):
         if data is None:
-            data = backfill_totals(decode_workbook(row['data']))
+            data = backfill_totals(CampaignStore._draft(row))
         return {
             **data,
             'available': True,
+            'generationDisplayNames': row['display_names'],
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
             'hasUnpublishedChanges': (data if shared is None else shared) != decode_workbook(row['published_data']),
@@ -506,12 +536,12 @@ class CampaignStore:
             row['projected_revision'] != row['published_revision'] or not self.snapshot.is_file())
 
     def get(self):
-        with closing(self.connect()) as db:
-            row = self._current(db)
+        with self._write() as db:
+            row = self._editing_row(db)
         if self._needs_projection(row):
             error = self._project()
-            with closing(self.connect()) as db:
-                row = self._current(db)
+            with self._write() as db:
+                row = self._editing_row(db)
             return self._response(row, error=error)
         return self._response(row)
 
@@ -554,33 +584,36 @@ class CampaignStore:
         if type(revision) is not int or revision<0:
             raise ValueError('缺少有效的草稿版本')
         if revision==row['revision'] and view_token is None:
-            return current if current is not None else backfill_totals(decode_workbook(row['data']))
+            return current if current is not None else backfill_totals(CampaignStore._draft(row))
         return recalled_base(db,revision,view_token,base_sheets,_rename_stored_sheets)
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
-        with closing(self.connect()) as db:
-            row = self._current(db)
-            if merge:
+        with self._write() as db:
+            row = self._editing_row(db)
+            if merge and (view_token is not None or revision != row['revision']):
                 base = self._base(db,row,revision,view_token,base_sheets)
-                response = self._response(row,_edited_workbook(base,edits))
-                response['revision'] = revision
-                if view_token:
-                    response['viewToken'] = view_token
-                return response
-        self._check(row, revision)
-        data = _edited_workbook(decode_workbook(row['data']), edits)
-        return self._response(row, data)
+            else:
+                self._check(row, revision)
+                base = None
+        if base is None:
+            base = self._draft(row)
+        data = _edited_workbook(base, edits, display_names=row['display_names'])
+        response = self._response(row, data)
+        response['revision'] = revision
+        if merge and view_token:
+            response['viewToken'] = view_token
+        return response
 
     def publish_preview(self, revision, edits):
-        with closing(self.connect()) as db:
-            row = self._current(db)
+        with self._write() as db:
+            row = self._editing_row(db)
         self._check(row, revision)
-        data = _edited_workbook(decode_workbook(row['data']), edits)
+        data = _edited_workbook(self._draft(row), edits, display_names=row['display_names'])
         changes = publication_changes(decode_workbook(row['published_data']), data)
         error = ''
         if changes:
             try:
-                validate_publication(data)
+                validate_publication(normalize_generation_names(data, row['display_names'], strict=True))
             except ValueError as exc:
                 error = str(exc)
         return {'revision':revision, 'publishedRevision':row['published_revision'], 'changes':changes, 'error':error}
@@ -588,7 +621,7 @@ class CampaignStore:
     @staticmethod
     def _update(db, row, data, action, actor, *, previous=None):
         if previous is None:
-            previous = backfill_totals(decode_workbook(row['data']))
+            previous = backfill_totals(CampaignStore._draft(row))
         remember_base(db,row['revision'],previous)
         revision = row['revision'] + 1
         edition = row['published_revision']
@@ -605,13 +638,14 @@ class CampaignStore:
         if resolutions is not None and not isinstance(resolutions,dict):
             raise ValueError('冲突处理选择无效')
         with self._write() as db:
-            row = self._current(db)
-            current = backfill_totals(decode_workbook(row['data']))
+            row = self._editing_row(db)
+            current = backfill_totals(self._draft(row))
             base = self._base(db,row,revision,view_token,base_sheets,current)
-            merged,visible = merge_workbooks(base,current,edits,resolutions or {},row['revision'],_edited_workbook)
+            replay = partial(_edited_workbook,display_names=row['display_names'])
+            merged,visible = merge_workbooks(base,current,edits,resolutions or {},row['revision'],replay)
             if merged!=current:
                 self._update(db,row,encode(merged),'草稿',actor,previous=current)
-                row = self._current(db)
+                row = {**self._current(db), 'display_names':row['display_names']}
             token = None if visible==merged else remember_base(db,row['revision'],visible,private=True)
             if profiles is not None:
                 profile_state = product_profiles.save_in_transaction(db,profiles['data'],profiles['revision'],actor)
@@ -628,27 +662,27 @@ class CampaignStore:
         if merge and not publish:
             return self.save_merged(revision,edits,actor,view_token,resolutions,base_sheets)
         with self._write() as db:
-            row = self._current(db)
+            row = self._editing_row(db)
             if publish and view_token is not None:
                 raise Conflict('请核对最新共享草稿后发布')
             self._check(row, revision)
-            draft = decode_workbook(row['data'])
-            data = _edited_workbook(draft, edits)
-            payload = encode(data)
+            draft = self._draft(row)
+            data = _edited_workbook(draft, edits, display_names=row['display_names'])
             if publish:
+                data = normalize_generation_names(data, row['display_names'], strict=True)
                 validate_publication(data)
                 if data == decode_workbook(row['published_data']):
                     raise ValueError('没有需要发布的车型日程与填报变更')
             if publish or data != draft:
-                self._update(db, row, payload, '发布' if publish else '草稿', actor)
+                self._update(db, row, encode(data), '发布' if publish else '草稿', actor)
         return self.get()
 
     def preview_import(self, revision, path):
-        with closing(self.connect()) as db:
-            row = self._current(db)
+        with self._write() as db:
+            row = self._editing_row(db)
         self._check(row, revision)
-        current = backfill_totals(decode_workbook(row['data']))
-        incoming = import_workbook(path)
+        current = backfill_totals(self._draft(row))
+        incoming = import_workbook(path, display_names=row['display_names'])
         before, after = _import_view(current), _import_view(incoming)
         changes = import_comparison(before, after)
         identical = before == after
@@ -657,14 +691,15 @@ class CampaignStore:
                 'changes': changes}
 
     def import_legacy(self, revision, path, actor, confirm_replace=False):
-        with closing(self.connect()) as db:
-            self._check(self._current(db), revision)
-        incoming = import_workbook(path)
+        with self._write() as db:
+            row = self._editing_row(db)
+            self._check(row, revision)
+        incoming = import_workbook(path, display_names=row['display_names'])
         imported_view = _import_view(incoming)
         with self._write() as db:
-            row = self._current(db)
+            row = self._editing_row(db)
             self._check(row, revision)
-            current = backfill_totals(decode_workbook(row['data']))
+            current = backfill_totals(self._draft(row))
             if _import_view(current) != imported_view:
                 if current != empty_workbook() and confirm_replace is not True:
                     raise ValueError('请预览差异并确认替换现有草稿')
@@ -674,7 +709,7 @@ class CampaignStore:
 
     def undo_import(self, revision, actor):
         with self._write() as db:
-            row = self._current(db)
+            row = self._editing_row(db)
             self._check(row, revision)
             backup = db.execute('SELECT previous_data FROM import_backup WHERE import_revision=?',
                                 (revision,)).fetchone()
@@ -689,9 +724,8 @@ class CampaignStore:
     def export_data(self, source, *, profile_versions=None):
         if source not in ('draft', 'published'):
             raise ValueError('未知的导出来源')
-        with closing(self.connect()) as db:
-            db.execute('BEGIN')
-            row = self._current(db)
+        with self._write() as db:
+            row = self._editing_row(db) if source == 'draft' else self._current(db)
             if profile_versions is not None:
                 if any(type(value) is not int or value < 0 for value in profile_versions):
                     raise ValueError('缺少导出版本，请重新打开导出')
@@ -706,5 +740,5 @@ class CampaignStore:
                 return empty_workbook()
             raise ValueError('车型日程与填报数据尚未发布')
         if source == 'draft':
-            return backfill_totals(decode_workbook(row['data']))
+            return backfill_totals(self._draft(row))
         return normalize_daily_identities(decode_workbook(row['published_data']))

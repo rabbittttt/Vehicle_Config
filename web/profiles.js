@@ -11,8 +11,8 @@ const productProfiles = (() => {
   const ready = () => Boolean(state);
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
-  function filterNames(known,data=draft) {
-    const names=new Set([...known,...(data?.benefits || []).map(row=>row.model)]);
+  function filterNames(known,data=draft,display=campaignEditor.displayName) {
+    const names=new Set([...known,...(data?.benefits || []).map(row=>row.model)].map(display));
     const represented=new Set([...names].flatMap(seriesMembers));
     const linked=(data?.rivals || []).flatMap(row=>row.models.flatMap(seriesMembers));
     for (const series of [...(data?.rivalSeries || []),...linked]) {
@@ -37,8 +37,8 @@ const productProfiles = (() => {
     }
     return [...codes].map(code=>brand+' '+code);
   }
-  function namesFor(scope,data=draft,known=campaignEditor.modelNames()) {
-    let names=[...known,...(data?.benefits || []).map(row=>row.model)];
+  function namesFor(scope,data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
+    let names=[...known,...(data?.benefits || []).map(row=>row.model)].map(display);
     if (scope==='rivals') {
       const linked=data?.rivals.flatMap(row=>row.models) || [];
       names=[...names,...linked,...(data?.rivalSeries || [])].flatMap(seriesMembers);
@@ -107,11 +107,11 @@ const productProfiles = (() => {
     return versionsOf(row).join('、') || '全部版本';
   }
   function recordLabel(key,row) {
-    return key==='benefits' ? [row.model,versionLabel(row),row.start,benefitText(row)].join(' · ') : row.name;
+    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,benefitText(row)].join(' · ') : row.name;
   }
-  function benefitGroups() {
-    const groups=new Map(namesFor('benefits').map(name=>[name,[]]));
-    for (const row of draft.benefits) groups.get(row.model).push(row);
+  function benefitGroups(data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
+    const groups=new Map(namesFor('benefits',data,known,display).map(name=>[name,[]]));
+    for (const row of data.benefits) groups.get(display(row.model)).push(row);
     return groups;
   }
   async function editBenefit(modelName,row) {
@@ -119,7 +119,7 @@ const productProfiles = (() => {
     const selected=versionsOf(row);
     const versions=new Set([...source.versions,...selected]);
     const options=[...versions].map(v=>`<label><input type="checkbox" name="version" value="${esc(v)}" ${selected.includes(v)?'checked':''}>${esc(v)}</label>`).join('');
-    const html=`<form class="form campaign-form"><label>适用车型<output>${esc(modelName)}</output></label>
+    const html=`<form class="form campaign-form"><label>适用车型<output>${esc(campaignEditor.displayName(modelName))}</output></label>
       <fieldset class="wide benefit-versions"><legend>适用版本</legend><div>
       <label><input type="checkbox" name="allVersions" ${selected.length?'':'checked'}>全部版本</label>${options}</div></fieldset>
       <label class="wide">权益内容<textarea name="details" maxlength="4000" required>${esc(row?benefitText(row):'')}</textarea></label>
@@ -349,14 +349,13 @@ const productProfiles = (() => {
       };
     }
   }
-  function workbookRows(data,known,models=[]) {
+  function workbookRows(data,known,models=[],display=campaignEditor.displayName) {
     const selected=new Set(models), series=new Set(models.flatMap(seriesMembers));
     const index=rivalIndex(data);
-    const rivals=namesFor('rivals',data,known).filter(m=>!series.size || series.has(m))
+    const rivals=namesFor('rivals',data,known,display).filter(m=>!series.size || series.has(m))
       .map(m=>[m,[...(index.get(m)?.values() || [])].join('、')]);
-    const groups=new Map(namesFor('benefits',data,known).filter(m=>!selected.size || selected.has(m)).map(m=>[m,[]]));
-    for (const r of data.benefits) groups.get(r.model)?.push(r);
-    const benefits=[...groups.values()].flatMap(records=>records.map(r=>[r.model,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
+    const benefits=[...benefitGroups(data,known,display)].filter(([name])=>!selected.size || selected.has(name))
+      .flatMap(([name,records])=>records.map(r=>[name,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
     return {rivals,benefits};
   }
 
@@ -372,9 +371,10 @@ const productProfiles = (() => {
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
     const groups=[];
+    const nameMatches=campaignEditor.identitySearch(query);
     for (const [name,records] of benefitGroups()) {
       if (!active(name)) continue;
-      const matchName=name.toLowerCase().includes(query);
+      const matchName=nameMatches(name);
       const visible=records.filter(r=>{
         if (!allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
         return matchName || [r.details,r.name,versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
@@ -468,9 +468,9 @@ const scheduleExcel = (() => {
       canUndo:()=>targets(true).length>0,canRedo:()=>targets(false).length>0,
       undo:()=>step(true),redo:()=>step(false)};
   }
-  async function writeBook(source,template,models,data,known,revisions={}) {
+  async function writeBook(source,template,models,data,known,revisions={},display) {
     const filename='车型资料.xlsx';
-    const body={source,template,models,rows:template?{rivals:[],benefits:[]}:productProfiles.workbookRows(data,known,models),...revisions};
+    const body={source,template,models,rows:template?{rivals:[],benefits:[]}:productProfiles.workbookRows(data,known,models,display),...revisions};
     const path='profiles/category-workbook';
     if (!template && source==='editor') {
       return campaignEditor.categoryRequest(path,body,(url,payload)=>download(url,payload,filename));
@@ -496,22 +496,22 @@ const scheduleExcel = (() => {
     }
     const editions={
       editor:{data:productProfiles.editing(),known:campaignEditor.modelNames()},
-      draft:{data:profiles.draft,known:modelsIn(campaign),
+      draft:{data:profiles.draft,known:modelsIn(campaign),display:name=>Object.hasOwn(campaign.generationDisplayNames || {},name)?campaign.generationDisplayNames[name]:name,
         revisions:{campaignRevision:campaign.revision,profileRevision:profiles.revision}},
-      published:{data:profiles.published,known:modelsIn(published),
+      published:{data:profiles.published,known:modelsIn(published),display:name=>name,
         revisions:{campaignRevision:published?.revision || 0,profileRevision:profiles.publishedRevision}},
     };
     const choices=key=>{
-      const {data,known}=editions[key];
-      return productProfiles.filterNames(known,data).map(name=>
+      const {data,known,display}=editions[key];
+      return productProfiles.filterNames(known,data,display).map(name=>
         `<label><input type="checkbox" name="models" value="${esc(name)}">${esc(name)}</label>`).join('');
     };
     const options=choices('editor');
     modal('导出车型资料',`<form class="campaign-export"><label>数据版本<select name="source">
       <option value="editor">当前编辑区</option><option value="draft">已保存草稿</option>${hasPublished?'<option value="published">已发布数据</option>':''}</select></label>
       <details class="campaign-export-models" ${options?'':'hidden'}><summary>筛选车型（默认全部）</summary><div class="members">${options}</div></details></form>`,values=>{
-      const key=values.get('source'), {data,known,revisions}=editions[key];
-      return writeBook(key,false,values.getAll('models'),data,known,revisions);
+      const key=values.get('source'), {data,known,revisions,display}=editions[key];
+      return writeBook(key,false,values.getAll('models'),data,known,revisions,display);
     },'下载 Excel');
     $('[name="source"]').onchange=e=>{
       const area=$('.campaign-export-models');

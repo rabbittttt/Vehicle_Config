@@ -91,7 +91,7 @@ def requested_stage_keys(body):
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
     token=secrets.token_urlsafe(32)
     rules=rules or RuleStore(root,None)
-    campaigns=CampaignStore(root)
+    campaigns=CampaignStore(root,display_names=rules.published_display_names)
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,obj,kind='application/json; charset=utf-8'):
             raw=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
@@ -227,7 +227,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if path=='/api/profiles/workbook':
                     return self.send(200,profile_excel.workbook(body['scope'],body['rows'],template=body.get('template') is True),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                 if path=='/api/profiles/import-preview':
-                    return self.send(200,profile_excel.preview(body['scope'],body['file'],body['data'],body['models']))
+                    return self.send(200,profile_excel.preview(body['scope'],body['file'],body['data'],body['models'],
+                                                              display_names=rules.published_display_names()))
                 if path in ('/api/profiles/save','/api/profiles/publish'):
                     return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
                                          operation_owner(frame_user, body),path.endswith('/publish')))
@@ -240,11 +241,13 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     if path=='/api/campaign/order-analysis-preview':
                         stages = requested_stage_keys(body)
                         base = campaigns.preview(body['revision'], body.get('edits', []), **merge_args)
-                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages)
+                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages,
+                                                     display_names=base['generationDisplayNames'])
                         return self.send(200, result)
                     if path=='/api/campaign/profile-import-preview':
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
-                        return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models']))
+                        return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models'],
+                                                                          display_names=base['generationDisplayNames']))
                     if path=='/api/campaign/profile-save':
                         result=campaigns.save_merged(body['revision'],body['edits'],operation_owner(frame_user,body),
                                     view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
@@ -254,7 +257,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     if path=='/api/campaign/module-import-preview':
                         _,content=WorkbookBatch([body]).decode(body)
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
-                        edits=module_import_edits(base,content,body.get('scope'))
+                        edits=module_import_edits(base,content,body.get('scope'),display_names=base['generationDisplayNames'])
                         return self.send(200,{'revision':base['revision'],'edits':edits})
                     if path in ('/api/campaign/import','/api/campaign/import-preview'):
                         _,content=WorkbookBatch([body]).decode({'name':'历史数据.xlsx','content':body.get('content')})

@@ -21,6 +21,25 @@ def legacy_file(title, headers, rows):
 
 
 class ProfileExcelTests(TestCase):
+    def test_benefit_import_matches_display_names_without_rewriting_existing_records(self):
+        original, standard = '智界RX 2027款', '智界 RX 2027款'
+        benefit = dict(id='existing', model=original, version='Ultra', start='2026-11-01', end='', details='原权益')
+        data = {'rivals':[], 'benefits':[benefit]}
+        def import_row(model, details, ident):
+            row = [model,'Ultra','2026-11-01','',details,ident]
+            result = category_preview(empty_workbook(), {'raw':workbook('benefits',[row])}, data,
+                                      {'benefits':[standard]}, display_names={original:standard})
+            return result['profiles']['benefits']
+        for model in (original, standard):
+            for ident in ('', 'existing'):
+                with self.subTest(model=model,ident=ident):
+                    self.assertEqual(import_row(model,'原权益',ident), {'rows':[benefit],'changes':[]})
+                    modified = import_row(model, '新权益', ident)
+                    self.assertEqual(modified['rows'],[{**benefit,'details':'新权益'}])
+                    self.assertEqual(modified['changes'],[[standard+' · Ultra','权益内容：原权益','权益内容：新权益']])
+        with self.assertRaisesRegex(ValueError,'车型不存在'):
+            import_row('智界 RX 2028款','新权益','existing')
+
     def test_rival_series_can_be_added_with_or_without_competitors(self):
         existing = dict(id='linked',name='保留竞品',version='',price='',models=['问界 M5'])
         data = {'benefits':[], 'rivals':[existing], 'rivalSeries':['原有车系']}

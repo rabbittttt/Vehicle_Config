@@ -367,6 +367,14 @@ const orderRules = (() => {
     }, '应用到编辑区');
   }
 
+  async function acceptPublishedRules(next) {
+    const previous=state?.published.data.gen_names;
+    accept(next);
+    if (JSON.stringify(previous)===JSON.stringify(next.published.data.gen_names) || campaignEditor.isDirty()) return;
+    try { await campaignEditor.load(); render(); }
+    catch (error) { return '日程视图需要重新载入：'+error.message; }
+  }
+
   function syncFromScript() {
     if (readonly || busy || !csrf) return;
     return run(async () => {
@@ -393,9 +401,9 @@ const orderRules = (() => {
       const recovery = pending ? '<p>上次中断的发布将存入变更记录。</p>' : '';
       writeModal('从脚本重新载入', `<p>用脚本中的五类规则替换规则草稿 r${current.draft.revision}，并更新规则的已发布版本。</p>
         <dl><dt>替换范围</dt><dd>${esc(tables)}</dd><dt>来源脚本</dt><dd>${esc(current.source.path)}</dd></dl>${warning}${recovery}`, async () => {
-        accept(await writeApi('rules/reload', {revision: current.draft.revision, source_hash: current.source.hash, pending_token: pending}));
+        const warning=await acceptPublishedRules(await writeApi('rules/reload', {revision: current.draft.revision, source_hash: current.source.hash, pending_token: pending}));
         if (tab==='history') await renderHistory();
-        notice('已从脚本重新载入');
+        notice(warning || '已从脚本重新载入',Boolean(warning));
       }, '替换规则并载入');
     }, '正在核对脚本规则…');
   }
@@ -482,7 +490,7 @@ const orderRules = (() => {
       html: `<div>${esc(state.source.path)}</div>${failure}${diffHTML(result.changes)}${scriptDiff}`,
       publish: result.errors.length ? null : async () => {
         publishAttempted = true;
-        accept(await writeApi('rules/publish', {data: snapshot, revision, source_hash: result.source_hash}));
+        return acceptPublishedRules(await writeApi('rules/publish', {data: snapshot, revision, source_hash: result.source_hash}));
       },
     };
   }

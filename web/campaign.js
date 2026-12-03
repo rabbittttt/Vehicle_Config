@@ -182,6 +182,16 @@ const campaignEditor = (() => {
   const displayValue = value => value === null || value === undefined || value === '' ? '—' : String(value);
   const lower = text => String(text ?? '').toLocaleLowerCase();
   const matched = (values,query) => !query || values.some(value => lower(value).includes(lower(query)));
+  function displayName(name) {
+    const names=current?.generationDisplayNames;
+    return names && Object.hasOwn(names,name)?names[name]:name;
+  }
+  function identitySearch(query) {
+    const search=lower(query);
+    const targets=new Set(Object.entries(current?.generationDisplayNames || {})
+      .filter(([source])=>lower(source).includes(search)).map(([,target])=>target));
+    return (...names)=>matched(names,search) || names.some(name=>targets.has(displayName(name)));
+  }
   const numbers = new Intl.NumberFormat('zh-CN',{maximumFractionDigits:6});
   const numericText = value => typeof value === 'number' ? numbers.format(value) : displayValue(value);
   const percentage = value => typeof value === 'number' ? Number((value*100).toFixed(6))+'%' : displayValue(value);
@@ -235,9 +245,10 @@ const campaignEditor = (() => {
   const reviewRates = [[17,16,15],[20,19,18],[22,21,15],[26,25,15],[28,27,25],[29,27,18]];
   function summaryRows(query, columns) {
     const info = sheet(summaryName);
+    const matchesName=identitySearch(query);
     return info.rows.map((r,i)=>({r,row:i+1,release:dateKey(r[10])})).slice(1)
       .filter(({r})=>r[0] && matchesModelAndYear(r[0],r[1]) &&
-        (matched(columns.map(index=>r[index]),query) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
+        (matchesName(r[0],r[1]) || matched(columns.map(index=>r[index]),query) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
       .sort(byRelease);
   }
   function stageLabel(primary,secondary) {
@@ -625,12 +636,13 @@ const campaignEditor = (() => {
   }
   function renderReport(query) {
     const index = reportIndex();
+    const matchesName=identitySearch(query);
     const daily = progressName === dailyName;
     const times = timelineDays(index);
     const stages = index.stageList.filter(stage=>
       matchesModelAndYear(stage.model,stage.secondary) && (acceptsMetric(stage) || stage.observed.has(progressName)) &&
       (stage.hasSummary || stage.records.has(progressName)) &&
-      matched([stage.model,stage.secondary],query));
+      matchesName(stage.model,stage.secondary));
     const toolbar = [];
     if (!readonly) {
       if (stages.length) toolbar.push(orderAnalysisButton(stages));
@@ -863,10 +875,14 @@ const campaignEditor = (() => {
       if (!values.some(Boolean) || explicit && !values.slice(1).some(Boolean)) continue;
       let stage=context.rows[startRow+(explicit?0:r-Number(Boolean(header)))];
       if (named) {
-        const variants=context.variantsByModel.get(line[0]) || [];
-        const matches=variants.filter(s=>s.secondary===(line[1] || ''));
+        const all=reportIndex().models;
+        const primary=all.has(line[0])?line[0]:displayName(line[0]);
+        const rawStage=line[1] || '';
+        const secondary=all.get(primary)?.has(rawStage)?rawStage:displayName(rawStage);
+        const variants=context.variantsByModel.get(primary) || [];
+        const matches=variants.filter(s=>s.secondary===secondary);
         stage=matches.length===1?matches[0]:!line[1] && variants.length===1 &&
-          reportIndex().models.get(line[0])?.size===1?variants[0]:null;
+          all.get(primary)?.size===1?variants[0]:null;
       }
       if (!stage) throw Error(`第 ${r+1} 行未匹配当前车型和阶段，请核对粘贴范围`);
       if (explicit && values.length!==2) throw Error(`第 ${r+1} 行应为${datePairs?'日期':'日序'}和数量两列`);
@@ -1245,7 +1261,7 @@ const campaignEditor = (() => {
   }
   return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
-    historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
+    displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),
     categoryRequest:(path,extra,request)=>draftRequest(path,edits,extra,request),
     render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,downloadTemplate,importFiles,importModule};

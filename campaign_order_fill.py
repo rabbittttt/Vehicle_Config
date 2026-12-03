@@ -7,7 +7,7 @@ from order_analysis_source import _name, load_order_facts
 from stage_workbook import (
     CONVERTED, DAILY, DIRECT, MAX_COLUMNS, NO_PREORDER, REPORT_QUANTITIES,
     SUMMARY, SUMMARY_FIELDS, _detail_rows, _get, _historical_daily_starts, _is_date, _key,
-    _quantity_axis,
+    _quantity_axis, normalize_generation_names,
 )
 
 
@@ -253,22 +253,22 @@ def _stage_rows(stage, peers, facts, today, observed):
             yield row
 
 
-def _source_names(stages):
+def _source_names(stages, name_key):
     # Resolve names across the full draft. A visible secondary can also be the
     # primary of a hidden model, or the same secondary in an unrelated family.
     owners = defaultdict(set)
     for stage in stages:
         primary, secondary = stage.key
-        owners[_name(primary)].add(('model', primary))
-        if secondary and _name(primary) != _name(secondary):
-            owners[_name(secondary)].add(('stage', stage.key))
+        owners[name_key(primary)].add(('model', primary))
+        if secondary and name_key(primary) != name_key(secondary):
+            owners[name_key(secondary)].add(('stage', stage.key))
     return owners
 
 
-def _stage_sources(stage, owners):
+def _stage_sources(stage, owners, name_key):
     primary, secondary = stage.key
-    broad = primary if owners[_name(primary)] == {('model', primary)} else None
-    exact = secondary if secondary and owners[_name(secondary)] == {('stage', stage.key)} else None
+    broad = primary if owners[name_key(primary)] == {('model', primary)} else None
+    exact = secondary if secondary and owners[name_key(secondary)] == {('stage', stage.key)} else None
     return broad, exact
 
 
@@ -280,7 +280,7 @@ def _stage_facts(raw, broad, exact):
     return days
 
 
-def build_order_preview(tables, directory, as_of=None, scope_stages=None):
+def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, display_names=None):
     """Preview actual quantities for visible stages; ownership checks use all stages."""
     today = as_of or datetime.now(timezone(timedelta(hours=8))).date()
     if isinstance(today, datetime):
@@ -288,21 +288,29 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None):
     if isinstance(today, str):
         today = date.fromisoformat(today)
     result = {'asOf':today.isoformat(), 'dataThrough':None, 'rows':[], 'notes':[]}
-    sheets = {sheet['name']:sheet for sheet in tables}
-    if not sheets or scope_stages == set():
+    if not tables or scope_stages == set():
         return result
+    display_names = display_names or {}
+    def name_key(name):
+        return _name(display_names.get(name, name))
+    tables = normalize_generation_names({'sheets':tables}, display_names)['sheets']
+    sheets = {sheet['name']:sheet for sheet in tables}
     records = _records(sheets)
     stages = _stages(sheets, records)
     by_model = defaultdict(list)
     for stage in stages:
         by_model[stage.key[0]].append(stage)
+    if display_names and scope_stages is not None:
+        present = {stage.key for stage in stages}
+        scope_stages = {key if key in present else tuple(display_names.get(v,v) for v in key)
+                        for key in scope_stages}
     selected = [stage for stage in stages if scope_stages is None or stage.key in scope_stages]
     if not selected:
         return result
-    owners = _source_names(stages)
-    names = {stage.key:_stage_sources(stage, owners) for stage in selected}
+    owners = _source_names(stages, name_key)
+    names = {stage.key:_stage_sources(stage, owners, name_key) for stage in selected}
     query = {name for pair in names.values() for name in pair if name}
-    raw, result['notes'] = load_order_facts(directory, query) if query else ({}, [])
+    raw, result['notes'] = load_order_facts(directory, query, display_names=display_names) if query else ({}, [])
     seen, observed = set(), set()
     rows = result['rows']
     for stage in selected:
@@ -314,7 +322,7 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None):
             rows.append(_item(stage, SUMMARY, '阶段', reason='车型与日程存在同名重复阶段'))
             continue
         broad, exact = names[stage.key]
-        if not broad or (stage.key[1] and _name(stage.key[0]) != _name(stage.key[1]) and not exact):
+        if not broad or (stage.key[1] and name_key(stage.key[0]) != name_key(stage.key[1]) and not exact):
             rows.append(_item(stage, SUMMARY, '报表归属', reason='代际名称匹配多个对象，已跳过该名称的独立报表'))
         facts = _stage_facts(raw, broad, exact)
         rows.extend(_daily_rows(stage, peers, records, facts, today, observed))

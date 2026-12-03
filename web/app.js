@@ -51,7 +51,8 @@ const vehicleBrands=['问界','智界','享界','尊界','尚界'];
 const productBrand=name=>vehicleBrands.find(b=>String(name ?? '').includes(b)) || '其他';
 const matchesBrand=name=>!brand || productBrand(name)===brand;
 function matchesModelAndYear(primary,secondary) {
-  return matchesBrand(primary) && (!model || primary===model) && (!year || modelYear(primary)===year || modelYear(secondary)===year);
+  const display=campaignEditor.displayName(primary);
+  return matchesBrand(display) && (!model || display===model) && (!year || modelYear(display)===year || modelYear(campaignEditor.displayName(secondary))===year);
 }
 function newId() {
   if(crypto.randomUUID)return crypto.randomUUID();
@@ -189,10 +190,12 @@ function renderKeepingScroll() {
 // Campaign names start in schedule order. Keep that order when appending models from other sources.
 function allProductNames() {
   const names=[...new Set([...campaignEditor.modelNames(),...orderRules.modelNames()])];
-  return typeof productProfiles==='undefined' ? names : productProfiles.filterNames(names);
+  const products=typeof productProfiles==='undefined' ? names : productProfiles.filterNames(names);
+  return [...new Set(products.map(campaignEditor.displayName))];
 }
 function filters() {
   const products=allProductNames();
+  model=campaignEditor.displayName(model);
   const present=new Set(products.map(productBrand));
   const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
   if (!present.has(brand)) brand='';

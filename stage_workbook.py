@@ -14,6 +14,7 @@ from openpyxl.utils import column_index_from_string, get_column_letter
 from openpyxl.utils.datetime import from_excel
 
 from excel_style import style_header
+from generation_names import generation_display_names
 from xlsx_input import MAX_BYTES, WorkbookBatch
 
 
@@ -177,7 +178,7 @@ class _DailyStages:
         return key
 
 
-def normalize_daily_identities(data, *, strict=False):
+def normalize_daily_identities(data, *, strict=False, resolve_names=None):
     """Resolve stage-only daily observations against this workbook's own schedule."""
     sheets = {s['name']:s for s in data['sheets']}
     daily = sheets.get(DAILY)
@@ -198,7 +199,7 @@ def normalize_daily_identities(data, *, strict=False):
             if not any(key) or key[0] in ('合计','总计'):
                 continue
             try:
-                target = roster.resolve(key)
+                target = roster.resolve(resolve_names(key) if resolve_names else key)
             except ValueError as exc:
                 if strict:
                     raise ValueError(f'{DAILY} 第 {idx+1} 行：{exc}') from exc
@@ -237,7 +238,8 @@ def normalize_daily_identities(data, *, strict=False):
             if conflict:
                 break
         if conflict:
-            rekey_separately(entries, target)
+            if resolve_names is None:
+                rekey_separately(entries, target)
             continue
         # Prefer the canonical row. Keep other blocks' headers and physical row positions.
         _, keep, header_index, _ = min(entries, key=lambda entry: (len(values.keys() - entry[3].keys()), entry[0] != target))
@@ -303,6 +305,126 @@ def _detail_rows(sheet):
             secondary = head.index(SECONDARY)
         elif primary and primary != '合计':
             yield n,row,head,secondary
+
+
+def _normalize_progress_sheet(sheet, resolve, strict):
+    rows = list(sheet['rows'])
+    groups = {}
+    for n,row,head,col in _detail_rows(sheet):
+        key = _key(row,col)
+        target = resolve(key)
+        groups.setdefault((id(head),target),[]).append((n,head,col,key))
+    for (_,target),entries in groups.items():
+        if all(key==target for _,_,_,key in entries):
+            continue
+        first, head, secondary, _ = entries[0]
+        merged = list(rows[first-1])
+        merged[0] = target[0]
+        _put(merged,secondary,target[1] or None)
+        conflict = False
+        for n,_,_,_ in entries[1:]:
+            for col,value in enumerate(rows[n-1]):
+                if value is None or not _quantity_axis(sheet['name'],_get(head,col)):
+                    continue
+                if _get(merged,col) not in (None,value):
+                    if strict:
+                        raise ValueError(f'{sheet["name"]}「{target[0]} / {target[1]}」{head[col]} 数量冲突，请核对第 {first}、{n} 行')
+                    conflict = True
+                    break
+                _put(merged,col,value)
+            if conflict:
+                break
+        if not conflict:
+            rows[first-1] = _trim(merged)
+            for n,_,_,_ in entries[1:]:
+                rows[n-1] = []
+    return dict(sheet,rows=rows) if rows != sheet['rows'] else sheet
+
+
+def _project_identity_metadata(original, sheet, resolve, roster):
+    # Conflicting aliases may remain independently editable in a saved draft.
+    if not any(field in original for field in ('historicalIdentities','historicalDayStarts')):
+        return sheet
+    actual = {_key(row,col) for _,row,_,col in _detail_rows(sheet)}
+    for field in ('historicalIdentities','historicalDayStarts'):
+        if field not in original:
+            continue
+        normalized = {}
+        for model,stage,*rest in original[field]:
+            raw = (model,stage)
+            key = raw if raw in actual else resolve(raw)
+            if key in actual and key not in roster.by_model.get(key[0],()):
+                normalized[(*key,*rest)] = None
+        records = list(map(list,normalized))
+        if records != sheet.get(field,[]):
+            sheet = dict(sheet)
+            if records:
+                sheet[field] = records
+            else:
+                sheet.pop(field,None)
+    return sheet
+
+
+def normalize_generation_names(data, display_names, *, strict=False):
+    """Project registered aliases onto schedule and observations, preserving physical row positions."""
+    if not display_names:
+        return data
+    summary = next(s for s in data['sheets'] if s['name'] == SUMMARY)
+    def mapped(key):
+        return tuple(display_names.get(part, part) for part in key)
+    origins = {}
+    for row in summary['rows'][1:]:
+        key = _key(row,1)
+        if key[0]:
+            origins.setdefault(mapped(key),set()).add(key)
+    ambiguous = {key for key,raw in origins.items() if len(raw)>1}
+    if strict and ambiguous:
+        raise ValueError(f'{SUMMARY}中多个日程行对应同一标准车型阶段，请核对：{sorted(ambiguous)[0]}')
+    def identity(key):
+        canonical = mapped(key)
+        return key if canonical in ambiguous else canonical
+    rows = list(summary['rows'])
+    for i,row in enumerate(rows[1:],1):
+        key = _key(row,1)
+        if key[0] and identity(key) != key:
+            model,stage = identity(key)
+            rows[i] = [model,stage or None,*row[2:]]
+    projected = dict(summary,rows=rows) if rows != summary['rows'] else summary
+    roster = _DailyStages(_key(row,1) for row in rows[1:])
+    alias_names = set(display_names) | set(display_names.values())
+    def detail_key(key):
+        target = identity(key)
+        if any(part in alias_names for part in key):
+            try:
+                return roster.resolve(target)
+            except ValueError:
+                if strict:
+                    raise
+        return target
+    results = []
+    for sheet in data['sheets']:
+        if sheet is summary:
+            updated = projected
+        elif sheet['name'] == DAILY:
+            anchors = {}
+            for model,stage,stamp in sheet.get('historicalDayStarts',()):
+                key = detail_key((model,stage))
+                if key not in roster.by_model.get(key[0],()):
+                    anchors.setdefault(key,set()).add(stamp)
+            disputed = {key for key,starts in anchors.items() if len(starts)>1}
+            if strict and disputed:
+                raise ValueError(f'{DAILY}的历史起始日冲突，请核对：{sorted(disputed)[0]}')
+            def daily_identity(key):
+                return key if detail_key(key) in disputed else identity(key)
+            daily = normalize_daily_identities({'sheets':[projected,sheet]},strict=strict,resolve_names=daily_identity)['sheets'][1]
+            updated = _project_identity_metadata(sheet,daily,detail_key,roster)
+        elif sheet['name'] in PROGRESS_SHEETS:
+            progress = _normalize_progress_sheet(sheet,detail_key,strict)
+            updated = _project_identity_metadata(sheet,progress,detail_key,roster)
+        else:
+            updated = sheet
+        results.append(updated)
+    return dict(data,sheets=results) if any(a is not b for a,b in zip(results,data['sheets'])) else data
 
 
 def _historical_daily_starts(daily, scheduled):
@@ -856,7 +978,8 @@ def _report_entries(name, head, row_pairs, first_number, *, mixed_daily=False):
     return entries
 
 
-def _read_workbook_sheets(path_or_bytes, scope=None):
+def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
+    names = display_names or {}
     if isinstance(path_or_bytes, bytes):
         raw = path_or_bytes
     else:
@@ -893,10 +1016,10 @@ def _read_workbook_sheets(path_or_bytes, scope=None):
                 result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,ws.title))
                 if scope is None:
                     for row in result[-1]['rows'][1:]:
-                        model, stage = _key(row,1)
+                        model, stage = (names.get(v,v) for v in _key(row,1))
                         if model:
                             stages_by_model.setdefault(model,set()).add(stage)
-                    daily_stages = _DailyStages(_key(row,1) for row in result[-1]['rows'][1:])
+                    daily_stages = _DailyStages((model,stage) for model,stages in stages_by_model.items() for stage in stages)
                 continue
             if scope == 'reporting':
                 prefix = []
@@ -966,9 +1089,9 @@ def _read_workbook_sheets(path_or_bytes, scope=None):
                             row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns,
                                                mixed_daily=mixed_daily)
                         model = _get(row,0)
-                        known = stages_by_model.get(model,())
+                        known = stages_by_model.get(names.get(model,model),())
                         if name == DAILY and daily_stages and implicit_stage and model:
-                            daily_stages.resolve((model,''), single_primary=True)
+                            daily_stages.resolve((names.get(model,model),''), single_primary=True)
                         if stage_as_first and model:
                             row[0] = None
                             _put(row,headers.index(SECONDARY),model)
@@ -1001,9 +1124,11 @@ def _read_workbook_sheets(path_or_bytes, scope=None):
         cached.close()
 
 
-def import_workbook(path_or_bytes):
+def import_workbook(path_or_bytes, *, display_names=None):
     """Explicit migration of a complete workbook."""
-    result = normalize_daily_identities({'sheets':_read_workbook_sheets(path_or_bytes)}, strict=True)['sheets']
+    data = {'sheets':_read_workbook_sheets(path_or_bytes,display_names=display_names)}
+    result = (normalize_generation_names(data,display_names,strict=True) if display_names else
+              normalize_daily_identities(data,strict=True))['sheets']
     keys = {_key(row,1) for row in result[0]['rows'][1:]}
     for sheet in result[1:]:
         historic = {_key(row,idx) for _,row,_,idx in _detail_rows(sheet)} - keys
@@ -1084,10 +1209,11 @@ REVIEW_COLUMNS = BACKFILLED | REPORT_INPUTS
 PREORDER_TOTAL_COLUMNS = {16,17,22}
 
 
-def _summary_import_edits(target, source, scope):
+def _summary_import_edits(target, source, scope, display_names):
     records = {}
     for n,row in enumerate(target['rows'][1:],2):
-        records.setdefault(_key(row,1),[]).append((n,row))
+        key = tuple(display_names.get(v,v) for v in _key(row,1))
+        records.setdefault(key,[]).append((n,row))
     next_row = len(target['rows'])+1
     columns = range(1,13) if scope=='schedule' else sorted(REPORT_INPUTS)
     seen = set()
@@ -1114,7 +1240,7 @@ def _summary_import_edits(target, source, scope):
             yield dict(sheet=SUMMARY,row=n,col=col,value=value)
 
 
-def _report_import_edits(target, source, stages):
+def _report_import_edits(target, source, stages, display_names):
     daily = source['name']==DAILY
     def quantity_rows(sheet):
         for block,start in enumerate(sheet['headerRows']):
@@ -1137,17 +1263,28 @@ def _report_import_edits(target, source, stages):
                 if value is not None:
                     yield key,n,axis,value
 
+    roster = _DailyStages(stages)
+    alias_names = set(display_names) | set(display_names.values())
+    def register_key(raw_key, single_primary=False):
+        key = tuple(display_names.get(v,v) for v in raw_key)
+        if daily or any(part in alias_names for part in raw_key):
+            return roster.resolve(key,single_primary=single_primary)
+        return key
     current = {}
     for key,n,row,axes in quantity_rows(target):
+        if any(part in alias_names for part in key):
+            try:
+                key = register_key(key)
+            except ValueError:
+                pass  # Unrelated ambiguous historical rows can still be edited by physical row.
         current.setdefault(key,[]).append((n,row,axes))
     seen = {}
-    roster = _DailyStages(stages) if daily else None
     historical_starts = _historical_daily_starts(target, stages) if daily else {}
     entries = source['entries'] if 'entries' in source else wide_entries(source)
     for input_key,source_row,axis,value in entries:
         where = f'{source["name"]} 第 {source_row} 行「{" / ".join(filter(None,input_key))}」'
         try:
-            key = roster.resolve(input_key,single_primary=source.get('singlePrimary',False)) if daily else input_key
+            key = register_key(input_key,source.get('singlePrimary',False))
         except ValueError as exc:
             raise ValueError(f'{where}：{exc}') from exc
         if key not in current and key not in stages:
@@ -1176,10 +1313,11 @@ def _report_import_edits(target, source, stages):
                 raise ValueError(f'{where} 的 {axis} 超出可用日期范围') from exc
         matches = [(n,r,a[axis]) for n,r,a in current.get(key,[]) if axis in a]
         if (key,axis) in seen:
-            if daily and seen[key,axis] == value:
+            previous,previous_key = seen[key,axis]
+            if previous == value and (daily or previous_key != input_key):
                 continue
             raise ValueError(f'{where} 的 {axis} 匹配多条记录，请核对同一车型阶段的重复填报')
-        seen[key,axis] = value
+        seen[key,axis] = (value,input_key)
         if len(matches)>1:
             if daily and {_get(r,col) for _,r,col in matches} - {None} == {value}:
                 continue  # Unchanged export of already reconciled observations.
@@ -1200,20 +1338,23 @@ def _report_import_edits(target, source, stages):
             yield dict(sheet=source['name'],model=key[0],secondary=key[1],value=value,**location)
 
 
-def module_import_edits(data, raw_bytes, scope):
+def module_import_edits(data, raw_bytes, scope, *, display_names=None):
     """Merge populated, writable cells by stage and date/day into the active draft."""
     if scope not in ('schedule','reporting'):
         raise ValueError('未知的导入模块')
+    data = normalize_generation_names(data,display_names)
     current = {sheet['name']:sheet for sheet in data['sheets']}
     stages = {}
     for row in current[SUMMARY]['rows'][1:]:
         key = _key(row,1)
         stages.setdefault(key,[]).append(row)
     fixed, additions = [], []
-    for source in _read_workbook_sheets(raw_bytes, scope):
+    for source in _read_workbook_sheets(raw_bytes, scope, display_names):
         name = source['name']
-        changes = (_summary_import_edits(current[name],source,scope) if name==SUMMARY else
-                   _report_import_edits(current[name],source,stages))
+        if name == SUMMARY and display_names:
+            source = normalize_generation_names({'sheets':[source]},display_names,strict=True)['sheets'][0]
+        changes = (_summary_import_edits(current[name],source,scope,display_names or {}) if name==SUMMARY else
+                   _report_import_edits(current[name],source,stages,display_names or {}))
         for edit in changes:
             (additions if 'model' in edit else fixed).append(edit)
             if len(fixed)+len(additions)>20000:
@@ -1412,15 +1553,17 @@ def _update_dependents(sheets, source, n, before):
         _put(row,idx,new_key[1] or None)
 
 
-def apply_edits(data, edits, *, observe=None):
+def apply_edits(data, edits, *, observe=None, display_names=None):
     if not isinstance(edits,list) or len(edits)>20000:
         raise ValueError('单次最多修改 20000 个单元格')
-    result = backfill_totals(deepcopy(data))
+    result = backfill_totals(deepcopy(normalize_generation_names(data,display_names)))
     if not edits:
         return result
     sheets = {s['name']:s for s in result['sheets']}
     previous = _observed_totals(sheets)
     schedule_identity_changed = False
+    alias_names = set(display_names or {}) | set((display_names or {}).values())
+    roster = None
     for edit in edits:
         if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or 'value' not in edit:
             raise ValueError('修改记录缺少表名或值')
@@ -1432,6 +1575,16 @@ def apply_edits(data, edits, *, observe=None):
         if 'model' in edit:
             if sheet['name'] == SUMMARY:
                 raise ValueError(f'{SUMMARY}使用行和列定位')
+            if display_names and isinstance(edit['model'],str) and isinstance(edit.get('secondary',''),str):
+                raw = (edit['model'].strip(),edit.get('secondary','').strip())
+                if any(v in alias_names for v in raw):
+                    if roster is None:
+                        roster = _DailyStages(_key(row,1) for row in sheets[SUMMARY]['rows'][1:])
+                    section = None if sheet['name']==DAILY else edit.get('section',1)
+                    # A conflicting saved row keeps its exact key until an editor fixes it.
+                    if not any(_locations(sheet,*raw,section)):
+                        key = roster.resolve(tuple(display_names.get(v,v) for v in raw))
+                        edit = {**edit,'model':key[0],'secondary':key[1]}
             if observe is not None:
                 observe(sheet,edit)
             _series_edit(sheet,edit)
@@ -1453,6 +1606,9 @@ def apply_edits(data, edits, *, observe=None):
             raise ValueError('合计行不可填写')
         if col==1 and edit['value'] in (PRIMARY,'合计'):
             raise ValueError('该名称为保留表头')
+        if display_names and header[col-1] in (PRIMARY,SECONDARY) and isinstance(edit['value'],str):
+            value = edit['value'].strip()
+            edit = {**edit,'value':display_names.get(value,value)}
         if observe is not None:
             observe(sheet,edit)
         before = list(rows[n-1]) if sheet['name']==SUMMARY and col in (1,2) else []
@@ -1474,10 +1630,14 @@ def apply_edits(data, edits, *, observe=None):
         if sheet['name'] == SUMMARY:
             if col in (1,2):
                 schedule_identity_changed = True
+                roster = None
             _summary_calculate(sheet,n,{col})
             if before:
                 _update_dependents(sheets,sheet,n,before)
-    if schedule_identity_changed:
+    if display_names:
+        result = normalize_generation_names(result,display_names)
+        sheets = {sheet['name']:sheet for sheet in result['sheets']}
+    elif schedule_identity_changed:
         result = normalize_daily_identities(result)
         sheets = {sheet['name']:sheet for sheet in result['sheets']}
     _reconcile_totals(sheets, previous)

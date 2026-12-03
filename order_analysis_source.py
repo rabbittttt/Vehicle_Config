@@ -194,7 +194,7 @@ def _cancel(sheet, kind, epoch, notes):
         notes.append(f'{sheet.title} 有 {len(invalid)} 天分时数量或小时无效、重复，已跳过这些日期的分时小订数')
 
 
-def _read_report(path, report, model_names):
+def _read_report(path, report, model_names, display_names):
     records, notes = [], []
     before = path.stat()
     with closing(load_workbook(path, read_only=True, data_only=True, keep_links=False)) as book:
@@ -202,7 +202,8 @@ def _read_report(path, report, model_names):
             match = (CANCEL_SHEET if report == 'cancel' else DAILY_SHEET).fullmatch(sheet.title.strip())
             if not match:
                 continue
-            model = model_names.get(_name(match[1]))
+            source_name = match[1].strip()
+            model = model_names.get(_name(display_names.get(source_name, source_name)))
             if not model:
                 continue
             sheet_notes = []
@@ -218,13 +219,14 @@ def _read_report(path, report, model_names):
     return records, notes
 
 
-def load_order_facts(directory, models):
+def load_order_facts(directory, models, *, display_names=None):
     """Return observed quantities by supplied model name, ISO date and metric, and source issues."""
     names, notes = {}, []
+    display_names = display_names or {}
     for model in models:
         if not isinstance(model, str) or not model.strip():
             continue
-        key = _name(model)
+        key = _name(display_names.get(model, model))
         if key in names and names[key] != model:
             names[key] = None
         else:
@@ -238,7 +240,7 @@ def load_order_facts(directory, models):
     for title, report in REPORTS.items():
         path = root / f'鸿蒙智行{title}.xlsx'
         try:
-            records, problems = _read_report(path, report, names)
+            records, problems = _read_report(path, report, names, display_names)
         except FileNotFoundError:
             notes.append(f'未找到{path.name}')
             continue
