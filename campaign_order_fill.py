@@ -272,11 +272,20 @@ def _stage_sources(stage, owners, name_key):
     return broad, exact
 
 
-def _stage_facts(raw, broad, exact):
+def _stage_facts(raw, broad, exact, stage, peers):
     days = {date.fromisoformat(stamp):dict(fields) for stamp, fields in raw.get(broad, {}).items()}
     for stamp, fields in raw.get(exact, {}).items():
-        day = days.setdefault(date.fromisoformat(stamp), {})
-        day.update({metric:{**fact, 'specific':True} for metric, fact in fields.items()})
+        day = date.fromisoformat(stamp)
+        target = days.setdefault(day, {})
+        for metric, fact in fields.items():
+            if metric in ('cumulative_net', 'cumulative_lock') and _stamp(fact.get('start')) != stage.launch.start:
+                continue
+            if fact.get('partial'):
+                # A partial hourly observation cannot displace a complete, attributable daily count.
+                parent = target.get(metric)
+                if parent and not parent.get('partial') and not _ambiguous(stage, peers, day, metric, parent):
+                    continue
+            target[metric] = {**fact, 'specific':True}
     return days
 
 
@@ -336,7 +345,7 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, dis
         broad, exact = names[stage.key]
         if not broad or (stage.key[1] and name_key(stage.key[0]) != name_key(stage.key[1]) and not exact):
             rows.append(_item(stage, SUMMARY, '报表归属', reason='代际名称匹配多个对象，已跳过该名称的独立报表'))
-        facts = _stage_facts(raw, broad, exact)
+        facts = _stage_facts(raw, broad, exact, stage, peers)
         rows.extend(_daily_rows(stage, peers, records, facts, today, observed))
         rows.extend(_stage_rows(stage, peers, facts, today, observed))
     if observed:

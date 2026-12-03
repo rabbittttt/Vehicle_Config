@@ -32,8 +32,9 @@ LAUNCH_TOTALS = {
 }
 DAILY_SHEET = re.compile(r'(.+?)\s*by天(?:第\s*\d+\s*期)?', re.IGNORECASE)
 CANCEL_SHEET = re.compile(r'(.+?)_(日度退订|小订分时退订)')
-READ_ERRORS = (OSError, BadZipFile, InvalidFileException, ParseError, SyntaxError,
-               EOFError, ZlibError, ValueError, KeyError, TypeError, IndexError)
+SHEET_ERRORS = (BadZipFile, ParseError, SyntaxError, EOFError, ZlibError, ValueError,
+                KeyError, TypeError, IndexError, OverflowError)
+READ_ERRORS = (OSError, InvalidFileException, *SHEET_ERRORS)
 
 
 def _name(value):
@@ -173,14 +174,20 @@ def _launch_axis(periods, raw_dates, epoch, start):
             continue
         offset = int(label[1:]) - 1
         if offset > (date.max - first).days:
-            return [], False
+            continue
         expected = first + timedelta(days=offset)
         raw = _cell(raw_dates, i)
         if raw is not None and str(raw).strip():
             # A yearless date can verify the configured Dn. Never interpret an
             # unrecognised or contradictory source value as an empty date.
             match = re.fullmatch(r'(\d{1,2})[-/.月](\d{1,2})日?', str(raw).strip())
-            if not match or (int(match[1]), int(match[2])) != (expected.month, expected.day):
+            if not match:
+                continue
+            try:
+                month_day = date(2000, int(match[1]), int(match[2]))
+            except ValueError:
+                continue
+            if (month_day.month, month_day.day) != (expected.month, expected.day):
                 return [], False
         dates[i] = expected.isoformat()
     return dates, True
@@ -296,17 +303,18 @@ def _read_report(path, report, model_names, display_names, launch_starts):
     before = path.stat()
     with closing(load_workbook(path, read_only=True, data_only=True, keep_links=False)) as book:
         matches = defaultdict(list)
-        for title in book.sheetnames:
+        for sheet in book.worksheets:
+            title = sheet.title
             match = (CANCEL_SHEET if report == 'cancel' else DAILY_SHEET).fullmatch(title.strip())
             if not match:
                 continue
             source_name = match[1].strip()
             model = model_names.get(_name(display_names.get(source_name, source_name)))
             if model:
-                matches[model].append((title, match))
+                matches[model].append((sheet, match))
         for model, sheets in matches.items():
-            for title, match in sheets:
-                sheet = book[title]
+            for sheet, match in sheets:
+                title = sheet.title
                 # Some exports declare A1:A1 (or just the heading) despite
                 # storing a full matrix in sheetData. Iterate its physical rows.
                 sheet.reset_dimensions()
@@ -315,9 +323,15 @@ def _read_report(path, report, model_names, display_names, launch_starts):
                          and not re.search(r'第\s*\d+\s*期$', title.strip()) else None)
                 values = (_cancel(sheet, match[2], book.epoch, sheet_notes) if report == 'cancel' else
                           _matrix(sheet, report, book.epoch, sheet_notes, start))
-                for day, metric, value, rank, cell, qualifiers in values:
-                    fact = {'value': value, 'source': f'{path.name} / {sheet.title}!{cell}', **(qualifiers or {})}
-                    records.append(((model, day, metric), rank, fact))
+                sheet_records = []
+                try:
+                    for day, metric, value, rank, cell, qualifiers in values:
+                        fact = {'value': value, 'source': f'{path.name} / {sheet.title}!{cell}', **(qualifiers or {})}
+                        sheet_records.append(((model, day, metric), rank, fact))
+                except SHEET_ERRORS:
+                    notes.append(f'{path.name} / {title} 无法读取，已跳过该工作表')
+                    continue
+                records.extend(sheet_records)
                 notes.extend(f'{path.name} / {issue}' for issue in sheet_notes)
     after = path.stat()
     if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):

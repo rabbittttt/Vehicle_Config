@@ -72,10 +72,13 @@ class LaunchLayoutTests(unittest.TestCase):
         starts = {'首发车型':'2025-12-31'}
         self.book.save(self.path)
         self.assertEqual(self.read(starts)[0]['首发车型']['2026-01-01']['direct']['value'], 0)
-        for bad in ('12/29', '#VALUE!'):
+        ws['C2'] = '12/29'
+        self.book.save(self.path)
+        self.assertFalse(self.read(starts)[0])
+        for bad in ('13/40', '#VALUE!'):
             ws['C2'] = bad
             self.book.save(self.path)
-            self.assertFalse(self.read(starts)[0])
+            self.assertEqual(set(self.read(starts)[0]['首发车型']), {'2025-12-31'})
         ws['B2'] = date(2024, 12, 31)
         self.book.save(self.path)
         self.assertEqual(set(self.read(starts)[0]['首发车型']), {'2024-12-31'})

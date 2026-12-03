@@ -2,8 +2,10 @@ import tempfile
 import unittest
 from contextlib import contextmanager
 from datetime import date
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from openpyxl import Workbook
 from openpyxl.utils.datetime import CALENDAR_MAC_1904, to_excel
@@ -136,6 +138,27 @@ class OrderAnalysisSourceTests(unittest.TestCase):
         self.assertEqual(second['cumulative_net']['value'], 15)
         self.assertEqual(second['cumulative_lock']['value'], 8)
         self.assertEqual(second['cumulative_net']['start'], self.first.isoformat())
+
+    def test_unreadable_sheet_keeps_other_models_and_reports_for_the_same_model(self):
+        with self.book('小订退订分析') as book:
+            self.sheet(book, self.model + '_日度退订', ['取消日期', '当日小订退'],
+                       [self.first, 123], [self.second, 987654])
+            self.sheet(book, self.model + '_小订分时退订', ['小订日期', '小订小时', '小订数'],
+                       [self.first, 20, 0])
+            self.sheet(book, self.edition + '_日度退订', ['取消日期', '当日小订退'],
+                       [self.second, 0])
+        path = self.directory/'鸿蒙智行小订退订分析.xlsx'
+        with ZipFile(BytesIO(path.read_bytes())) as original, ZipFile(path, 'w') as target:
+            for member in original.infolist():
+                data = original.read(member)
+                if member.filename == 'xl/worksheets/sheet1.xml':
+                    self.assertIn(b'<v>987654</v>', data)
+                    data = data.replace(b'<v>987654</v>', b'<v>invalid-number</v>')
+                target.writestr(member, data)
+        facts, notes = load_order_facts(self.directory, [self.model, self.edition])
+        self.assertEqual(set(facts[self.model][self.first.isoformat()]), {'small'})
+        self.assertEqual(facts[self.edition][self.second.isoformat()]['small_cancel']['value'], 0)
+        self.assertTrue(any(self.model + '_日度退订' in note and '已跳过' in note for note in notes))
 
     def test_damaged_or_replaced_book_does_not_contribute_partial_facts(self):
         with self.book('首销期订单节奏') as book:

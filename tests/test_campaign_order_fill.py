@@ -174,6 +174,42 @@ class OrderPreviewTests(unittest.TestCase):
                 self.assertEqual([r['after'] for r in rows if r.get('edit') and r['sheet'] == DIRECT], [3,4])
                 self.assertTrue(any(r['field']=='报表归属' for r in rows))
 
+    def test_partial_secondary_preserves_other_usable_days_metrics_and_models(self):
+        data = workbook(schedule('甲', '首发'), schedule('乙'))
+        facts = {'甲':days(small=[0, 5], direct=[None, 4, 7]),
+                 '首发':days(small=[2, 8], net=[None, 10]),
+                 '乙':days(direct=[None, 6, 0])}
+        facts['首发']['2026-01-01']['small']['partial'] = True
+        data = apply_edits(data, [dict(sheet=SUMMARY, row=2, col=26, value=88)])
+        rows, _ = preview(data, facts)
+        proposed = [r for r in rows if r.get('edit')]
+        values = {(r['model'], r['sheet'], r.get('day')):r['after'] for r in proposed}
+        self.assertEqual([values['甲', DAILY, i] for i in (1, 2)], [0, 8])
+        self.assertEqual([values['甲', DIRECT, i] for i in (1, 2)], [4, 7])
+        self.assertEqual([values['乙', DIRECT, i] for i in (1, 2)], [6, 0])
+        saved = apply_edits(data, [r['edit'] for r in proposed])
+        self.assertEqual(saved['sheets'][0]['rows'][1][25], 88)
+        overlapping = workbook(schedule('甲','首发'), schedule('甲','二期'))
+        rows, _ = preview(overlapping, facts, scope={('甲','首发')})
+        first = next(r for r in rows if r['sheet']==DAILY and r.get('day')==1)
+        self.assertTrue(first['partial'])
+        self.assertNotIn('edit', first)
+
+    def test_mismatched_secondary_cumulative_preserves_valid_parent_for_that_metric(self):
+        data = workbook(schedule('甲','首发'))
+        facts = {'甲':days(cumulative_net=[None,None,6]), '首发':days(cumulative_net=[None,None,99],
+                                                                 cumulative_lock=[None,None,0])}
+        stamp = '2026-01-03'
+        facts['甲'][stamp]['cumulative_net']['start'] = '2026-01-02'
+        facts['首发'][stamp]['cumulative_net']['start'] = '2026-01-01'
+        facts['首发'][stamp]['cumulative_lock']['start'] = '2026-01-02'
+        rows, _ = preview(data, facts)
+        values = {r['field']:r['after'] for r in rows if r.get('stageTotal') and r.get('edit')}
+        self.assertEqual(values, {'首销期净大定':6, '首销期锁单':0})
+        data['sheets'][0]['rows'].append(schedule('甲', '二期'))
+        rows, _ = preview(data, facts, scope={('甲','首发')})
+        self.assertFalse(any(r['field']=='首销期净大定' and r.get('edit') for r in rows))
+
     def test_terminal_net_and_lock_must_start_on_maintained_launch_d1(self):
         data = workbook(schedule())
         facts = {'甲':days(cumulative_net=[None, None, 11], cumulative_lock=[None, None, 7])}
