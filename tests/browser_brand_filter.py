@@ -84,14 +84,14 @@ def check(browser):
             content = page.locator("#content")
             expect(brand).to_have_value("")
             brands = brand.locator("option").all_text_contents()
-            assert set(brands) == {"全部品牌", "问界", "智界", "享界", "尊界", "尚界", "其他"}
+            assert set(brands) == {"全部品牌", "问界", "智界", "其他"}
             page.locator("[data-view=benefits]").click()
             assert brand.locator("option").all_text_contents() == brands
-            assert "2029款" in year.locator("option").all_text_contents()
-            expect(content).to_contain_text("历史权益")
+            assert "2029款" not in year.locator("option").all_text_contents()
+            expect(content).not_to_contain_text("历史权益")
             expect(content).not_to_contain_text("尚界 Z7")
             page.locator("[data-view=rivals]").click()
-            assert brand.locator("option").all_text_contents() == brands
+            assert set(brand.locator("option").all_text_contents()) == set(brands) | {"享界"}
             expect(content.get_by_label("享界 S9T的竞品车型")).to_have_value("竞品丙")
             expect(content).not_to_contain_text("尚界 Z7")
             page.locator("[data-tab=generation]").click()

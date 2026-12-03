@@ -351,7 +351,7 @@ def category_preview(base, file, data, models, *, display_names=None):
             if not isinstance(models,dict) or not isinstance(models.get(scope),list) or any(
                     not isinstance(n,str) for n in models[scope]):
                 raise ValueError('车型列表无效')
-            allowed = list(scheduled.union(models[scope]))
+            allowed = list(scheduled)
             incoming = sheet_records(scope,book,cached,batch)
             try:
                 profiles[scope] = preview_rows(scope,incoming,data,allowed,display_names=display_names)

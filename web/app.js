@@ -187,11 +187,12 @@ function renderKeepingScroll() {
   if(selector)$('#content')?.querySelector(selector)?.focus({preventScroll:true});
   if(top||left)$('#content .scroll')?.scrollTo(left,top);
 }
-// Campaign names start in schedule order. Keep that order when appending models from other sources.
+// Rule tables may also reference generations outside the reporting schedule.
 function allProductNames() {
-  const names=[...new Set([...campaignEditor.modelNames(),...orderRules.modelNames()])];
-  const products=typeof productProfiles==='undefined' ? names : productProfiles.filterNames(names);
-  return [...new Set(products.map(campaignEditor.displayName))];
+  const names=campaignEditor.modelNames();
+  if (view==='rivals') return productProfiles.filterNames(names);
+  if (isRuleView()) names.push(...orderRules.modelNames());
+  return [...new Set(names.map(campaignEditor.displayName))];
 }
 function filters() {
   const products=allProductNames();
@@ -202,7 +203,7 @@ function filters() {
   updateOptions($('#brand'),option('','全部品牌','')+brands.map(b=>option(b,b,'')).join(''),brand);
   const names=products.filter(matchesBrand);
   if (!names.includes(model)) model='';
-  const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(orderRules.yearNames(),names);
+  const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(isRuleView()?orderRules.yearNames():[],names);
   const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
   if (!years.includes(year)) year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);

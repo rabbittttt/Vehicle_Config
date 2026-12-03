@@ -11,15 +11,6 @@ const productProfiles = (() => {
   const ready = () => Boolean(state);
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
-  function filterNames(known,data=draft,display=campaignEditor.displayName) {
-    const names=new Set([...known,...(data?.benefits || []).map(row=>row.model)].map(display));
-    const represented=new Set([...names].flatMap(seriesMembers));
-    const linked=(data?.rivals || []).flatMap(row=>row.models.flatMap(seriesMembers));
-    for (const series of [...(data?.rivalSeries || []),...linked]) {
-      if (!represented.has(series)) names.add(series);
-    }
-    return [...names];
-  }
   // Match product_profiles.series_members when projecting unsaved schedule edits into the grid.
   function seriesMembers(name) {
     const original=name.trim().replace(/\s+/g,' ');
@@ -38,10 +29,9 @@ const productProfiles = (() => {
     return [...codes].map(code=>brand+' '+code);
   }
   function namesFor(scope,data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
-    let names=[...known,...(data?.benefits || []).map(row=>row.model)].map(display);
+    let names=known.map(display);
     if (scope==='rivals') {
-      const linked=data?.rivals.flatMap(row=>row.models) || [];
-      names=[...names,...linked,...(data?.rivalSeries || [])].flatMap(seriesMembers);
+      names=[...names,...(data?.rivalSeries || []),...(data?.rivals || []).flatMap(r=>r.models)].flatMap(seriesMembers);
     }
     // Order Analysis's full model selector sorts by brand and compact subject name.
     const rows=[...new Set(names)].map(name=>{
@@ -52,6 +42,11 @@ const productProfiles = (() => {
     });
     rows.sort((a,b)=>a.rank-b.rank || (a.key<b.key?-1:a.key>b.key?1:0));
     return rows.map(row=>row.name);
+  }
+  function filterNames(known,data=draft,display=campaignEditor.displayName) {
+    const names=[...new Set(known.map(display))];
+    const represented=new Set(names.flatMap(seriesMembers));
+    return names.concat(namesFor('rivals',data,known,display).filter(series=>!represented.has(series)));
   }
   function accept(next) {
     state=next; draft=next.draft; undo=[]; redo=[];
@@ -111,7 +106,7 @@ const productProfiles = (() => {
   }
   function benefitGroups(data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
     const groups=new Map(namesFor('benefits',data,known,display).map(name=>[name,[]]));
-    for (const row of data.benefits) groups.get(display(row.model)).push(row);
+    for (const row of data.benefits) groups.get(display(row.model))?.push(row);
     return groups;
   }
   async function editBenefit(modelName,row) {
@@ -178,8 +173,19 @@ const productProfiles = (() => {
   function rivalTiles(names) {
     return names.map(name=>`<span class="rival-tile">${esc(name)}</span>`).join('');
   }
+  function removeScheduledModel(name,group) {
+    const remaining=new Set([...campaignEditor.modelNames().flatMap(seriesMembers),...(draft.rivalSeries || [])]);
+    const removed=new Set(seriesMembers(name).filter(series=>!remaining.has(series)));
+    const next={...draft,benefits:draft.benefits.filter(row=>campaignEditor.displayName(row.model)!==name),
+      rivals:draft.rivals.flatMap(row=>{
+        if (!row.models.some(m=>removed.has(m))) return [row];
+        const models=row.models.filter(m=>!removed.has(m));
+        return models.length?[{...row,models}]:[];
+      })};
+    replace(next,group);
+  }
   function addRivalSeries() {
-    modal('新增车型',`<form class="form">
+    modal('新增车系',`<form class="form">
       <label class="wide">车系<input name="series" required maxlength="256" placeholder="问界 M9"></label>
       <label class="wide">竞品车型<input name="competitors" placeholder="竞品甲、竞品乙"></label>
       <button type="submit" hidden>添加</button></form>`,values=>{
@@ -273,7 +279,7 @@ const productProfiles = (() => {
     if (!families.includes(rivalSeries)) rivalSeries='';
     $('#actions').innerHTML='<label class="profile-date">车系<select id="rival-series">'+
       option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>'+
-      (readonly?'':'<button id="new-rival-series">新增车型</button>')+
+      (readonly?'':'<button id="new-rival-series">新增车系</button>')+
       (!readonly && families.length?'<button id="batch-rivals">批量粘贴</button>':'');
     $('#rival-series').onchange=e=>{rivalSeries=e.target.value;page=1;render();};
     if ($('#batch-rivals')) $('#batch-rivals').onclick=()=>batchRivals(families);
@@ -417,7 +423,7 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {ready,filterNames,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
+  return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
     namesFor,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};
@@ -487,6 +493,7 @@ const scheduleExcel = (() => {
     function modelsIn(snapshot) {
       const names=new Set();
       for (const sheet of snapshot?.sheets || []) {
+        if (sheet.name!==campaignEditor.summaryName) continue;
         const headers=new Set(sheet.headerRows);
         sheet.rows.forEach((row,i)=>{
           if (row[0] && !headers.has(i+1) && !['合计','总计'].includes(row[0])) names.add(row[0]);

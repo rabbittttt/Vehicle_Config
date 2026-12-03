@@ -58,7 +58,7 @@ def check_benefit_exports(page):
         dialog = page.get_by_role('dialog')
         dialog.locator('[name=source]').select_option(edition)
         dialog.locator('summary').click()
-        expect(dialog.get_by_role('checkbox')).to_have_count(2 if edition=='published' else 1)
+        expect(dialog.get_by_role('checkbox')).to_have_count(1)
         dialog.get_by_label(label, exact=True).check()
         with page.expect_download() as received:
             confirm(page)
@@ -101,9 +101,11 @@ def check(browser, directory):
         page.set_viewport_size({'width':390,'height':844})
         expect(row.locator('.report-name')).to_have_text(STANDARD)
         expect(report_cell(row, 'D1')).to_be_in_viewport()
+        page.locator('.mobile-filter-toggle').click()
         for name in (ORIGINAL, ALIAS):
             search.fill(name)
             expect(report_cell(row, 'D1')).to_have_text('7')
+        page.locator('.mobile-filter-toggle').click()
         paste_named_quantity(page, row, ORIGINAL, 2, 0)
         paste_named_quantity(page, row, STANDARD, 3, 11)
         page.locator('#save').click()

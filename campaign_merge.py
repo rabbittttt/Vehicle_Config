@@ -198,6 +198,8 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
     if base==latest and not resolutions:
         local = apply(base,edits)
         return local,local
+    if any(isinstance(edit,dict) and edit.get('action')=='deleteModel' for edit in edits):
+        raise Conflict('车型日程与填报草稿已有更新，请重新载入后核对要删除的车型')
     touches = Touches(base)
     local = apply(base, edits, observe=touches)
     if local==latest:

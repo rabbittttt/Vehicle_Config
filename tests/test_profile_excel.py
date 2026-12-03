@@ -4,7 +4,7 @@ from unittest import TestCase
 
 from openpyxl import Workbook, load_workbook
 from profile_excel import category_preview, preview, workbook
-from stage_workbook import empty_workbook
+from stage_workbook import SUMMARY, apply_edits, empty_workbook
 
 
 def legacy_file(title, headers, rows):
@@ -20,6 +20,11 @@ def legacy_file(title, headers, rows):
     return {'raw': output.getvalue()}
 
 
+def schedule(*names):
+    return apply_edits(empty_workbook(), [dict(sheet=SUMMARY,row=i,col=1,value=name)
+                                         for i,name in enumerate(names,2)])
+
+
 class ProfileExcelTests(TestCase):
     def test_benefit_import_matches_display_names_without_rewriting_existing_records(self):
         original, standard = '智界RX 2027款', '智界 RX 2027款'
@@ -27,7 +32,7 @@ class ProfileExcelTests(TestCase):
         data = {'rivals':[], 'benefits':[benefit]}
         def import_row(model, details, ident):
             row = [model,'Ultra','2026-11-01','',details,ident]
-            result = category_preview(empty_workbook(), {'raw':workbook('benefits',[row])}, data,
+            result = category_preview(schedule(standard), {'raw':workbook('benefits',[row])}, data,
                                       {'benefits':[standard]}, display_names={original:standard})
             return result['profiles']['benefits']
         for model in (original, standard):
@@ -69,7 +74,7 @@ class ProfileExcelTests(TestCase):
     def test_category_import_recognizes_partial_workbooks_and_names_invalid_sheets(self):
         empty = {'benefits':[], 'rivals':[]}
         models = {'benefits':['甲'], 'rivals':['甲']}
-        base = empty_workbook()
+        base = schedule('甲')
         file = legacy_file('竞品车型', ['车型','竞品车型'], [['甲','竞品一']])
         result = category_preview(base,file,empty,models)
         self.assertEqual(result['edits'],[])

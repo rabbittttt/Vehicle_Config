@@ -1279,7 +1279,6 @@ def _report_import_edits(target, source, stages, display_names):
                 pass  # Unrelated ambiguous historical rows can still be edited by physical row.
         current.setdefault(key,[]).append((n,row,axes))
     seen = {}
-    historical_starts = _historical_daily_starts(target, stages) if daily else {}
     entries = source['entries'] if 'entries' in source else wide_entries(source)
     for input_key,source_row,axis,value in entries:
         where = f'{source["name"]} 第 {source_row} 行「{" / ".join(filter(None,input_key))}」'
@@ -1287,7 +1286,7 @@ def _report_import_edits(target, source, stages, display_names):
             key = register_key(input_key,source.get('singlePrimary',False))
         except ValueError as exc:
             raise ValueError(f'{where}：{exc}') from exc
-        if key not in current and key not in stages:
+        if key not in stages:
             raise ValueError(f'{where} 找不到车型阶段，请核对车型与日程')
         stage_rows = stages.get(key,[])
         if len(stage_rows)>1:
@@ -1304,7 +1303,7 @@ def _report_import_edits(target, source, stages, display_names):
                 raise ValueError(f'{where}：{DAILY_DATE_IMPORT_HINT}')
             if no_orders:
                 raise ValueError(f'{where} 为无小订阶段，不能填报小订量')
-            start = _get(stage_rows[0],8) if stage_rows else historical_starts.get(key)
+            start = _get(stage_rows[0],8)
             if not _is_date(start):
                 raise ValueError(f'{where} 请先在车型与日程中填写小订开始日期，再导入 {axis}')
             try:
@@ -1553,6 +1552,31 @@ def _update_dependents(sheets, source, n, before):
         _put(row,idx,new_key[1] or None)
 
 
+def _delete_model(sheets, name, previous):
+    if not isinstance(name, str) or not name or not any(
+            _get(row,0)==name for row in sheets[SUMMARY]['rows'][1:]):
+        raise ValueError('车型与日程中找不到要删除的车型')
+    for sheet in sheets.values():
+        rows = []
+        positions = {}
+        for n,row in enumerate(sheet['rows'],1):
+            if _get(row,0)!=name:
+                rows.append(row)
+                positions[n] = len(rows)
+        sheet['rows'] = rows
+        _refresh_headers(sheet)
+        for field in ('literalCells','reportedTotals','derivedCells','zeroFallbackCells'):
+            if field in sheet:
+                coords = (value.split(':') for value in sheet[field])
+                sheet[field] = [f'{positions[int(n)]}:{col}' for n,col in coords if int(n) in positions]
+        for field in ('historicalIdentities','historicalDayStarts'):
+            if field in sheet:
+                sheet[field] = [key for key in sheet[field] if key[0]!=name]
+        if sheet['name']==SUMMARY:
+            previous = {positions[n]:values for n,values in previous.items() if n in positions}
+    return previous
+
+
 def apply_edits(data, edits, *, observe=None, display_names=None):
     if not isinstance(edits,list) or len(edits)>20000:
         raise ValueError('单次最多修改 20000 个单元格')
@@ -1572,6 +1596,12 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
         if edit['sheet'] not in sheets:
             raise ValueError('修改记录的工作表不存在')
         sheet = sheets[edit['sheet']]
+        if edit.get('action')=='deleteModel':
+            if sheet['name']!=SUMMARY:
+                raise ValueError('请从车型与日程删除车型')
+            previous = _delete_model(sheets,edit['value'],previous)
+            roster = None
+            continue
         if 'model' in edit:
             if sheet['name'] == SUMMARY:
                 raise ValueError(f'{SUMMARY}使用行和列定位')
@@ -1740,8 +1770,7 @@ def reporting_workbook(data, selection, template=False):
     source = {sheet['name']:sheet for sheet in data['sheets']} if data else {}
     summary = source[SUMMARY]['rows'][1:] if source else []
     starts = {_key(row,1):_get(row,8) for row in summary}
-    if DAILY in sheets and DAILY in source:
-        starts.update(_historical_daily_starts(source[DAILY], starts))
+    scheduled = set(starts)
     book = Workbook()
     book.remove(book.active)
     remaining = MAX_CELLS
@@ -1774,7 +1803,7 @@ def reporting_workbook(data, selection, template=False):
                 sheet = source[name]
                 for _,row,head,secondary in _detail_rows(sheet):
                     key = _key(row,secondary)
-                    if key[0]=='总计' or (models and not models.intersection(key)):
+                    if key not in scheduled or (models and not models.intersection(key)):
                         continue
                     values = records.setdefault(key,{}) if not template else {}
                     for i,axis in enumerate(head):

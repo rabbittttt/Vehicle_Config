@@ -52,7 +52,7 @@ def check(browser):
 
         tab(page, 'reporting')
         view(page, 'dailyOrders')
-        expect(report_row(page, '直接首销')).to_have_count(0)
+        expect(report_row(page, '直接首销')).to_contain_text('无小订')
         historic = report_row(page, '含历史记录')
         expect(historic.get_by_role('button', name='填报')).to_have_count(0)
         historic.get_by_role('button', name='查看', exact=True).click()
@@ -64,7 +64,7 @@ def check(browser):
         expect(action(page, 'batch')).to_have_count(0)
         for target in ('conversions','smallOrderCancellations'):
             view(page, target)
-            expect(report_row(page, '直接首销')).to_have_count(0)
+            expect(report_row(page, '直接首销')).to_contain_text('无小订')
         view(page, 'directOrders')
         report_row(page, '直接首销').get_by_role('button', name='修改', exact=True).click()
         page.get_by_label('数量', exact=True).fill('12')

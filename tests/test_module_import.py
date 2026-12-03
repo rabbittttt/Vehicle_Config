@@ -79,7 +79,7 @@ class ModuleImportTests(unittest.TestCase):
         self.assertEqual({s['name']: s['rows'] for s in actual['sheets']},
                          {s['name']: s['rows'] for s in expected['sheets']})
 
-    def test_historical_daily_stage_has_stable_independent_d1(self):
+    def test_historical_daily_stage_outside_schedule_is_excluded(self):
         raw = export_workbook(empty_workbook())
         book = load_workbook(BytesIO(raw))
         daily = book[DAILY]
@@ -105,17 +105,27 @@ class ModuleImportTests(unittest.TestCase):
             book.close()
             return {(r[0],r[1]):dict(zip(head,r)) for r in rows}
         rows = exported(data)
-        first = rows['旧车型','一期']
-        self.assertEqual([first[d] for d in ('D1','D2','D3')], [0,None,11])
-        self.assertEqual(rows['旧车型','二期']['D1'], 22)
-        self.assertEqual(exported(data,dateFrom='2026-11-05')['旧车型','一期']['D3'], 11)
-        self.assertEqual(module_import_edits(data,export_workbook(data,selection),'reporting'), [])
+        self.assertEqual(rows, {})
         updates = quantity_workbook({DAILY:[['代际名','二级代际名','D1'],['旧车型','一期',4]]})
-        edits = module_import_edits(data,updates,'reporting')
-        self.assertEqual(len(edits),1)
-        cleared = apply_edits(data,[{**edits[0],'value':None}])
-        self.assertEqual(exported(cleared)['旧车型','一期']['D3'], 11)
-        self.assertEqual(exported(apply_edits(cleared,module_import_edits(cleared,updates,'reporting')))['旧车型','一期']['D1'],4)
+        with self.assertRaisesRegex(ValueError, '找不到车型阶段'):
+            module_import_edits(data,updates,'reporting')
+
+    def test_delete_model_removes_all_stages_and_shifts_only_surviving_coordinates(self):
+        edits = [summary_cell(n,1,name) for n,name in enumerate(('问界 M9 2026款','问界 M9 2027款','问界 M9 2026款'),2)]
+        edits += [summary_cell(4,2,'首发')]
+        for stage in ('','首发'):
+            edits.append(dict(sheet='直接大定进度',model='问界 M9 2026款',secondary=stage,day=1,value=7))
+        edits.append(dict(sheet='直接大定进度',model='问界 M9 2027款',day=1,value=0))
+        before = apply_edits(empty_workbook(),edits)
+        before['sheets'][0]['literalCells'] = ['2:15','3:15','4:15']
+        delete = dict(sheet=SUMMARY,action='deleteModel',value='问界 M9 2026款')
+        after = apply_edits(before,[delete])
+        self.assertEqual(after['sheets'][0]['literalCells'], ['2:15'])
+        self.assertEqual([r[0] for r in after['sheets'][0]['rows'][1:]], ['问界 M9 2027款'])
+        detail = next(s for s in after['sheets'] if s['name']=='直接大定进度')
+        self.assertEqual(detail['rows'][1][:2], ['问界 M9 2027款',0])
+        self.assertFalse(any(r and r[0]==delete['value'] for s in after['sheets'] for r in s['rows']))
+        self.assertEqual(len(before['sheets'][0]['rows']),4)
 
     def test_schedule_round_trip_matches_stage_and_preserves_reporting(self):
         selection = {'scope': 'schedule', 'models': ['二期']}
