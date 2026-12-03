@@ -652,8 +652,8 @@ def check_grid_paste(browser):
             node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
         }""", text)
 
-    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
-        campaign = CampaignStore(store.root)
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
+        campaign = CampaignStore(store.root, display_names=rules.published_display_names)
         edits = []
         for row, (name, stage, day) in enumerate([('车型甲','首发',1), ('车型甲','焕新',5), ('车型乙','',8)], 2):
             for col, value in [(1,name), (2,stage), (9,f'2026-11-{day:02}'), (10,f'2026-11-{day+2:02}'),
