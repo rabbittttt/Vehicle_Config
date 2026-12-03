@@ -658,6 +658,8 @@ footer #error-notice {
 .campaign-table th:first-child { background:var(--table-head); }
 .campaign-table td { font-variant-numeric:tabular-nums; }
 .order-analysis-preview > p:first-child { margin-top:0; color:var(--muted); }
+.order-analysis-preview > details { margin-top:10px; }
+.order-analysis-preview > details > summary { padding:5px 0; cursor:pointer; }
 .order-analysis-preview .scroll { max-height:43vh; }
 .order-analysis-preview th { position:sticky; top:0; z-index:1; }
 .order-analysis-preview :is(th,td) { padding:8px 12px; }

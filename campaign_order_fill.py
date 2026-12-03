@@ -310,7 +310,19 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, dis
     owners = _source_names(stages, name_key)
     names = {stage.key:_stage_sources(stage, owners, name_key) for stage in selected}
     query = {name for pair in names.values() for name in pair if name}
-    raw, result['notes'] = load_order_facts(directory, query, display_names=display_names) if query else ({}, [])
+    # A D1-only source needs a unique launch even when the UI filters its sibling stages out.
+    launch_starts = {}
+    for stage in selected:
+        peers = by_model[stage.key[0]]
+        if not stage.launch.valid or sum(peer.key == stage.key for peer in peers) != 1:
+            continue
+        broad, exact = names[stage.key]
+        if exact:
+            launch_starts[exact] = stage.launch.start.isoformat()
+        if broad and len(peers) == 1:
+            launch_starts[broad] = stage.launch.start.isoformat()
+    raw, result['notes'] = load_order_facts(directory, query, display_names=display_names,
+                                            launch_starts=launch_starts) if query else ({}, [])
     seen, observed = set(), set()
     rows = result['rows']
     for stage in selected:

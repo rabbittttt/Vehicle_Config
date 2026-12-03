@@ -932,14 +932,24 @@ const campaignEditor = (() => {
     const selected=new Set();
     const writable=row=>row.edit && !row.partial && used(row.after) && row.before!==row.after;
     rows.forEach((row,i)=>{if (writable(row) && !used(row.before)) selected.add(i);});
-    const hasChanges=rows.some(writable);
-    const pageLength=50, pages=Math.ceil(rows.length/pageLength);
-    let at=0;
-    const notesHtml=notes.length ? `<ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul>` : '';
-    const paging=pages>1 ? '<div class="pagination"><button type="button" data-prev>上一页</button><span data-page-count></span><button type="button" data-next>下一页</button></div>' : '';
+    const candidates=[], snapshots=[], skipped=[];
+    rows.forEach((row,i)=>{
+      if (writable(row)) candidates.push(i);
+      else if (used(row.after)) snapshots.push(i);
+      else skipped.push(i);
+    });
+    const hasChanges=candidates.length>0;
+    const pageLength=50;
+    function resultsTable(id,count) {
+      const paging=count>pageLength ? '<div class="pagination"><button type="button" data-prev>上一页</button><span data-page-count></span><button type="button" data-next>下一页</button></div>' : '';
+      return `<div data-results="${id}"><div class="scroll"><table><thead><tr><th>选择</th><th>车型与阶段</th><th>填报指标</th><th>当前值</th><th>订单分析值</th><th>核对结果</th></tr></thead><tbody></tbody></table></div>${paging}</div>`;
+    }
+    const quantities=candidates.concat(snapshots);
     const html=`<section class="order-analysis-preview">
-      <p>${scopeStages.length} 个车型阶段${dataThrough?' · 最近数据 '+esc(dataThrough):''}</p>${notesHtml}
-      ${rows.length ? '<div class="scroll"><table><thead><tr><th>选择</th><th>车型与阶段</th><th>填报指标</th><th>当前值</th><th>订单分析值</th><th>核对结果</th></tr></thead><tbody></tbody></table></div>'+paging : '<p>当前范围没有可填报的变更</p>'}</section>`;
+      <p>${scopeStages.length} 个车型阶段 · 可填报 ${candidates.length} 项${snapshots.length?' · 快照 '+snapshots.length+' 项':''}${dataThrough?' · 最近数据 '+esc(dataThrough):''}</p>
+      ${quantities.length ? resultsTable('quantities',quantities.length) : '<p>当前范围没有可填报的变更</p>'}
+      ${notes.length ? `<details><summary>源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
+      ${skipped.length ? `<details><summary>未取数（${skipped.length}）</summary>${resultsTable('skipped',skipped.length)}</details>` : ''}</section>`;
     modal('从订单分析填报',html,hasChanges ? async()=>{
       // Keep the service's edit order: adding a date can shift physical cell coordinates.
       const changes=rows.filter((_,i)=>selected.has(i)).map(row=>row.edit);
@@ -953,30 +963,36 @@ const campaignEditor = (() => {
       $('#confirm').textContent=`应用（${selected.size}）`;
       $('#confirm').disabled=!selected.size;
     }
-    function renderPage() {
-      const start=at*pageLength;
-      panel.querySelector('tbody').innerHTML=rows.slice(start,start+pageLength).map((row,offset)=>{
-        const i=start+offset, stage=stageLabel(row.model,row.secondary), field=fieldLabel(row.field);
-        const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
-        const label=[stage,field,when].filter(Boolean).join(' · ');
-        const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
-        const status=row.partial?(row.reason || '分时快照')+'，仅预览':row.reason || (writable(row)?(used(row.before)?'已有填报值':'填补空值'):'跳过');
-        return `<tr><td>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
-          <td>${esc(numericText(row.before))}</td><td>${esc(numericText(row.after))}</td>
-          <td>${esc(status)}${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
-      }).join('');
-      if (pages>1) {
-        panel.querySelector('.scroll').scrollTop=0;
-        panel.querySelector('[data-page-count]').textContent=`第 ${at+1} / ${pages} 页`;
-        panel.querySelector('[data-prev]').disabled=at===0;
-        panel.querySelector('[data-next]').disabled=at===pages-1;
-      }
+    function resultRow(i) {
+      const row=rows[i], stage=stageLabel(row.model,row.secondary), field=fieldLabel(row.field);
+      const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
+      const label=[stage,field,when].filter(Boolean).join(' · ');
+      const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
+      const status=row.reason || (row.partial?'分时快照，仅预览':used(row.before)?'已有填报值':'填补空值');
+      return `<tr><td>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
+        <td>${esc(numericText(row.before))}</td><td>${esc(numericText(row.after))}</td>
+        <td>${esc(status)}${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
     }
-    if (rows.length) renderPage();
-    if (pages>1) {
-      panel.querySelector('[data-prev]').onclick=()=>{at--; renderPage();};
-      panel.querySelector('[data-next]').onclick=()=>{at++; renderPage();};
+    function showResults(id,indices) {
+      if (!indices.length) return;
+      const group=panel.querySelector(`[data-results="${id}"]`);
+      const pages=Math.ceil(indices.length/pageLength);
+      const renderPage=at=>{
+        const start=at*pageLength;
+        group.querySelector('tbody').innerHTML=indices.slice(start,start+pageLength).map(resultRow).join('');
+        if (pages<=1) return;
+        group.querySelector('.scroll').scrollTop=0;
+        group.querySelector('[data-page-count]').textContent=`第 ${at+1} / ${pages} 页`;
+        const prev=group.querySelector('[data-prev]'), next=group.querySelector('[data-next]');
+        prev.disabled=at===0;
+        next.disabled=at===pages-1;
+        prev.onclick=()=>renderPage(at-1);
+        next.onclick=()=>renderPage(at+1);
+      };
+      renderPage(0);
     }
+    showResults('quantities',quantities);
+    showResults('skipped',skipped);
     panel.onchange=event=>{
       if (!event.target.matches('[data-index]')) return;
       const i=Number(event.target.dataset.index);

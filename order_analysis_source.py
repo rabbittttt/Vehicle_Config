@@ -1,7 +1,7 @@
 """Read observed quantities from the workbench's shared order-analysis reports."""
 from collections import defaultdict
 from contextlib import closing
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 import re
 from xml.etree.ElementTree import ParseError
@@ -41,22 +41,35 @@ def _name(value):
 
 
 def _day(value, epoch):
+    if isinstance(value, str):
+        text = value.strip()
+        if re.fullmatch(r'(?:[2-9]\d{4})(?:\.\d+)?', text):
+            value = float(text)
+        else:
+            # The order-analysis exports use both long and two-digit years,
+            # sometimes with a clock value even on a daily sheet.
+            match = re.fullmatch(
+                r'(\d{4}|\d{2})[-/.\\年](\d{1,2})[-/.\\月](\d{1,2})日?'
+                r'(?:[ T]+(\d{1,2})[:：](\d{1,2})(?:[:：](\d{1,2})(?:\.\d+)?)?)?', text)
+            if not match:
+                return None
+            year, month, day, hour, minute, second = (int(part or 0) for part in match.groups())
+            try:
+                return datetime(year + 2000 if len(match[1]) == 2 else year,
+                                month, day, hour, minute, second).date().isoformat()
+            except ValueError:
+                return None
     if isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not 20000 < value < 100000:
+            return None  # Bare day numbers and times are not absolute dates.
         try:
             value = from_excel(value, epoch)
         except (ValueError, OverflowError):
             return None
     if isinstance(value, datetime):
-        return value.date().isoformat()
+        value = value.date()
     if isinstance(value, date):
-        return value.isoformat()
-    if isinstance(value, str):
-        match = re.fullmatch(r'(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?', value.strip())
-        if match:
-            try:
-                return date(*map(int, match.groups())).isoformat()
-            except ValueError:
-                pass
+        return value.isoformat() if value.year > 1904 else None
     return None
 
 
@@ -104,36 +117,120 @@ def _launch_anchors(periods, dates):
     return anchored, {'start': starts[0]}
 
 
-def _matrix(sheet, report, epoch, notes):
-    rows = iter(enumerate(sheet.values, 1))
-    if report == 'launch':
-        periods, dates, anchored = [], [], []
-        stage = None
-        for number, row in rows:
-            label = str(_cell(row, 0) or '').strip()
-            if label == '周期':
-                periods = row
-            elif label == '时间':
-                dates = [_day(v, epoch) for v in row]
-                anchored, stage = _launch_anchors(periods, dates)
-            elif dates and label in LAUNCH_LABELS:
-                yield from _matrix_values(dates, row, number, 1, LAUNCH_LABELS[label], 0)
-            elif anchored and label in LAUNCH_TOTALS:
-                yield from _matrix_values(anchored, row, number, 1, LAUNCH_TOTALS[label], 0, stage)
-        if not any(dates):
-            notes.append(f'{sheet.title} 缺少首销明细的绝对日期')
-        return
-    _, header = next(rows, (0, ()))
-    if tuple(str(v or '').strip() for v in header[:3]) != ('指标', '统计类型', '分类'):
-        notes.append(f'{sheet.title} 无法识别选配数量表头')
-        return
-    dates = [_day(v, epoch) for v in header]
-    metric = ''
+def _mix_values(rows, title, report, epoch, notes):
+    dates = []
+    offset = 0
+    reading_data = False
+    metric = stat = ''
     for number, row in rows:
-        metric = str(_cell(row, 0) or metric).strip()
-        if metric in MIX_LABELS[report] and row[1:3] == ('数量', '数量'):
-            yield from _matrix_values(dates, row, number, 3, report, 0 if report == 'small' else 1)
+        if not reading_data:
+            # Some exports have a title above the date axis or leave the three
+            # descriptor headings unnamed. Recognize the axis and the count row
+            # independently, as in the order-analysis report.
+            labels = [str(value or '').strip() for value in row]
+            if '指标' in labels:
+                offset = labels.index('指标')
+            stat_col = next((i for i, value in enumerate(labels) if i and value in ('数量', '占比')), None)
+            if stat_col is None or '指标' in labels:
+                descriptors = [v for v in labels[offset:offset + 3] if v]
+                is_axis = (len(descriptors) != 1 or
+                           descriptors[0] in ('指标', '日期', '时间', '项目', '统计类型', '分类'))
+                if is_axis and any(labels[offset + 3:]):
+                    dates = [None] * (offset + 3) + [_day(value, epoch) for value in row[offset + 3:]]
+                continue
+            offset = stat_col - 1
+            reading_data = True
+        metric = str(_cell(row, offset) or metric).strip()
+        stat = str(_cell(row, offset + 1) or stat).strip()
+        category = str(_cell(row, offset + 2) or '').strip()
+        if metric in MIX_LABELS[report] and stat == category == '数量':
+            if not any(dates):
+                notes.append(f'{title} 找到{metric}数量行，缺少可识别的日期列')
+                return
+            yield from _matrix_values(dates, row, number, offset + 3, report, 0 if report == 'small' else 1)
             return
+
+
+def _period(value):
+    match = re.fullmatch(r'(?:D\s*([1-9]\d{0,3})|第\s*([1-9]\d{0,3})\s*天)',
+                         str(value or '').strip(), re.IGNORECASE)
+    return 'D' + (match[1] or match[2]) if match else ''
+
+
+def _launch_axis(periods, raw_dates, epoch, start):
+    dates = [_day(value, epoch) for value in raw_dates]
+    # Totals and comparison columns do not belong to a labelled daily series.
+    if periods:
+        dates = [dates[i] if label and i < len(dates) else None for i, label in enumerate(periods)]
+    if any(dates) or not start or not periods:
+        return dates, False
+    labels = [label for label in periods if label]
+    if 'D1' not in labels or len(labels) != len(set(labels)):
+        return dates, False
+    first = date.fromisoformat(start)
+    for i, label in enumerate(periods):
+        if not label:
+            continue
+        offset = int(label[1:]) - 1
+        if offset > (date.max - first).days:
+            return [], False
+        expected = first + timedelta(days=offset)
+        raw = _cell(raw_dates, i)
+        if raw is not None and str(raw).strip():
+            # A yearless date can verify the configured Dn. Never interpret an
+            # unrecognised or contradictory source value as an empty date.
+            match = re.fullmatch(r'(\d{1,2})[-/.月](\d{1,2})日?', str(raw).strip())
+            if not match or (int(match[1]), int(match[2])) != (expected.month, expected.day):
+                return [], False
+        dates[i] = expected.isoformat()
+    return dates, True
+
+
+def _launch_values(sheet, epoch, notes, start):
+    periods, raw_dates, metrics = [], [], []
+    for number, row in enumerate(sheet.values, 1):
+        index = next((i for i, value in enumerate(row) if value is not None and str(value).strip()), None)
+        if index is None:
+            continue
+        label = ''.join(str(row[index]).split())
+        if label in LAUNCH_LABELS or label in LAUNCH_TOTALS:
+            metrics.append((number, index + 1, label, row))
+        elif not metrics:
+            if re.fullmatch(r'(?:(?:订单|统计|自然|首销|下单)(?:发生)?)?(?:日期时间|日期|时间)', label):
+                raw_dates = [None] * (index + 1) + list(row[index + 1:])
+            elif any(_period(value) for value in row):
+                periods = [_period(value) for value in row]
+            elif periods and not raw_dates:
+                aligned = [value if period else None for period, value in zip(periods, row)]
+                # Empty corner or an unfamiliar date-row title. For an unknown
+                # title, require actual date types or explicit calendar text so
+                # quantities in an unrelated metric row never become Excel dates.
+                if ((index < len(periods) and periods[index]) or
+                    any(isinstance(v, date) or (isinstance(v, str) and not re.fullmatch(r'[\d.]+', v.strip())
+                                                and _day(v, epoch)) for v in aligned)):
+                    raw_dates = aligned
+    dates, inferred = _launch_axis(periods, raw_dates, epoch, start)
+    if not any(dates):
+        notes.append(f'{sheet.title} 缺少可核对的首销日期，请检查日期行、D1 日序和首销日程')
+        return
+    anchored, stage = _launch_anchors(periods, dates)
+    for number, first_value, label, row in metrics:
+        if label in LAUNCH_LABELS:
+            values = _matrix_values(dates, row, number, first_value, LAUNCH_LABELS[label], 0)
+        else:
+            values = _matrix_values(anchored, row, number, first_value, LAUNCH_TOTALS[label], 0, stage)
+        for day, metric, value, rank, cell, qualifiers in values:
+            if inferred:
+                cell += f'（按维护的首销 D1 {start} 对齐）'
+            yield day, metric, value, rank, cell, qualifiers
+
+
+def _matrix(sheet, report, epoch, notes, start=None):
+    if report == 'launch':
+        yield from _launch_values(sheet, epoch, notes, start)
+        return
+    rows = iter(enumerate(sheet.values, 1))
+    yield from _mix_values(rows, sheet.title, report, epoch, notes)
 
 
 def _cancel(sheet, kind, epoch, notes):
@@ -194,32 +291,41 @@ def _cancel(sheet, kind, epoch, notes):
         notes.append(f'{sheet.title} 有 {len(invalid)} 天分时数量或小时无效、重复，已跳过这些日期的分时小订数')
 
 
-def _read_report(path, report, model_names, display_names):
+def _read_report(path, report, model_names, display_names, launch_starts):
     records, notes = [], []
     before = path.stat()
     with closing(load_workbook(path, read_only=True, data_only=True, keep_links=False)) as book:
-        for sheet in book:
-            match = (CANCEL_SHEET if report == 'cancel' else DAILY_SHEET).fullmatch(sheet.title.strip())
+        matches = defaultdict(list)
+        for title in book.sheetnames:
+            match = (CANCEL_SHEET if report == 'cancel' else DAILY_SHEET).fullmatch(title.strip())
             if not match:
                 continue
             source_name = match[1].strip()
             model = model_names.get(_name(display_names.get(source_name, source_name)))
-            if not model:
-                continue
-            sheet_notes = []
-            values = (_cancel(sheet, match[2], book.epoch, sheet_notes) if report == 'cancel' else
-                      _matrix(sheet, report, book.epoch, sheet_notes))
-            for day, metric, value, rank, cell, qualifiers in values:
-                fact = {'value': value, 'source': f'{path.name} / {sheet.title}!{cell}', **(qualifiers or {})}
-                records.append(((model, day, metric), rank, fact))
-            notes.extend(f'{path.name} / {issue}' for issue in sheet_notes)
+            if model:
+                matches[model].append((title, match))
+        for model, sheets in matches.items():
+            for title, match in sheets:
+                sheet = book[title]
+                # Some exports declare A1:A1 (or just the heading) despite
+                # storing a full matrix in sheetData. Iterate its physical rows.
+                sheet.reset_dimensions()
+                sheet_notes = []
+                start = (launch_starts.get(model) if report == 'launch' and len(sheets) == 1
+                         and not re.search(r'第\s*\d+\s*期$', title.strip()) else None)
+                values = (_cancel(sheet, match[2], book.epoch, sheet_notes) if report == 'cancel' else
+                          _matrix(sheet, report, book.epoch, sheet_notes, start))
+                for day, metric, value, rank, cell, qualifiers in values:
+                    fact = {'value': value, 'source': f'{path.name} / {sheet.title}!{cell}', **(qualifiers or {})}
+                    records.append(((model, day, metric), rank, fact))
+                notes.extend(f'{path.name} / {issue}' for issue in sheet_notes)
     after = path.stat()
     if (before.st_mtime_ns, before.st_size, before.st_ino) != (after.st_mtime_ns, after.st_size, after.st_ino):
         return [], [f'{path.name} 在读取期间已更新，请重新取数']
     return records, notes
 
 
-def load_order_facts(directory, models, *, display_names=None):
+def load_order_facts(directory, models, *, display_names=None, launch_starts=None):
     """Return observed quantities by supplied model name, ISO date and metric, and source issues."""
     names, notes = {}, []
     display_names = display_names or {}
@@ -240,7 +346,7 @@ def load_order_facts(directory, models, *, display_names=None):
     for title, report in REPORTS.items():
         path = root / f'鸿蒙智行{title}.xlsx'
         try:
-            records, problems = _read_report(path, report, names, display_names)
+            records, problems = _read_report(path, report, names, display_names, launch_starts or {})
         except FileNotFoundError:
             notes.append(f'未找到{path.name}')
             continue
