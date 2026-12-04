@@ -195,8 +195,8 @@ def check(browser):
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         sheet=book['购车权益']
-        assert sheet.column_dimensions['F'].hidden
-        assert [c.value for c in sheet[1]]==['车型','适用版本','生效日期','结束日期','权益内容','编号']
+        assert sheet.column_dimensions['G'].hidden
+        assert [c.value for c in sheet[1]]==['车型','适用版本','生效日期','结束日期','权益内容','权益分类','编号']
         assert sheet.max_row==1
         sheet.append(['尊界 V800 2030款','','','','预告权益',''])
         upload(book)
@@ -229,6 +229,10 @@ def check(browser):
         flagship.check()
         dialog.get_by_label('生效日期').fill('2020-01-01')
         dialog.get_by_label('结束日期').fill('2020-01-31')
+        category=dialog.get_by_label('权益分类',exact=True)
+        expect(category.locator('option')).to_have_text(['未分类','选配金','定向选配优惠','尾款减免','ADS标准补贴','随车礼包','积分赠送',
+                                                        '未提车补贴','现车优惠','交付激励','展车优惠','增换购补贴','精英大客户'])
+        category.select_option('ADS标准补贴')
         dialog.get_by_label('权益内容').fill('首年保养')
         dialog.get_by_role('button',name='应用').click()
         expect(content).not_to_contain_text('首年保养')
@@ -246,6 +250,7 @@ def check(browser):
         group=table.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True))
         lock_fixture(directory, '焕新版')
         group.get_by_role('button',name='编辑',exact=True).click()
+        expect(category).to_have_value('ADS标准补贴')
         expect(long_range).to_be_checked()
         expect(flagship).to_be_checked()
         expect(versions.locator('label')).to_have_text(['全部版本','焕新版','四驱旗舰版','长续航版'])
@@ -273,6 +278,7 @@ def check(browser):
         expect(m9).to_have_value('竞品三、竞品四、竞品五')
         state=page.request.get(url+'api/profiles/state').json()
         assert state['draft']==state['published']
+        assert next(r.get('category') for r in state['published']['benefits'] if r['details']=='首年保养')=='ADS标准补贴'
         assert next(r['version'] for r in state['published']['benefits'] if r['details']=='首年保养')==['长续航版','四驱旗舰版']
         assert {r['name']:r['models'] for r in state['published']['rivals']}=={
             '竞品一':['车型乙'],'竞品二':['车型甲'],'竞品三':['问界 M9'],'竞品四':['问界 M9'],'竞品五':['问界 M9'],

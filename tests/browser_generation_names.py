@@ -65,7 +65,7 @@ def check_benefit_exports(page):
         with received.value.path().open('rb') as stream:
             book = load_workbook(stream, read_only=True)
             try:
-                assert list(book['购车权益'].values)[1:] == [(label,'版本一','2026-01-01',None,'发布时已登记的权益','prior-benefit')]
+                assert list(book['购车权益'].values)[1:] == [(label,'版本一','2026-01-01',None,'发布时已登记的权益',None,'prior-benefit')]
             finally:
                 book.close()
     page.locator('#model').select_option('')

@@ -106,7 +106,7 @@ class CampaignApiTests(unittest.TestCase):
         book = download(template=True)
         self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益'])
         self.assertEqual(list(next(book.active.values)),SUMMARY_FIELDS[:14])
-        self.assertTrue(book['购车权益'].column_dimensions['F'].hidden)
+        self.assertTrue(book['购车权益'].column_dimensions['G'].hidden)
         model = '问界 M9 2026款'
         book.active.append([model,'首销','高配'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])

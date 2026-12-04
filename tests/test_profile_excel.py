@@ -93,6 +93,23 @@ class ProfileExcelTests(TestCase):
         with self.assertRaisesRegex(ValueError,'车型资料文件需要'):
             category_preview(base,legacy_file('选配金',['车型'],[['甲']]),empty,models)
 
+    def test_category_roundtrip_and_old_sheet_preserves_category(self):
+        item = dict(model='车甲',version='',start='2026-12-01',end='',details='购车礼',category='随车礼包',id='a')
+        data = {'benefits':[item],'rivals':[]}
+        file = {'raw':workbook('benefits',[item])}
+        self.assertEqual(preview('benefits',file,data,['车甲'])['changes'],[])
+        other = dict(item,id='',category='现车优惠')
+        imported = preview('benefits',{'raw':workbook('benefits',[other])},data,['车甲'])
+        self.assertEqual([row['category'] for row in imported['rows']],['随车礼包','现车优惠'])
+        with self.assertRaisesRegex(ValueError,'第 2 行权益分类'):
+            preview('benefits',{'raw':workbook('benefits',[dict(other,category='错误')])},data,['车甲'])
+        old = legacy_file('购车权益',['车型','适用版本','生效日期','结束日期','权益内容','编号'],
+                          [['车甲','','','','更新内容','a']])
+        self.assertEqual(preview('benefits',old,data,['车甲'])['rows'],[dict(item,details='更新内容')])
+        book = load_workbook(BytesIO(file['raw']))
+        self.assertIn('ADS标准补贴',book.active.data_validations.dataValidation[0].formula1)
+        book.close()
+
     def test_benefit_version_set_matches_without_id_and_can_be_reset(self):
         row = dict(id='old', model='甲', version='Max', start='2026-01-01', end='', details='购车礼')
         def imported(old, value, ident):
@@ -196,7 +213,7 @@ class ProfileExcelTests(TestCase):
         raw = workbook('benefits', [['已有车型','','','','',''], ['甲','','','','免费充电','']])
         with BytesIO(raw) as stream:
             book = load_workbook(stream, read_only=True)
-            self.assertEqual(next(book.active.values), ('车型','适用版本','生效日期','结束日期','权益内容','编号'))
+            self.assertEqual(next(book.active.values), ('车型','适用版本','生效日期','结束日期','权益内容','权益分类','编号'))
             book.close()
         empty = {'benefits': [], 'rivals': []}
         result = preview('benefits', {'raw': raw}, empty, ['甲','已有车型'])

@@ -10,6 +10,8 @@ from openpyxl import load_workbook
 from catalog import Conflict, now
 
 EMPTY = {'benefits': [], 'rivals': []}
+BENEFIT_CATEGORIES = ('选配金', '定向选配优惠', '尾款减免', 'ADS标准补贴', '随车礼包', '积分赠送',
+                      '未提车补贴', '现车优惠', '交付激励', '展车优惠', '增换购补贴', '精英大客户')
 LOCK_WORKBOOK = '鸿蒙智行锁单选配比例分析.xlsx'
 FIELDS = {
     'benefits': ('model', 'version', 'start', 'end', 'details'),
@@ -122,8 +124,8 @@ def validate(data):
             keys = {'id', *fields}
             if table == 'rivals':
                 keys.add('models')
-            elif 'name' in row:
-                keys.add('name')  # Older benefit snapshots may contain a title.
+            else:
+                keys.update(row.keys() & {'name','category'})
             if row.keys() != keys:
                 raise ValueError('资料字段不完整')
             for field in keys - {'models'}:
@@ -141,6 +143,8 @@ def validate(data):
                 raise ValueError('记录编号不能为空或重复')
             ids.add(row['id'])
             if table == 'benefits':
+                if row.get('category') and row['category'] not in BENEFIT_CATEGORIES:
+                    raise ValueError('权益分类不在可选范围内')
                 if not (row['details'] or row.get('name')):
                     raise ValueError('请填写权益内容')
                 if not row['model'] or not row['start']:
@@ -175,7 +179,7 @@ def state(db):
         (SELECT MAX(id) FROM profile_versions UNION SELECT MAX(id) FROM profile_versions WHERE kind='发布')
         ORDER BY id DESC""").fetchall()
     versions = [(row['kind'], series_profiles(json.loads(row['data']))) for row in rows]
-    return {'revision': rows[0]['id'] if rows else 0, 'draft': versions[0][1] if versions else EMPTY,
+    return {'benefitCategories': BENEFIT_CATEGORIES, 'revision': rows[0]['id'] if rows else 0, 'draft': versions[0][1] if versions else EMPTY,
             'published': next((data for kind, data in versions if kind == '发布'), EMPTY),
             'publishedRevision': next((row['id'] for row in rows if row['kind'] == '发布'), 0)}
 
@@ -200,7 +204,7 @@ def history_changes(connect, ident):
         yield ['竞品车型', series, '新增', '车系', None, series]
     for series in sorted(old_series - new_series):
         yield ['竞品车型', series, '移除', '车系', series, None]
-    labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容',
+    labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容','category':'权益分类',
               'name':'名称','models':'关联车型','price':'指导价'}
     for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
         old = {r['id']:r for r in before[table]}
@@ -238,6 +242,10 @@ def save_in_transaction(db, data, revision, actor, publish=False):
         data['rivalSeries'] = current['draft']['rivalSeries']
     elif data.get('rivalSeries') == []:
         del data['rivalSeries']
+    # Older editors may omit the category when sending an existing record.
+    categories = {r['id']:r['category'] for r in current['draft']['benefits'] if r.get('category')}
+    data = {**data, 'benefits':[dict(r,category=categories[r['id']]) if 'category' not in r and r['id'] in categories
+                                 else r for r in data['benefits']]}
     if data != current['draft'] or (publish and data != current['published']):
         db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
                    ('发布' if publish else '保存草稿', actor, now(), json.dumps(data, ensure_ascii=False)))

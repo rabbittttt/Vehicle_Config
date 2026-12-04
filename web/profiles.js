@@ -102,7 +102,7 @@ const productProfiles = (() => {
     return versionsOf(row).join('、') || '全部版本';
   }
   function recordLabel(key,row) {
-    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,benefitText(row)].join(' · ') : row.name;
+    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,row.category,benefitText(row)].filter(Boolean).join(' · ') : row.name;
   }
   function benefitGroups(data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
     const groups=new Map(namesFor('benefits',data,known,display).map(name=>[name,[]]));
@@ -115,6 +115,7 @@ const productProfiles = (() => {
     const versions=new Set([...source.versions,...selected]);
     const options=[...versions].map(v=>`<label><input type="checkbox" name="version" value="${esc(v)}" ${selected.includes(v)?'checked':''}>${esc(v)}</label>`).join('');
     const html=`<form class="form campaign-form"><label>适用车型<output>${esc(campaignEditor.displayName(modelName))}</output></label>
+      <label><span id="benefit-category-label">权益分类</span><select name="category" aria-labelledby="benefit-category-label">${option('','未分类',row?.category || '')}${state.benefitCategories.map(c=>option(c,c,row?.category)).join('')}</select></label>
       <fieldset class="wide benefit-versions"><legend>适用版本</legend><div>
       <label><input type="checkbox" name="allVersions" ${selected.length?'':'checked'}>全部版本</label>${options}</div></fieldset>
       <label class="wide">权益内容<textarea name="details" maxlength="4000" required>${esc(row?benefitText(row):'')}</textarea></label>
@@ -130,6 +131,8 @@ const productProfiles = (() => {
       const next={...(row || {id:newId(),model:modelName}),
         version,start,end,
         details:row && !row.details && details===row.name ? '' : details};
+      const category=values.get('category');
+      if (category || row?.category) next.category=category;
       change('benefits',row?draft.benefits.map(r=>r.id===row.id?next:r):[...draft.benefits,next]);
       if (!allDates && (start>onDate || end && end<onDate)) notice('权益已应用，可在「全部日期」查看');
     },'应用');
@@ -361,7 +364,7 @@ const productProfiles = (() => {
     const rivals=namesFor('rivals',data,known,display).filter(m=>!series.size || series.has(m))
       .map(m=>[m,[...(index.get(m)?.values() || [])].join('、')]);
     const benefits=[...benefitGroups(data,known,display)].filter(([name])=>!selected.size || selected.has(name))
-      .flatMap(([name,records])=>records.map(r=>[name,versionsOf(r).join('\n'),r.start,r.end,benefitText(r),r.id]));
+      .flatMap(([name,records])=>records.map(r=>({model:name,version:versionsOf(r).join('\n'),start:r.start,end:r.end,details:benefitText(r),category:r.category || '',id:r.id})));
     return {rivals,benefits};
   }
 
@@ -383,7 +386,7 @@ const productProfiles = (() => {
       const matchName=nameMatches(name);
       const visible=records.filter(r=>{
         if (!allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
-        return matchName || [r.details,r.name,versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
+        return matchName || [r.details,r.name,r.category || '未分类',versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
       });
       if (matchName || visible.length) groups.push([name,visible]);
     }
@@ -393,16 +396,16 @@ const productProfiles = (() => {
     }
     const [start,end]=paginator(groups.length);
     $('#count').textContent=groups.length+' 款车型';
-    const headers=['适用车型','权益内容','适用版本','有效期'];
+    const headers=['适用车型','权益分类','权益内容','适用版本','有效期'];
     if (!readonly) headers.push('操作');
     const body=groups.slice(start,end).map(([name,records])=>{
       const count=records.length || 1;
       const add=`<button class="link" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
       return (records.length?records:[null]).map((r,i)=>{
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
-        const cells=r?`<td class="benefit-detail">${esc(benefitText(r))}</td>
+        const cells=r?`<td class="benefit-category">${esc(r.category || '未分类')}</td><td class="benefit-detail">${esc(benefitText(r))}</td>
           <td class="benefit-version">${esc(versionLabel(r))}</td>
-          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="3"></td>';
+          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="4"></td>';
         const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
           <button class="link" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
         return '<tr>'+heading+cells+

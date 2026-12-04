@@ -33,6 +33,18 @@ class ProductProfilesTests(unittest.TestCase):
             self.assertEqual(list(history_changes(store.connect, removed['revision'])),
                              [['竞品车型','问界 M9','移除','车系','问界 M9',None]])
 
+    def test_old_editor_preserves_category_and_explicit_clear_is_recorded(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            row = dict(id='b',model='车型甲',version='',start='2026-12-04',end='',details='购车礼包')
+            classified = {**row,'category':'随车礼包'}
+            save(store.connect,{'benefits':[classified],'rivals':[]},0,'甲',True)
+            result = save(store.connect,{'benefits':[row],'rivals':[]},1,'旧页面',False)
+            self.assertEqual(result['draft']['benefits'],[classified])
+            cleared = save(store.connect,{'benefits':[{**row,'category':''}],'rivals':[]},1,'甲',False)
+            self.assertEqual(list(history_changes(store.connect,cleared['revision']))[0][-3:],
+                             ['权益分类','随车礼包',''])
+
     def test_invalid_manual_series_are_rejected_without_writing(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)
@@ -106,7 +118,7 @@ class ProductProfilesTests(unittest.TestCase):
             edited = copy.deepcopy(state['draft'])
             edited['rivals'][0]['models'].remove('问界 M9')
             self.assertEqual(save(store.connect, edited, 2, '维护人', False),
-                             {'revision':3, 'draft':edited, 'published':state['published'], 'publishedRevision':1})
+                             {**state, 'revision':3, 'draft':edited})
             with closing(store.connect()) as db:
                 raw = [r['data'] for r in db.execute('SELECT data FROM profile_versions ORDER BY id')]
             self.assertEqual(raw[:2], history)
