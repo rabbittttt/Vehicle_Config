@@ -42,6 +42,10 @@ def label(table, field):
     return '代际关键词（每行一项）' if table == 'battery_rules' and field == 'generation' else LABELS[field]
 
 
+def template_label(table, field):
+    return {'version':'动力及版本关键词','sku':'SKU 关键词'}.get(field, label(table,field).removesuffix('（每行一项）'))
+
+
 def tables_for_scope(scope):
     if scope is None:
         return tuple(SHEETS)
@@ -58,7 +62,10 @@ def rules_excel(data, template=False, active_table=None, scope=None):
     for table in tables:
         schema = FIELDS[table]
         fields = [f for f in schema if f != 'id'] + ['id']
-        ws = wb.create_sheet(SHEETS[table]); ws.append([label(table, f) for f in fields])
+        if template:
+            fields = [f for f in schema if f not in ('id','priority')]
+        heading = template_label if template else label
+        ws = wb.create_sheet(SHEETS[table]); ws.append([heading(table, f) for f in fields])
         if not template:
             for i, item in enumerate(data[table], 1):
                 row = []
@@ -79,7 +86,8 @@ def rules_excel(data, template=False, active_table=None, scope=None):
                     row.append(value)
                 ws.append(row)
         ws.freeze_panes = 'B2'; ws.auto_filter.ref = ws.dimensions
-        ws.column_dimensions[get_column_letter(len(fields))].hidden = True
+        if not template:
+            ws.column_dimensions[get_column_letter(len(fields))].hidden = True
         for cell in ws[1]:
             style_header(cell)
         for i, field in enumerate(fields, 1):
@@ -178,6 +186,7 @@ def preview_rules_import(base, files, scope=None):
                 if ws.max_column and ws.max_column > len(FIELDS[table])+8: issue(source, '', '列数超出模板范围'); continue
                 rows = ws.iter_rows(); headers = header_values(rows)
                 aliases = {label(table,f):f for f in FIELDS[table]} | {f:f for f in FIELDS[table]}
+                aliases.update({template_label(table,f):f for f in FIELDS[table]})
                 fields = [aliases.get(title) for title in headers]
                 if not fields or None in fields or len(fields) != len(set(fields)):
                     issue(source, '', '表头缺失、重复或包含未知列'); continue

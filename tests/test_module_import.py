@@ -239,7 +239,8 @@ class ModuleImportTests(unittest.TestCase):
         self.addCleanup(book.close)
         review = book.active
         review.append(['测试车型','一期'])
-        total = review.cell(2,[cell.value for cell in review[1]].index('总小订')+1)
+        review.cell(1,review.max_column+1,'总小订')  # Extra read-only column in an older workbook.
+        total = review.cell(2,review.max_column)
         def preview(value):
             total.value = value
             out = BytesIO()
@@ -259,6 +260,8 @@ class ModuleImportTests(unittest.TestCase):
                 book = load_workbook(BytesIO(module_template('reporting')))
                 sheet = book[name]
                 sheet.append(['测试车型','一期'])
+                if name==SUMMARY:
+                    sheet.cell(1,sheet.max_column+1,'小订及首销期退订总数')
                 column = [c.value for c in sheet[1]].index('小订及首销期退订总数' if name==SUMMARY else 'D1')+1
                 sheet.cell(2,column,6)
                 out = BytesIO()

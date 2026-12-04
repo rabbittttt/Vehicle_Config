@@ -950,8 +950,8 @@ def check_module_imports(browser):
         expect(page.locator('#content')).not_to_contain_text('导入车型')
         schedule_template = '车型资料.xlsx'
         raw = filled_template(page, schedule_template, '车型与日程', {
-            'A2':'导入车型', 'C2':'模板档位', 'I2':date(2026,11,26),
-            'A3':'另一车型', 'B3':'首发', 'I3':date(2026,11,30)})
+            'A2':'导入车型', 'C2':'模板档位', 'H2':date(2026,11,26),
+            'A3':'另一车型', 'B3':'首发', 'H3':date(2026,11,30)})
         upload(page, raw, schedule_template)
         confirm(page)
         expect(page.locator('#content')).to_contain_text('导入车型')

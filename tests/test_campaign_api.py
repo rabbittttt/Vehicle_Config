@@ -105,12 +105,12 @@ class CampaignApiTests(unittest.TestCase):
 
         book = download(template=True)
         self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益'])
-        self.assertEqual(list(next(book.active.values)),SUMMARY_FIELDS[:14])
-        self.assertTrue(book['购车权益'].column_dimensions['G'].hidden)
+        self.assertEqual(book.active.max_column,12)
+        self.assertNotIn('编号',next(book['购车权益'].values))
         model = '问界 M9 2026款'
         book.active.append([model,'首销','高配'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
-        book['购车权益'].append([model,'','2026-12-01','','购车礼'])
+        book['购车权益'].append([model,'随车礼包','购车礼','','2026-12-01'])
         raw = BytesIO()
         book.save(raw)
         book.close()
@@ -378,9 +378,9 @@ class CampaignApiTests(unittest.TestCase):
         revision = 0
         schedule = template('schedule')
         self.assertEqual(schedule.sheetnames,[SUMMARY])
-        self.assertEqual(list(next(schedule.active.values)),SUMMARY_FIELDS[:14])
-        schedule.active.append(['车型甲','阶段一','高配','纯电','发布','下午','晚上',
-                                datetime(2026,11,1),datetime(2026,11,2)])
+        self.assertEqual(schedule.active.max_column,12)
+        schedule.active.append(['车型甲','阶段一','高配','纯电','发布',datetime(2026,11,1),'下午',
+                                datetime(2026,11,2)])
         state = fill_and_save('schedule',schedule)
         revision = state['revision']
         self.assertEqual(state['sheets'][0]['rows'][1][7:9],['2026-11-01','2026-11-02'])
@@ -398,7 +398,7 @@ class CampaignApiTests(unittest.TestCase):
             report[name]['C2'] = 5
         review = report['阶段汇总']
         columns = list(next(review.values))
-        self.assertEqual(columns, [REPORT_LABELS.get(i,SUMMARY_FIELDS[i-1]) for i in REPORT_COLUMN_ORDER])
+        self.assertEqual(columns,['代际名','二级代际名','首销期留存大定','首销期锁单'])
         review.cell(2,columns.index('首销期锁单')+1,7)
         state = fill_and_save('reporting',report)
         sheets = {item['name']:item['rows'] for item in state['sheets']}

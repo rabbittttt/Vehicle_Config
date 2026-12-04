@@ -164,17 +164,16 @@ def check(browser):
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         sheet=book['购车权益']
-        assert sheet.column_dimensions['G'].hidden
-        assert [c.value for c in sheet[1]]==['车型','适用版本','生效日期','结束日期','权益内容','权益分类','编号']
+        assert [c.value for c in sheet[1]]==['适用车型','权益分类','权益内容','适用版本','生效日期','结束日期']
         assert sheet.max_row==1
-        sheet.append(['尊界 V800 2030款','','','','预告权益',''])
+        sheet.append(['尊界 V800 2030款','','预告权益'])
         upload(book)
         expect(page.locator('#error-notice')).to_contain_text('车型不存在')
         sheet.delete_rows(sheet.max_row)
         sheet['A2']='问界 M9 2025款'
         sheet['A3']='问界 M9 2027款'
-        sheet['E2']='质保'
-        sheet['E3']='充电'
+        sheet['C2']='质保'
+        sheet['C3']='充电'
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
         assert [(r[0],r[4]) for r in list(download('export')['购车权益'].values)[1:]]==[
@@ -267,7 +266,7 @@ def check(browser):
         page.locator('[data-view=benefits]').click()
         bundled=download('template')
         bundled['车型与日程'].append(['问界 M6 2030款','首发'])
-        bundled['购车权益'].append(['问界 M6 2030款','','','','跨页权益',''])
+        bundled['购车权益'].append(['问界 M6 2030款','','跨页权益'])
         bundled['竞品车型'].append(['问界 M6','跨页竞品'])
         upload(bundled)
         expect(dialog).to_contain_text('跨页权益')

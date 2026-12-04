@@ -26,6 +26,8 @@ BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'category', 'id
 PREVIOUS_BENEFIT_FIELDS = (*BENEFIT_FIELDS[:5], 'id')
 PREVIOUS_BENEFIT_HEADERS = (*COLUMNS['benefits'][1][:5], '编号')
 LEGACY_BENEFIT_HEADERS = ('车型', '权益名称', *PREVIOUS_BENEFIT_HEADERS[1:])
+BENEFIT_TEMPLATE_FIELDS = ('model','category','details','version','start','end')
+BENEFIT_TEMPLATE_HEADERS = ('适用车型','权益分类','权益内容','适用版本','生效日期','结束日期')
 LEGACY_RIVAL_HEADERS = ('车型', '竞品车型')
 LEGACY_BENEFIT_FIELDS = ('model', 'name', *PREVIOUS_BENEFIT_FIELDS[1:])
 BENEFIT_LABELS = {**dict(zip(BENEFIT_FIELDS, COLUMNS['benefits'][1])), 'name':'权益名称'}
@@ -79,17 +81,22 @@ def append_profile_sheet(book, scope, rows, template=False):
         rows = [[model, '、'.join(names.values())] for model, names in grouped.items()]
         if any(len(names) > 32767 for _, names in rows):
             raise ValueError('导出数据超出 Excel 单元格限制')
+    if template:
+        rows = []
+        if scope=='benefits':
+            headers = BENEFIT_TEMPLATE_HEADERS
     sheet = book.create_sheet(title)
     sheet.freeze_panes = 'B2'
     for i, header in enumerate(headers, 1):
-        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','车系','竞品车型','权益内容','编号') else 20
+        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','适用车型','车系','竞品车型','权益内容','编号') else 20
         if header == '编号':
             sheet.column_dimensions[get_column_letter(i)].hidden = True
     if scope == 'benefits':
         choices = DataValidation(type='list', formula1='"'+','.join(BENEFIT_CATEGORIES)+'"', allow_blank=True,
                                  showErrorMessage=True, error='请选择列表中的权益分类')
         sheet.data_validations.append(choices)
-        choices.add(f'F2:F{MAX_ROWS+1}')
+        column = get_column_letter(headers.index('权益分类')+1)
+        choices.add(f'{column}2:{column}{MAX_ROWS+1}')
     sheet.auto_filter.ref = f'A1:{get_column_letter(len(headers))}{len(rows)+1}'
     alignment = Alignment(vertical='top', wrap_text=True)
     sheet.append([style_header(WriteOnlyCell(sheet, value=header)) for header in headers])
@@ -112,7 +119,7 @@ def workbook(scope, rows, template=False):
 
 
 def category_workbook(schedule, rows, models, template=False):
-    book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models})
+    book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models,'template':template})
     book.active.title = '车型与日程'
     try:
         for scope in ('rivals', 'benefits'):
@@ -155,6 +162,8 @@ def sheet_records(scope, book, cached, batch):
                 fields = BENEFIT_FIELDS if scope == 'benefits' else ('series','rivals')
             elif scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS:
                 fields = ('model','rivals')
+            elif scope == 'benefits' and tuple(values) == BENEFIT_TEMPLATE_HEADERS:
+                fields = BENEFIT_TEMPLATE_FIELDS
             elif scope == 'benefits' and tuple(values) == PREVIOUS_BENEFIT_HEADERS:
                 fields = PREVIOUS_BENEFIT_FIELDS
             elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
@@ -198,7 +207,7 @@ def merge_benefits(rows, incoming, allowed, display_names):
         category = candidate.get('category')
         if category and category not in BENEFIT_CATEGORIES:
             raise ValueError(f'第 {i} 行权益分类「{category}」不在可选范围内')
-        ident = candidate['id']
+        ident = candidate.get('id')
         old = ids.get(ident)
         raw_version = candidate['version']
         if old and raw_version == '\n'.join(version_names(old['version'])):

@@ -59,6 +59,25 @@ class RuleTests(unittest.TestCase):
         p=preview_rules_import(data,[{'raw':rules_excel(data)},{'raw':rules_excel(other)}]);self.assertTrue(any('冲突' in x for x in p['errors']))
         p=preview_rules_import(data,[{'raw':rules_excel(data,True)}]);self.assertEqual(p['data'],data)
 
+    def test_all_five_rule_templates_accept_rows_without_ids_or_ranks(self):
+        base = {name:[] for name in self.changed()}
+        book = load_workbook(BytesIO(rules_excel(base, template=True)))
+        for name,values in {
+            '代际显示名称':['原车型','车型甲'], '代际合并':['合并组','车型甲\n车型乙'],
+            '电池包规则':['车型甲','纯电','大电池','80度'], '选配名称合并':['音响旧名','音响'],
+            '选配金':['车型甲','音响','升级音响',0,'否','Max',None,'六座'],
+        }.items():
+            book[name].append(values)
+        out = BytesIO()
+        book.save(out)
+        book.close()
+        result = preview_rules_import(base,[{'raw':out.getvalue()}])
+        self.assertEqual(result['issues'],[])
+        self.assertEqual(result['summary']['added'],5)
+        second = preview_rules_import(result['data'],[{'raw':out.getvalue()}])
+        self.assertEqual(second['issues'],[])
+        self.assertEqual(second['changes'],[])
+
     def test_empty_sku_exports_blank_and_old_clear_marker_still_imports(self):
         data = self.changed()
         raw = rules_excel(data, scope='options')
@@ -125,8 +144,8 @@ class RuleTests(unittest.TestCase):
             book = load_workbook(stream)
             self.assertEqual(book.active.title, '选配金')
             for tab in book:
-                self.assertEqual(tab[1][-1].value, '编号')
-                self.assertTrue(tab.column_dimensions[tab[1][-1].column_letter].hidden)
+                self.assertNotIn('编号',[cell.value for cell in tab[1]])
+                self.assertFalse(tab.column_dimensions[tab[1][-1].column_letter].hidden)
             validation, = [v for v in book['选配金'].data_validations.dataValidation if 'D2' in v]
             self.assertEqual(validation.type, 'custom')
             self.assertIn('条件价格', validation.prompt)

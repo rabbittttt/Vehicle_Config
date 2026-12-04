@@ -1790,7 +1790,7 @@ def daily_export_sheet(sheet, start_date=None, end_date=None):
 
 def module_template(scope, data=None):
     if scope == 'schedule':
-        return export_workbook(empty_workbook(), {'scope':'schedule'})
+        return export_workbook(empty_workbook(), {'scope':'schedule','template':True})
     if scope == 'reporting':
         return reporting_workbook(data, {}, template=True)
     raise ValueError('请选择车型与日程或小订首销填报模板')
@@ -1828,8 +1828,9 @@ def reporting_workbook(data, selection, template=False):
             continue
         ws = book.create_sheet(name)
         if name == SUMMARY:
-            cols = [c-1 for c in REPORT_COLUMN_ORDER]
-            ws.append([REPORT_LABELS.get(i+1, SUMMARY_FIELDS[i]) for i in cols])
+            cols = [c-1 for c in REPORT_COLUMN_ORDER if not template or c in (1,2) or c in REPORT_INPUTS]
+            labels = {**REPORT_LABELS,26:'首销期留存大定'} if template else REPORT_LABELS
+            ws.append([labels.get(i+1, SUMMARY_FIELDS[i]) for i in cols])
             for j, col in enumerate(cols, 1):
                 if col+1 in RATIOS:
                     ws.column_dimensions[get_column_letter(j)].number_format = '0.00%'
@@ -1872,7 +1873,8 @@ def reporting_workbook(data, selection, template=False):
                                 continue
                             raise ValueError(f'{key[0]} {key[1]} 在「{ws.title}」存在重复的 D{day}')
                         values[day] = value
-                        days.add(day)
+                        if not template or isinstance(day,int):
+                            days.add(day)
             axis = sorted(day for day in days if isinstance(day,int)) + sorted(day for day in days if isinstance(day,str))
             remaining -= (sum(bool(values) for values in records.values())+1)*(2+len(axis))
             if remaining < 0 or len(axis)+2 > MAX_COLUMNS:
@@ -1929,7 +1931,13 @@ def build_export_workbook(data, selection=None):
         if sheet['name'] not in sheets:
             continue
         if scope == 'schedule':
-            sheet = {**sheet, 'rows': [row[:14] for row in sheet['rows']]}
+            if selection.get('template'):
+                # Same groups as the schedule editor: identity, release, preorder, launch.
+                columns = (0,1,2,3,4,7,5,8,9,6,10,11)
+                header = ['留资日期' if i==7 else SUMMARY_FIELDS[i] for i in columns]
+                sheet = {**sheet,'rows':[header],'headerRows':[1]}
+            else:
+                sheet = {**sheet, 'rows': [row[:14] for row in sheet['rows']]}
         if sheet['name'] == DAILY:
             sheet = daily_export_sheet(sheet,start,end)
         ws = book.create_sheet(sheet['name'])
@@ -1955,7 +1963,7 @@ def build_export_workbook(data, selection=None):
         ws.column_dimensions['A'].width = 34
         for j,title in enumerate(sheet['rows'][0][1:],2):
             ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
-            if title in DATE_FIELDS:
+            if title in DATE_FIELDS or title=='留资日期':
                 ws.column_dimensions[get_column_letter(j)].number_format = 'yyyy-mm-dd'
         ws.freeze_panes = 'B2'
     return book
