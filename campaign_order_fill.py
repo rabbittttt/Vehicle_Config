@@ -138,8 +138,10 @@ def _ambiguous(stage, peers, day, metric, fact):
     return not fact.get('specific') and any(other is not stage and other.may_own(day, metric) for other in peers)
 
 
-def _daily_rows(stage, peers, records, facts, today, observed):
+def _daily_rows(stage, peers, records, facts, today, observed, scope_sheet=None):
     for name, metric, phase in DAILY_METRICS:
+        if scope_sheet and name != scope_sheet:
+            continue
         if stage.number is None and name != DAILY:
             continue
         if stage.no_preorder and metric != 'direct':
@@ -303,8 +305,13 @@ def _stage_facts(raw, broad, exact, stage, peers):
     return days
 
 
-def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, display_names=None):
+def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, display_names=None, scope_sheet=None):
     """Preview actual quantities for visible stages; ownership checks use all stages."""
+    reports = {SUMMARY:('launch','net','lock','cancel'), DAILY:('small','cancel'),
+               CONVERTED:('launch',), DIRECT:('launch',),
+               '小订期退订进度':('cancel',), '首销期退订进度':('cancel',)}
+    if scope_sheet is not None and (not isinstance(scope_sheet,str) or scope_sheet not in reports):
+        raise ValueError('未知的填报子标签')
     today = as_of or datetime.now(timezone(timedelta(hours=8))).date()
     if isinstance(today, datetime):
         today = today.date()
@@ -345,7 +352,7 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, dis
         if broad and len(peers) == 1:
             launch_starts[broad] = stage.launch.start.isoformat()
     raw, result['notes'] = load_order_facts(directory, query, display_names=display_names,
-                                            launch_starts=launch_starts) if query else ({}, [])
+                                            launch_starts=launch_starts, reports=reports.get(scope_sheet)) if query else ({}, [])
     seen, observed = set(), set()
     rows = result['rows']
     for stage in selected:
@@ -354,14 +361,16 @@ def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, dis
             continue
         seen.add(stage.key)
         if sum(other.key == stage.key for other in peers) > 1:
-            rows.append(_item(stage, SUMMARY, '阶段', reason='车型与日程存在同名重复阶段'))
+            rows.append(_item(stage, scope_sheet or SUMMARY, '阶段', reason='车型与日程存在同名重复阶段'))
             continue
         broad, exact = names[stage.key]
         if not broad or (stage.key[1] and name_key(stage.key[0]) != name_key(stage.key[1]) and not exact):
-            rows.append(_item(stage, SUMMARY, '报表归属', reason='代际名称匹配多个对象，已跳过该名称的独立报表'))
+            rows.append(_item(stage, scope_sheet or SUMMARY, '报表归属', reason='代际名称匹配多个对象，已跳过该名称的独立报表'))
         facts = _stage_facts(raw, broad, exact, stage, peers)
-        rows.extend(_daily_rows(stage, peers, records, facts, today, observed))
-        rows.extend(_stage_rows(stage, peers, facts, today, observed))
+        if scope_sheet != SUMMARY:
+            rows.extend(_daily_rows(stage, peers, records, facts, today, observed, scope_sheet))
+        if scope_sheet in (None,SUMMARY):
+            rows.extend(_stage_rows(stage, peers, facts, today, observed))
     if observed:
         result['dataThrough'] = max(observed).isoformat()
     # Physical addresses must be applied before logical edits can insert an axis or row.

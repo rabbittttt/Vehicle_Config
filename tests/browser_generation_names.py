@@ -32,18 +32,6 @@ def seed_previous_edition(directory):
     save_profiles(campaign.connect, {'benefits':benefits, 'rivals':[]}, 0, '首次发布', True)
 
 
-def paste_named_quantity(page, row, model, day, value):
-    text = f'代际名\t二级代际名\tD{day}\n{model}\t{STAGE}\t{value}'
-    report_cell(row, 'D1').evaluate("""(cell, text) => {
-        const data = new DataTransfer();
-        data.setData('text/plain', text);
-        cell.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
-    }""", text)
-    expect(page.get_by_role('dialog', name='粘贴预览')).to_be_visible()
-    confirm(page)
-    expect(report_cell(row, f'D{day}')).to_have_text(str(value))
-
-
 def check_benefit_exports(page):
     view(page, 'benefits')
     row = page.locator('#content .profile-table tbody tr')
@@ -106,8 +94,10 @@ def check(browser, directory):
             search.fill(name)
             expect(report_cell(row, 'D1')).to_have_text('7')
         page.locator('.mobile-filter-toggle').click()
-        paste_named_quantity(page, row, ORIGINAL, 2, 0)
-        paste_named_quantity(page, row, STANDARD, 3, 11)
+        for day, value in [(2,0), (3,11)]:
+            report_cell(row, f'D{day}').click()
+            page.locator('[name=amount]').fill(str(value))
+            confirm(page)
         page.locator('#save').click()
         ready(page)
         expect(page.locator('#save')).to_be_disabled()
@@ -127,4 +117,4 @@ if __name__ == '__main__':
         browser = pw.chromium.launch(channel='msedge')
         check(browser, Path(tmp))
         browser.close()
-    print('Generation display names: schedule, summary, progress, alias search, named paste and reload passed.')
+    print('Generation display names: schedule, summary, progress, alias search, cell edits and reload passed.')

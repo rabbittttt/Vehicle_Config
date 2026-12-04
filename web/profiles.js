@@ -226,53 +226,6 @@ const productProfiles = (() => {
       replace(next);
     },'移除');
   }
-  function batchRivals(families, pasted='') {
-    const target=pasted?'':rivalSeries || (families.length===1?families[0]:'');
-    const choices=option('','多个车系',target)+families.map(m=>option(m,m,target)).join('');
-    modal('批量粘贴竞品车型',`<form class="form"><label>车系<select name="series">${choices}</select></label>
-      <label class="wide">竞品车型<textarea name="rows" rows="8" required></textarea></label></form>`,values=>{
-      const series=values.get('series'), additions=new Map();
-      const grid=parseClipboardGrid(values.get('rows')).map(cells=>cells.map(v=>v.trim()));
-      const first=grid.findIndex(cells=>cells.some(Boolean));
-      const header=grid[first] || [];
-      const headed=header.length===2 && header.includes('车系') && header.includes('竞品车型');
-      const listHeader=header.length===1 && header[0]==='竞品车型';
-      for (const [i,cells] of grid.entries()) {
-        if (!cells.some(Boolean) || (i===first && (headed || listHeader))) continue;
-        const parts=cells.flatMap(v=>v.split('、')).map(v=>v.trim());
-        let model=series, names;
-        if (headed) {
-          if (cells.length>2) throw Error(`第 ${i+1} 行超出车系和竞品车型两列`);
-          model=cells[header.indexOf('车系')];
-          names=(cells[header.indexOf('竞品车型')] || '').split('、').map(v=>v.trim()).filter(Boolean);
-          if (!names.length) continue;
-        } else {
-          if (!series || (cells.length>1 && families.includes(cells[0]))) model=parts.shift();
-          names=parts.filter(Boolean);
-        }
-        if (series && series!==model) throw Error(`第 ${i+1} 行属于「${model}」，请选择「多个车系」`);
-        if (!families.includes(model)) throw Error(`第 ${i+1} 行车系不存在：${model || '（空）'}`);
-        if (!names.length) throw Error(`第 ${i+1} 行缺少竞品车型`);
-        if (names.some(n=>n.length>256)) throw Error(`第 ${i+1} 行竞品名称超过 256 个字符`);
-        if (!additions.has(model)) additions.set(model,new Set());
-        for (const name of names) additions.get(model).add(name);
-      }
-      if (!additions.size) throw Error('请粘贴竞品车型');
-      const current=rivalIndex();
-      let rows=draft.rivals;
-      for (const [model,names] of additions) {
-        rows=linkedRows(rows,model,[...(current.get(model)?.values() || []),...names],new Map());
-      }
-      if (rows.length>10000) throw Error('竞品车型记录不能超过 10000 条');
-      change('rivals',rows);
-    },'应用');
-    const form=$('#dialog-body form');
-    const hint=()=>{form.elements.rows.placeholder=form.elements.series.value?'竞品甲、竞品乙':'车系一、竞品甲、竞品乙\n车系二、竞品丙';};
-    form.elements.series.onchange=hint;
-    hint();
-    form.elements.rows.value=pasted;
-    form.elements.rows.focus();
-  }
   function renderRivals(query) {
     const index=rivalIndex();
     const eligibleModels = allProductNames().filter(name=>matchesModelAndYear(name));
@@ -282,10 +235,8 @@ const productProfiles = (() => {
     if (!families.includes(rivalSeries)) rivalSeries='';
     $('#actions').innerHTML='<label class="profile-date">车系<select id="rival-series">'+
       option('','全部车系',rivalSeries)+families.map(name=>option(name,name,rivalSeries)).join('')+'</select></label>'+
-      (readonly?'':'<button id="new-rival-series">新增车系</button>')+
-      (!readonly && families.length?'<button id="batch-rivals">批量粘贴</button>':'');
+      (readonly?'':'<button id="new-rival-series">新增车系</button>');
     $('#rival-series').onchange=e=>{rivalSeries=e.target.value;page=1;render();};
-    if ($('#batch-rivals')) $('#batch-rivals').onclick=()=>batchRivals(families);
     if ($('#new-rival-series')) $('#new-rival-series').onclick=addRivalSeries;
     const rows=families.filter(name=>!rivalSeries || name===rivalSeries)
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
@@ -323,24 +274,6 @@ const productProfiles = (() => {
         const names=[...(rivalIndex().get(field.dataset.rivalModel)?.values() || [])];
         field.value=names.join('、');
         field.previousElementSibling.innerHTML=rivalTiles(names);
-      };
-      field.onpaste=event=>{
-        const pasted=event.clipboardData?.getData('text/plain') || '';
-        if (!/[\r\n\t]/.test(pasted)) return;
-        event.preventDefault();
-        let grid;
-        try { grid=parseClipboardGrid(pasted).filter(row=>row.some(v=>v.trim())); }
-        catch (error) { notice(error.message,true); return; }
-        if (!grid.length) return;
-        const first=grid[0].map(v=>v.trim());
-        if (first.length>1 && (first.includes('车系') || families.includes(first[0]))) {
-          batchRivals(families,pasted); return;
-        }
-        if (first.length===1 && first[0]==='竞品车型') grid.shift();
-        const names=grid.flat().flatMap(v=>v.split(/[、\n]/)).map(v=>v.trim()).filter(Boolean);
-        if (!names.length) return;
-        field.setRangeText(names.join('、'),field.selectionStart,field.selectionEnd,'end');
-        field.dispatchEvent(new Event('input',{bubbles:true}));
       };
       field.oninput=()=>{
         if (readonly || busy) return;

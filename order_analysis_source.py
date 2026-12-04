@@ -339,7 +339,7 @@ def _read_report(path, report, model_names, display_names, launch_starts):
     return records, notes
 
 
-def load_order_facts(directory, models, *, display_names=None, launch_starts=None):
+def load_order_facts(directory, models, *, display_names=None, launch_starts=None, reports=None):
     """Return observed quantities by supplied model name, ISO date and metric, and source issues."""
     names, notes = {}, []
     display_names = display_names or {}
@@ -358,6 +358,8 @@ def load_order_facts(directory, models, *, display_names=None, launch_starts=Non
         return {}, ['无法读取订单汇总目录']
     selected = {}
     for title, report in REPORTS.items():
+        if reports is not None and report not in reports:
+            continue
         path = root / f'鸿蒙智行{title}.xlsx'
         try:
             records, problems = _read_report(path, report, names, display_names, launch_starts or {})

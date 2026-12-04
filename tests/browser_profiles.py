@@ -96,12 +96,7 @@ def check(browser):
         expect(first).to_have_value('')
         expect(second).to_have_value('')
         expect(content.get_by_text('指导价')).to_have_count(0)
-        first.focus()
-        first.evaluate('''el=>{
-            const data=new DataTransfer();
-            data.setData('text/plain','竞品一\\n竞品二');
-            el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
-        }''')
+        first.fill('竞品一、竞品二')
         expect(first).to_have_value('竞品一、竞品二')
         second.fill('竞品一')
         first.fill('')
@@ -115,33 +110,7 @@ def check(browser):
         for width in (390,1440):
             page.set_viewport_size({'width':width,'height':850})
             assert first_row.evaluate('el=>el.getBoundingClientRect().right<=innerWidth')
-        def batch():
-            page.get_by_role('button',name='批量粘贴',exact=True).click()
-            return dialog.get_by_role('textbox',name='竞品车型')
-        paste=batch()
-        dialog.get_by_role('combobox',name='车系').select_option('车型甲')
-        paste.fill('竞品二、竞品三、竞品三')
-        dialog.get_by_role('button',name='应用').click()
-        expect(tiles).to_have_text(['竞品一','竞品二','竞品三'])
-        page.locator('#undo').click()
-        paste=batch()
-        paste.fill('车型甲、竞品三\n未知车系、竞品四')
-        dialog.get_by_role('button',name='应用').click()
-        expect(dialog).to_contain_text('第 2 行车系不存在')
-        expect(tiles).to_have_text(['竞品一','竞品二'])
-        page.locator('#cancel').click()
-        first.evaluate('''(el,text)=>{
-            const data=new DataTransfer();
-            data.setData('text/plain',text);
-            el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
-        }''','车系\t竞品车型\r\n车型甲\t竞品二、竞品三\r\n车型乙\t竞品四')
-        expect(dialog.get_by_role('combobox',name='车系')).to_have_value('')
-        dialog.get_by_role('button',name='应用').click()
-        expect(tiles).to_have_text(['竞品一','竞品二','竞品三'])
-        expect(second).to_have_value('竞品一、竞品四')
-        page.locator('#undo').click()
-        expect(second).to_have_value('竞品一')
-        expect(tiles).to_have_text(['竞品一','竞品二'])
+        expect(page.get_by_role('button', name='批量粘贴')).to_have_count(0)
         assert dict(list(download('export')['竞品车型'].values)[1:])['车型甲']=='竞品一、竞品二'
         book=download('template')
         sheet=book['竞品车型']
@@ -436,13 +405,16 @@ def check_schedule_roster(browser):
             expect(page.locator('.report-matrix [data-model="问界 M9 2027款"]').first).to_be_visible()
             page.locator('[data-tab=schedule]').click()
             open_view('schedule')
-            remove=page.locator('#content').get_by_role('button',name='删除车型',exact=True)
+            edit=page.locator('#content').get_by_role('button',name='编辑',exact=True)
+            expect(page.locator('#content')).not_to_contain_text('删除车型')
+            edit.click()
+            remove=dialog.get_by_text('删除车型',exact=True)
             remove.click()
             page.locator('#cancel').click()
             expect(dialog).to_be_hidden()
-            expect(remove).to_be_visible()
+            edit.click()
             remove.click()
-            page.locator('#confirm').click()
+            dialog.get_by_role('button',name='确认删除车型').click()
             expect(dialog).to_be_hidden()
             open_view('rivals')
             expect(field).to_have_count(0)
@@ -455,7 +427,7 @@ def check_schedule_roster(browser):
             ready(page)
             page.reload()
             ready(page)
-            expect(remove).to_have_count(0)
+            expect(edit).to_have_count(0)
             page.close()
 
 

@@ -1,4 +1,4 @@
-"""Measure report-matrix search, batch updates and dialogs on desktop and mobile."""
+"""Measure report-matrix search, cell updates and dialogs on desktop and mobile."""
 import json
 import statistics
 import tempfile
@@ -72,7 +72,7 @@ SAMPLE = """async ({model, total}) => {
 }"""
 
 
-def batch_timing(page):
+def cell_timing(page):
     page.locator('#search').fill(FIRST_MODEL)
     expect(page.locator('.report-matrix tbody tr[data-model]')).to_have_count(1)
     matrix = page.locator('.report-matrix')
@@ -82,15 +82,13 @@ def batch_timing(page):
     last.scroll_into_view_if_needed()
     before = matrix.evaluate('el => el.scrollLeft')
     assert before > 0
-    page.locator('[data-campaign-action="batch"]').click()
-    page.get_by_label('车型与阶段').select_option(label=FIRST_MODEL)
-    values = [f'2026-11-{day:02d}\t{700 + day}' for day in range(1, DAYS + 1)]
-    page.locator('[name=rows]').fill('\n'.join(values))
+    last.click()
+    page.locator('[name=amount]').fill(str(700 + DAYS))
     button = page.locator('#confirm')
     # Time the actual app update and its paint, independently of Playwright polling.
     button.evaluate("""(button, expected) => button.addEventListener('click', () => {
         const started = performance.now();
-        window.batchTiming = new Promise(resolve => {
+        window.cellTiming = new Promise(resolve => {
             function waitForResult() {
                 const quantity = document.querySelector('[data-campaign-action=report-cell][data-key=D28]');
                 if (!document.querySelector('#dialog').open && quantity?.textContent === expected) {
@@ -105,11 +103,11 @@ def batch_timing(page):
         });
     }, {once:true, capture:true})""", str(700 + DAYS))
     button.click()
-    elapsed = page.evaluate('window.batchTiming')
-    assert elapsed is not None, 'Batch result did not appear'
+    elapsed = page.evaluate('window.cellTiming')
+    assert elapsed is not None, 'Cell result did not appear'
     expect(page.locator('#dialog')).to_be_hidden()
     expect(last).to_have_text(str(700 + DAYS))
-    assert abs(matrix.evaluate('el => el.scrollLeft') - before) <= 1, 'Batch apply moved the timeline'
+    assert abs(matrix.evaluate('el => el.scrollLeft') - before) <= 1, 'Cell edit moved the timeline'
     return round(elapsed, 2)
 
 
@@ -210,7 +208,7 @@ def main():
                 assert all(t.strip() == '0s' for t in modal['transition'].split(','))
             results[-1].update(modalFrames=len(modal['frames']), modalFrameP95Ms=percentile(modal['frames'], 95),
                                modalFrameMaxMs=round(max(modal['frames']), 2))
-            results[-1].update(batchRows=DAYS, batchPreviewMs=batch_timing(page))
+            results[-1].update(cellEditMs=cell_timing(page))
             page.locator('#undo').click()
             ready(page)
             expect(page.locator('[data-campaign-action=report-cell][data-key=D28]')).to_have_text(str(DAYS))

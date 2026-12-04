@@ -160,10 +160,9 @@ def check_configuration(page):
 def check_summary_layout(page):
     priority = page.locator('#report-priority').bounding_box()
     fill = action(page, 'order-analysis').bounding_box()
-    batch = action(page, 'batch').bounding_box()
-    assert priority and fill and batch and fill['x'] >= priority['x'] + priority['width']
-    assert batch['x'] >= fill['x'] + fill['width']
-    assert priority['y'] < batch['y'] + batch['height'] and batch['y'] < priority['y'] + priority['height']
+    expect(action(page, 'batch')).to_have_count(0)
+    assert priority and fill and fill['x'] >= priority['x'] + priority['width']
+    assert priority['y'] < fill['y'] + fill['height'] and fill['y'] < priority['y'] + priority['height']
     assert page.locator('.campaign-totals thead .review-heading').evaluate_all('''headings =>
         headings.length && headings.every(heading => {
             const text = document.createRange();
@@ -186,7 +185,7 @@ def check_stage_summary(page):
     action(page, 'totals').click()
     dialog = page.locator('#dialog')
     expect(dialog.get_by_role('heading')).to_contain_text('阶段汇总')
-    expect(dialog.locator('input[type=number]')).to_have_count(3)
+    expect(dialog.locator('input[type=number]')).to_have_count(2)
     for metric, mode in metrics.items():
         field = dialog.get_by_label(metric, exact=True)
         note_id = field.get_attribute('aria-describedby').split()[0]
@@ -217,22 +216,20 @@ def check_stage_summary(page):
     expect(dialog.locator('output[aria-label="总小转大"]')).to_have_text('60')
     page.get_by_label('首销期锁单', exact=True).fill('32')
     confirm(page)
-    expect(page.locator('[data-summary-col="27"]')).to_have_text('32')
-    action(page, 'batch').click()
-    expect(dialog.locator('[name=start] option')).to_have_text(['首销期留存大定', '首销期锁单'])
-    dialog.locator('[name=rows]').fill('总小订\n999')
-    expect(page.locator('#dialog-error')).to_contain_text('只读')
-    expect(page.locator('#confirm')).to_be_disabled()
-    page.locator('#cancel').click()
-    page.get_by_role('button', name='放弃输入').click()
+    expect(page.locator('.campaign-totals tbody').get_by_role('cell', name='32', exact=True)).to_be_visible()
+
+
+def edit_day(page, day, value):
+    page.locator(f'[data-campaign-action=report-cell][data-key=D{day}]').click()
+    page.locator('[name=amount]').fill(str(value))
+    confirm(page)
 
 
 def check_quantity_progress(page):
     expect(page.get_by_label('分组', exact=True)).to_have_count(0)
     view(page, 'conversions')
-    page.get_by_role('button', name='批量粘贴').click()
-    page.locator('[name=rows]').fill('D1\t8\nD2\t0')
-    confirm(page)
+    edit_day(page, 1, 8)
+    edit_day(page, 2, 0)
     action(page, 'report-detail').click()
     dialog = page.get_by_role('dialog')
     expect(dialog.get_by_label('D1',exact=True)).to_have_value('8')
@@ -256,10 +253,8 @@ def check_reporting(page):
     check_stage_summary(page)
     view(page, 'dailyOrders')
     expect(page.get_by_role('combobox', name='指标')).to_have_count(0)
-    page.get_by_role('button', name='批量粘贴').click()
-    expect(page.get_by_role('dialog')).to_have_accessible_name('批量粘贴 · 小订进度')
-    page.locator('[name=rows]').fill('2026-11-01\t0\n2026-11-02\t15')
-    confirm(page)
+    edit_day(page, 1, 0)
+    edit_day(page, 2, 15)
     expect(page.locator('.report-matrix tbody tr')).to_have_count(1)
     row = report_row(page, '历史车型')
     expect(report_cell(row, 'D1')).to_have_text('0')
@@ -362,10 +357,10 @@ def check_rule_context(page):
     expect(page.locator('[data-view=businessTotals]')).to_have_attribute('aria-pressed', 'true')
     view(page, 'launchCancellations')
     expect(page.locator('[data-view=launchCancellations]')).to_be_in_viewport(ratio=0.95)
-    expect(action(page, 'batch')).to_be_visible()
+    expect(action(page, 'batch')).to_have_count(0)
     view(page, 'businessTotals')
     check_summary_layout(page)
-    expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(3)
+    expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(2)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     action(page, 'totals').first.click()
     expect(page.get_by_label('总大定', exact=True)).to_have_text('77')
@@ -645,121 +640,32 @@ def check_readonly(browser):
         page.close()
 
 
-def check_grid_paste(browser):
-    def paste(control, text):
-        control.focus()
-        control.evaluate("""(node, text) => {
-            const data = new DataTransfer();
-            data.setData('text/plain', text);
-            node.dispatchEvent(new ClipboardEvent('paste', {clipboardData:data, bubbles:true, cancelable:true}));
-        }""", text)
-
-    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
-        campaign = CampaignStore(store.root, display_names=rules.published_display_names)
-        edits = []
-        for row, (name, stage, day) in enumerate([('车型甲','首发',1), ('车型甲','焕新',5), ('车型乙','',8)], 2):
-            for col, value in [(1,name), (2,stage), (9,f'2026-11-{day:02}'), (10,f'2026-11-{day+2:02}'),
-                               (11, {'首发':'2026-11-30','焕新':'2026-11-25','':'2026-11-20'}[stage])]:
-                if value:
-                    edits.append(dict(sheet='阶段汇总', row=row, col=col, value=value))
-        edits.extend([
-            dict(sheet='小订进度', model='车型甲', secondary='首发', date='2026-11-01', value=50),
-            dict(sheet='小订进度', model='车型甲', secondary='焕新', date='2026-11-06', value=7),
-            dict(sheet='小订进度', model='车型乙', secondary='', date='2026-11-08', value=90),
-            dict(sheet='直接大定进度', model='车型乙', secondary='', section=1, day=3, value=13),
-        ])
-        revision = campaign.save(0, edits, '粘贴验收')['revision']
-        page = browser.new_page()
-        page.goto(url)
-        ready(page)
-        fill_owner(page)
-        tab(page, 'reporting')
-        view(page, 'dailyOrders')
-        first, second = report_row(page, '车型甲', '焕新'), report_row(page, '车型乙', '')
-        initial_day = report_cell(report_row(page, '车型甲', '首发'), 'D1')
-        anchor = report_cell(first,'D1')
-        block = '0\t\t9\r\n3\t4\t5\r\n'
-        expect(anchor).to_have_text('—')
-        preview = page.get_by_role('dialog', name='粘贴预览')
-        heading = '代际名\t二级代际名\tD2\tD1\n'
-        search = page.locator('#search')
-        search.fill('车型甲')
-        expect(second).to_have_count(0)
-        paste(anchor, heading + '车型乙\t\t\t333')
-        expect(page.locator('#error-notice')).to_contain_text('第 2 行')
-        expect(preview).to_be_hidden()
-        expect(page.locator('#save')).to_be_disabled()
-        search.fill('')
-        expect(second).to_be_visible()
-        paste(anchor, heading + '车型甲\t首发\t\t51\n车型乙\t\t8\t')
-        expect(preview).to_contain_text('首发')
-        confirm(page)
-        expect(initial_day).to_have_text('51')
-        expect(report_cell(second,'D2')).to_have_text('8')
-        page.locator('#undo').click()
-        expect(initial_day).to_have_text('50')
-        paste(anchor, block)
-        expect(preview).to_contain_text('车型甲')
-        expect(preview).to_contain_text('车型乙')
-        page.locator('#cancel').click()
-        expect(report_cell(second,'D1')).to_have_text('90')
-        expect(page.locator('#save')).to_be_disabled()
-        paste(anchor, '11\t12\n13\t-1')
-        expect(page.locator('#error-notice')).not_to_be_empty()
-        expect(page.locator('#save')).to_be_disabled()
-        expect(preview).to_be_hidden()
-        paste(anchor, block)
-        confirm(page)
-        expect(anchor).to_have_text('0')
-        expect(report_cell(first,'D2')).to_have_text('7')
-        expect(report_cell(first,'D3')).to_have_text('9')
-        expect(report_cell(second,'D2')).to_have_text('4')
-        expect(report_cell(second,'D3')).to_have_text('5')
-        assert campaign.get()['revision'] == revision
-        page.locator('#undo').click()
-        expect(report_cell(second,'D1')).to_have_text('90')
-        expect(anchor).to_have_text('—')
-        expect(page.locator('#save')).to_be_disabled()
-        page.locator('#redo').click()
-        expect(report_cell(second,'D1')).to_have_text('3')
-        expect(initial_day).to_have_text('50')
-        view(page, 'directOrders')
-        report_cell(first,'D1').click()
-        paste(page.locator('[name=amount]'), '2\t4\n0\t5')
-        expect(preview).to_be_visible()
-        confirm(page)
-        expect(report_cell(first,'D2')).to_have_text('4')
-        expect(report_cell(second,'D1')).to_have_text('0')
-        expect(report_cell(second,'D3')).to_have_text('13')
-        paste(report_cell(second,'D1'), '代际名\t二级代际名\tD3\tD2\n车型乙\t\t\t11')
-        confirm(page)
-        expect(report_cell(second,'D2')).to_have_text('11')
-        view(page, 'businessTotals')
-        summary = '车型\t发布阶段\t首销期锁单\t首销期净大定\n车型乙\t\t0\t3\n车型甲\t焕新\t6\t8'
-        paste(first.locator('[data-summary-col="25"]'), summary)
-        expect(preview).to_be_visible()
-        confirm(page)
-        expect(first.locator('[data-summary-col="25"]')).to_have_text('8')
-        expect(first.locator('[data-summary-col="27"]')).to_have_text('6')
-        expect(second.locator('[data-summary-col="25"]')).to_have_text('3')
-        expect(second.locator('[data-summary-col="27"]')).to_have_text('0')
-        paste(first.locator('[data-summary-col="25"]'), '首销期留存大定\n9')
-        expect(preview).to_contain_text('首销期留存大定')
-        confirm(page)
-        expect(first.locator('[data-summary-col="25"]')).to_have_text('9')
-        page.locator('#undo').click()
-        expect(first.locator('[data-summary-col="25"]')).to_have_text('8')
-        page.locator('#save').click()
-        ready(page)
-        expect(page.locator('#save')).to_be_disabled()
-        page.reload()
-        ready(page)
-        tab(page, 'reporting')
-        view(page, 'dailyOrders')
-        expect(anchor).to_have_text('0')
-        expect(report_cell(first,'D2')).to_have_text('7')
-        expect(report_cell(second,'D2')).to_have_text('4')
-        page.close()
+def check_no_bulk_paste(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        campaign.save(0, [dict(sheet='阶段汇总',row=2,col=col,value=value)
+                          for col,value in [(1,'验收车型'),(9,'2026-11-01'),(10,'2026-11-02')]], '测试')
+        for width in (1440, 390):
+            page = browser.new_page(viewport={'width':width,'height':850})
+            page.goto(url)
+            ready(page)
+            for section in ('schedule','reporting','options','generation'):
+                tab(page, section)
+                for name in page.locator('#view-tabs [data-view]').evaluate_all('nodes=>nodes.map(n=>n.dataset.view)'):
+                    view(page, name)
+                    expect(page.get_by_role('button', name='批量粘贴')).to_have_count(0)
+            tab(page, 'reporting')
+            view(page, 'dailyOrders')
+            cell = report_cell(report_row(page, '验收车型'), 'D1')
+            accepted = cell.evaluate('''el=>{
+                const data=new DataTransfer();
+                data.setData('text/plain','1\\t2');
+                return el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));
+            }''')
+            assert accepted
+            expect(page.get_by_role('dialog')).to_have_count(0)
+            expect(page.locator('#save')).to_be_disabled()
+            page.close()
 
 
 def check_order_analysis_fill(browser):
@@ -794,8 +700,9 @@ def check_order_analysis_fill(browser):
             ready(page)
             revision = campaign.get()['revision']
             tab(page, 'reporting')
-            button = page.get_by_role('button', name='从订单分析填报')
-            preview = page.get_by_role('dialog', name='从订单分析填报')
+            button = page.get_by_role('button', name='按自动分析填报')
+            preview = page.get_by_role('dialog', name='按自动分析填报')
+            view(page,'directOrders')
             button.click()
             expect(preview).to_be_visible()
             assert len(requests[-1]['scopeStages']) == 41
@@ -804,13 +711,7 @@ def check_order_analysis_fill(browser):
             expect(skipped.locator('summary')).to_be_visible()
             skipped.locator('summary').click()
             expect(skipped.get_by_text('阶段起止日期缺失或无效', exact=True).first).to_be_visible()
-            skipped.get_by_role('button', name='下一页').click()
-            expect(skipped.locator('[data-page-count]')).to_contain_text('第 2')
             skipped.locator('summary').click()
-            problems = preview.locator('details').filter(has=page.locator('summary', has_text='源表提示'))
-            expect(problems.locator('li').first).to_be_hidden()
-            problems.locator('summary').click()
-            expect(problems.locator('li').first).to_be_visible()
             picker = preview.get_by_role('combobox', name='车型', exact=True)
             picker.select_option(model)
             first = preview.get_by_role('checkbox').first
@@ -837,10 +738,17 @@ def check_order_analysis_fill(browser):
             page.locator('[name=amount]').fill('0')
             confirm(page)
             view(page, 'businessTotals')
-            expect(page.locator('#actions button')).to_have_text(['从订单分析填报', '批量粘贴'])
+            expect(page.locator('#actions button')).to_have_text(['按自动分析填报'])
             button.click()
             expect(preview).to_be_visible()
             assert requests[-1]['scopeStages'] == [[model, '首发']]
+            assert requests[-1]['scopeSheet']=='阶段汇总'
+            assert '直接大定量' not in preview.locator('[data-metric-filter]').inner_text()
+            page.locator('#cancel').click()
+            view(page,'directOrders')
+            button.click()
+            expect(preview).to_be_visible()
+            assert requests[-1]['scopeSheet']=='直接大定进度'
             existing = preview.get_by_role('checkbox', name=f'{model} · 首发 · 直接大定量 · D1', exact=False)
             blank = preview.get_by_role('checkbox', name=f'{model} · 首发 · 直接大定量 · D2', exact=False)
             expect(existing).not_to_be_checked()
@@ -853,13 +761,7 @@ def check_order_analysis_fill(browser):
             comparison = preview.get_by_role('combobox', name='与填报值是否一致', exact=True)
             metric = preview.get_by_role('combobox', name='填报指标', exact=True)
             request_count = len(requests)
-            expect(metric).to_have_value('')
-            metric.select_option(label='首销期留存大定')
-            expect(existing).to_have_count(0)
-            expect(skipped.locator('tbody tr')).to_have_count(1)
-            expect(skipped.locator('tbody tr')).to_contain_text('首销期留存大定')
-            metric.select_option(label='直接大定量')
-            expect(preview.locator('[data-quantities] tbody tr').filter(has_text='小转大量')).to_have_count(0)
+            expect(metric).to_have_count(0)
             filled.select_option('yes')
             comparison.select_option('different')
             expect(existing).to_be_visible()
@@ -881,9 +783,9 @@ def check_order_analysis_fill(browser):
             view(page, 'conversions')
             expect(report_cell(target, 'D2')).to_have_text('—')
             assert campaign.get()['revision'] == revision
+            view(page, 'directOrders')
             action(page, 'order-analysis').click()
             expect(preview).to_be_visible()
-            metric.select_option(label='直接大定量')
             filled.select_option('yes')
             comparison.select_option('same')
             expect(preview.get_by_role('row').filter(has_text='直接大定量').filter(has_text='D2').get_by_role('cell', name='0', exact=True)).to_have_count(2)
@@ -896,6 +798,11 @@ def check_order_analysis_fill(browser):
             expect(report_cell(target, 'D1')).to_have_text('0')
             expect(report_cell(target, 'D2')).to_have_text('—')
             expect(page.locator('#save')).to_be_enabled()
+            view(page, 'dailyOrders')
+            button.click()
+            expect(preview).to_be_visible()
+            assert requests[-1]['scopeSheet']=='小订进度'
+            expect(preview.locator('[data-quantities]')).not_to_contain_text('直接大定量')
             page.close()
 
 
@@ -945,12 +852,10 @@ def check_review_backfill(browser):
         ready(page)
         fill_owner(page)
         tab(page, 'reporting')
-        for metric_view, values in [('dailyOrders', '2026-11-01\t12\n2026-11-02\t0'),
-                                   ('conversions', 'D1\t2\nD2\t1'), ('directOrders', 'D1\t0')]:
+        for metric_view, values in [('dailyOrders', [12,0]), ('conversions', [2,1]), ('directOrders', [0])]:
             view(page, metric_view)
-            page.get_by_role('button', name='批量粘贴').click()
-            page.locator('[name=rows]').fill(values)
-            confirm(page)
+            for day, value in enumerate(values, 1):
+                edit_day(page, day, value)
         view(page, 'businessTotals')
         action(page, 'totals').click()
         for label, expected in [('总小订', '12'), ('总小转大', '3'), ('总直接大定', '—'), ('总大定', '—')]:
@@ -1097,9 +1002,8 @@ def check_concurrent_editors(browser):
         confirm(page)
 
     def edit_daily(page, quantities):
-        action(page, 'batch').click()
-        page.locator('[name=rows]').fill('\n'.join(f'{day}\t{quantity}' for day, quantity in quantities))
-        confirm(page)
+        for day, quantity in quantities:
+            edit_day(page, dates.index(day) + 1, quantity)
 
     def stored_values():
         sheets = {sheet['name']:sheet['rows'] for sheet in campaign.get()['sheets']}
@@ -1294,7 +1198,7 @@ if __name__ == '__main__':
         check_stage_matrix(browser)
         check_release_order(browser)
         check_legacy_daily_stage_identity(browser)
-        check_grid_paste(browser)
+        check_no_bulk_paste(browser)
         check_order_analysis_fill(browser)
         check_daily_total_differences(browser)
         check_review_backfill(browser)

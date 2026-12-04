@@ -258,7 +258,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     if path=='/api/campaign/order-analysis-preview':
                         stages = requested_stage_keys(body)
                         base = campaigns.preview(body['revision'], body.get('edits', []), **merge_args)
-                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages,
+                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages, scope_sheet=body.get('scopeSheet'),
                                                      display_names=base['generationDisplayNames'])
                         for row in result['rows']:
                             edit=row.get('edit')

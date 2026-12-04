@@ -187,9 +187,7 @@ const orderRules = (() => {
     const rows = draft[table]
       .map((row, index) => ({row, index}))
       .filter(({row}) => matchesModel(table,row,names) && Object.values(row).map(text).join(' ').toLocaleLowerCase().includes(search));
-    const mapping = ['gen_names', 'option_names'].includes(table);
-    $('#actions').innerHTML = readonly ? '' : (mapping ? ruleButton('batch', '批量粘贴') : '') +
-      ruleButton('add', '新增规则');
+    $('#actions').innerHTML = readonly ? '' : ruleButton('add', '新增规则');
     const range = paginator(rows.length);
     $('#count').textContent = rows.length ? `${rows.length} 条记录` : '';
     if (!rows.length) {
@@ -334,39 +332,6 @@ const orderRules = (() => {
     if (errors.length) throw Error(errors.join('\n'));
   }
 
-  function batch(table) {
-    modal('批量粘贴', '<form><label>名称映射<textarea name="rows" rows="12" required placeholder="原名称&#9;标准名称"></textarea></label></form>', async values => {
-      const grid=parseClipboardGrid(values.get('rows')).map(cells=>cells.map(v=>v.trim()));
-      const first=grid.findIndex(row=>row.some(Boolean));
-      const header=grid[first] || [];
-      const headed=header.includes('原名称') && header.includes('标准名称');
-      if (headed && (new Set(header).size!==header.length || header.some(v=>!['编号','原名称','标准名称'].includes(v)))) {
-        throw Error('表头可包含原名称、标准名称和编号，请核对所选列');
-      }
-      const sourceCol=headed?header.indexOf('原名称'):0, targetCol=headed?header.indexOf('标准名称'):1;
-      const seen=new Set();
-      const next = structuredClone(draft);
-      const bySource=new Map(next[table].map(row=>[row.source,row]));
-      for (const [index,cells] of grid.entries()) {
-        if (!cells.some(Boolean) || (headed && index===first)) continue;
-        const source=cells[sourceCol], target=cells[targetCol];
-        if (cells.length>(headed?header.length:2) || !source || !target) throw Error(`第 ${index+1} 行需要原名称和标准名称，请核对所选单元格`);
-        if (seen.has(source)) throw Error(`第 ${index+1} 行原名称重复：${source}`);
-        seen.add(source);
-        if (seen.size>200) throw Error('每次最多粘贴 200 行名称映射');
-        const id=headed?cells[header.indexOf('编号')]:'';
-        const existing=bySource.get(source);
-        if (id && existing?.id!==id) throw Error(`第 ${index+1} 行编号与当前原名称不一致，请核对导出记录`);
-        if (existing) existing.target = target;
-        else next[table].push({id: newId(), source, target});
-      }
-      if (!seen.size) throw Error('请粘贴名称映射');
-      await validate(next);
-      if (JSON.stringify(next)===JSON.stringify(draft)) return notice('与当前名称映射一致');
-      change(next);
-    }, '应用到编辑区');
-  }
-
   async function acceptPublishedRules(next) {
     const previous=state?.published.data.gen_names;
     accept(next);
@@ -426,7 +391,6 @@ const orderRules = (() => {
       });
     }
     if (!ready() || readonly) return;
-    if (action === 'batch') return batch(table);
     if (action === 'add') return edit(table);
     if (action === 'edit' || action === 'copy') return edit(table, id, action === 'copy');
     if (action === 'delete') {
