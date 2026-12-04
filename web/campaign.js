@@ -284,7 +284,7 @@ const campaignEditor = (() => {
       <td data-label="发布信息">${esc(displayValue(r[4]))}${r[7] ? `<small>留资 ${esc(r[7])}</small>` : ''}</td>
       <td data-label="小订期">${noSmallOrders(r) ? '无小订' : periodSummary(r[8],r[9],r[5],r[12])}</td>
       <td data-label="首销期">${periodSummary(r[10],r[11],r[6],r[13])}</td>
-      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}</td>
+      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}${readonly?'':action('delete-model','删除车型',`class="link" data-row="${row}"`)}</td>
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料');
   }
@@ -739,13 +739,7 @@ const campaignEditor = (() => {
     const suggestions = indexes.includes(0) ? `<datalist id="campaign-models">${modelNames().map(name=>option(name,name,'')).join('')}</datalist>` : '';
     const periods = !readonly && info.name===summaryName && indexes.includes(5)
       ? '<datalist id="small-order-periods"><option value="上午"></option><option value="下午"></option><option value="晚上"></option></datalist>' : '';
-    let remove='';
-    if (groups===scheduleGroups && !readOnly && row<=info.rows.length) {
-      const count=stages().filter(stage=>stage[0]===r[0]).length;
-      remove=`<details class="wide"><summary>删除车型</summary><p>将删除「${esc(r[0])}」的 ${count} 条日程、填报数据和购车权益。同车系还有其他年款，或已在竞品页单独登记时，保留竞品清单。</p>
-        ${action('delete-model','确认删除车型',`class="link" data-row="${row}"`)}</details>`;
-    }
-    modal(title,`<form class="form campaign-form">${controls}${suggestions}${periods}${remove}</form>`, readOnly?null:async values=>{
+    modal(title,`<form class="form campaign-form">${controls}${suggestions}${periods}</form>`, readOnly?null:async values=>{
       const pending = [];
       for (const {i,number,percent,original} of changes) {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
@@ -936,17 +930,16 @@ const campaignEditor = (() => {
       stages.set(JSON.stringify(pair),pair);
     }
     orderAnalysisStages=[...stages.values()];
-    return action('order-analysis','按自动分析填报');
+    return action('order-analysis','从订单分析填报');
   }
   async function previewOrderAnalysis() {
     const scopeStages=orderAnalysisStages;
-    const scopeSheet=view==='businessTotals'?summaryName:reportMetrics[view];
     if (!scopeStages.length) return;
     let preview;
     await run(async()=>{
-      preview=await draftRequest('campaign/order-analysis-preview',edits,{scopeStages,scopeSheet});
+      preview=await draftRequest('campaign/order-analysis-preview',edits,{scopeStages});
     },'正在读取订单分析…');
-    if (!preview || tab!=='reporting' || scopeSheet!==(view==='businessTotals'?summaryName:reportMetrics[view])) return;
+    if (!preview) return;
 
     const {dataThrough,rows,notes=[]}=preview;
     const selected=new Set();
@@ -987,14 +980,14 @@ const campaignEditor = (() => {
     const html=`<section class="order-analysis-preview">
       <div class="order-analysis-filters">
       <label>车型 <select data-model-filter>${option('','全部车型','')}${models.map(m=>option(m,m,'')).join('')}</select></label>
-      ${scopeSheet===summaryName?`<label>填报指标 <select data-metric-filter>${option('','全部指标','')}${metrics.map(m=>option(m,m,'')).join('')}</select></label>`:''}
+      <label>填报指标 <select data-metric-filter>${option('','全部指标','')}${metrics.map(m=>option(m,m,'')).join('')}</select></label>
       <label>是否已有填报值 <select data-filled-filter><option value="">全部</option><option value="yes">已填报</option><option value="no">未填报</option></select></label>
       <label>与填报值是否一致 <select data-comparison-filter><option value="">全部</option><option value="same">一致</option><option value="different">不一致</option><option value="unknown">无法比较</option></select></label>
       </div>
       <p data-counts></p><div data-quantities></div>
       ${notes.length ? `<details><summary>本次取数的源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
       <details data-skipped><summary></summary><div data-missing></div></details></section>`;
-    modal('按自动分析填报 · '+scopeSheet,html,hasChanges ? async()=>{
+    modal('从订单分析填报',html,hasChanges ? async()=>{
       // Keep the service's edit order: adding a date can shift physical cell coordinates.
       const changes=rows.filter((_,i)=>inScope(i) && selected.has(i)).map(row=>row.edit);
       if (!changes.length) return false;
@@ -1038,7 +1031,7 @@ const campaignEditor = (() => {
     }
     function filterResults() {
       modelFilter=panel.querySelector('[data-model-filter]').value;
-      metricFilter=panel.querySelector('[data-metric-filter]')?.value || '';
+      metricFilter=panel.querySelector('[data-metric-filter]').value;
       filledFilter=panel.querySelector('[data-filled-filter]').value;
       comparisonFilter=panel.querySelector('[data-comparison-filter]').value;
       const changes=candidates.filter(inScope), same=matched.filter(inScope), partial=snapshots.filter(inScope), missing=skipped.filter(inScope);
@@ -1234,13 +1227,13 @@ const campaignEditor = (() => {
     if(readonly)return;
     if(kind==='delete-model') {
       const name=sheet(summaryName).rows[row-1][0];
-      return run(async()=>{
+      const count=stages().filter(r=>r[0]===name).length;
+      return modal('删除「'+name+'」？',`<p>将删除该车型的 ${count} 条日程、填报数据和购车权益。同车系还有其他年款，或已在竞品页单独登记时，保留竞品清单。</p>`,async()=>{
         if (!productProfiles.ready()) await productProfiles.load();
         const group=scheduleExcel.nextStep(true);
         await apply([{sheet:summaryName,action:'deleteModel',value:name}],group);
         productProfiles.removeScheduledModel(name,group);
-        $('#dialog').close();
-      });
+      },'删除车型');
     }
     if(kind==='new-stage') switchView('schedule');
     if(kind==='new-stage'||kind==='add-stage') {
