@@ -945,7 +945,9 @@ const campaignEditor = (() => {
       return `<div data-results="${id}"><div class="scroll"><table><thead><tr><th>选择</th><th>车型与阶段</th><th>填报指标</th><th>当前值</th><th>订单分析值</th><th>核对结果</th></tr></thead><tbody></tbody></table></div>${paging}</div>`;
     }
     const models=[...new Set(scopeStages.map(([model])=>model))];
-    let modelFilter='', filledFilter='', comparisonFilter='';
+    const displayField=row=>row.sheet===summaryName?fieldLabel(row.field):row.field;
+    const metrics=[...new Set(rows.filter(row=>row.stageTotal || row.sheet!==summaryName).map(displayField))];
+    let modelFilter='', metricFilter='', filledFilter='', comparisonFilter='';
     function comparison(row) {
       if (row.partial || !used(row.before) || !used(row.after)) return 'unknown';
       return row.before===row.after?'same':'different';
@@ -953,6 +955,7 @@ const campaignEditor = (() => {
     function inScope(i) {
       const row=rows[i];
       if (modelFilter && row.model!==modelFilter) return false;
+      if (metricFilter && displayField(row)!==metricFilter) return false;
       if (filledFilter) {
         // Diagnostic summaries can cover multiple cells with different current values.
         if (!row.day && !row.stageTotal && !row.unfilled) return false;
@@ -963,6 +966,7 @@ const campaignEditor = (() => {
     const html=`<section class="order-analysis-preview">
       <div class="order-analysis-filters">
       <label>车型 <select data-model-filter>${option('','全部车型','')}${models.map(m=>option(m,m,'')).join('')}</select></label>
+      <label>填报指标 <select data-metric-filter>${option('','全部指标','')}${metrics.map(m=>option(m,m,'')).join('')}</select></label>
       <label>是否已有填报值 <select data-filled-filter><option value="">全部</option><option value="yes">已填报</option><option value="no">未填报</option></select></label>
       <label>与填报值是否一致 <select data-comparison-filter><option value="">全部</option><option value="same">一致</option><option value="different">不一致</option><option value="unknown">无法比较</option></select></label>
       </div>
@@ -984,7 +988,7 @@ const campaignEditor = (() => {
       $('#confirm').disabled=!count;
     }
     function resultRow(i) {
-      const row=rows[i], stage=stageLabel(row.model,row.secondary), field=row.sheet===summaryName?fieldLabel(row.field):row.field;
+      const row=rows[i], stage=stageLabel(row.model,row.secondary), field=displayField(row);
       const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
       const label=[stage,field,when].filter(Boolean).join(' · ');
       const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
@@ -1013,13 +1017,14 @@ const campaignEditor = (() => {
     }
     function filterResults() {
       modelFilter=panel.querySelector('[data-model-filter]').value;
+      metricFilter=panel.querySelector('[data-metric-filter]').value;
       filledFilter=panel.querySelector('[data-filled-filter]').value;
       comparisonFilter=panel.querySelector('[data-comparison-filter]').value;
       const changes=candidates.filter(inScope), same=matched.filter(inScope), partial=snapshots.filter(inScope), missing=skipped.filter(inScope);
       const quantities=changes.concat(same,partial);
       const stages=scopeStages.filter(([model])=>!modelFilter || model===modelFilter).length;
       panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${same.length?' · 一致 '+same.length+' 项':''}${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
-      panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
+      panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (metricFilter || filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
       const detail=panel.querySelector('[data-skipped]');
       detail.hidden=!missing.length;
       detail.querySelector('summary').textContent=`未取数（${missing.length}）`;
