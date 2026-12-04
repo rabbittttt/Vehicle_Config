@@ -75,8 +75,11 @@ class OrderPreviewTests(unittest.TestCase):
         facts = {'甲':days(small=[4, 0, 15], small_cancel=[1, 2, 3], converted=[9, 1, 2],
                           direct=[9, 3, 4], net=[9, 1, 0], lock=[9, 0, 0])}
         rows, _ = preview(data, facts)
-        self.assertTrue(all('edit' in r for r in rows))
-        edits = [r['edit'] for r in rows]
+        self.assertTrue(all('edit' in r for r in rows if not r.get('derived')))
+        derived = {r['field']:r['after'] for r in rows if r.get('derived')}
+        self.assertEqual(derived, {'总小订':4, '小订转大定量':3, '直接大定量':7, '大定量':10})
+        self.assertFalse(any('edit' in r for r in rows if r.get('derived')))
+        edits = [r['edit'] for r in rows if 'edit' in r]
         updated = apply_edits(data, edits)
         summary = updated['sheets'][0]['rows'][1]
         self.assertEqual([summary[c-1] for c in (16, 17, 19, 20, 22, 26, 28)],
@@ -93,6 +96,20 @@ class OrderPreviewTests(unittest.TestCase):
         del facts['甲']['2026-01-02']['small']
         missing = next(r for r in preview(updated, facts)[0] if r['sheet']==DAILY and r.get('day')==2)
         self.assertEqual((missing['before'], missing['after']), (0, None))
+
+    def test_derived_totals_respect_period_completion_zero_and_no_preorder(self):
+        facts = {'甲':days(small=[0,0], converted=[None,0,0], direct=[None,1,2])}
+
+        def amounts(data, today='2026-01-05'):
+            rows, _ = preview(data, facts, today)
+            return {r['field']:r['after'] for r in rows if r.get('derived')}
+
+        self.assertEqual(amounts(workbook(schedule()), '2026-01-03'),
+                         {'总小订':0, '小订转大定量':None, '直接大定量':None, '大定量':None})
+        self.assertEqual(amounts(workbook(schedule(small=('NA','NA')))), {'直接大定量':3, '大定量':3})
+        del facts['甲']['2026-01-02']['direct']
+        self.assertEqual(amounts(workbook(schedule())),
+                         {'总小订':0, '小订转大定量':0, '直接大定量':None, '大定量':None})
 
     def test_as_of_does_not_write_today_future_or_partial_totals(self):
         data = workbook(schedule())
@@ -140,7 +157,7 @@ class OrderPreviewTests(unittest.TestCase):
         facts = {'甲':days(small=[2], direct=[1, 2, 3], small_cancel=[1, 2, 3])}
         rows, _ = preview(data, facts)
         self.assertEqual({r['field'] for r in rows if r['model']=='甲'},
-                         {'直接大定量', '首销期锁单', '首销期净大定'})
+                         {'直接大定量', '大定量', '首销期锁单', '首销期净大定'})
         self.assertEqual([r['reason'] for r in rows if r['model']=='乙'], ['车型与日程存在同名重复阶段'])
         rows, load = preview(data, facts, scope=set())
         self.assertEqual(rows, [])

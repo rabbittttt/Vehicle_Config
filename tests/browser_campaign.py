@@ -743,7 +743,10 @@ def check_order_analysis_fill(browser):
             expect(preview).to_be_visible()
             assert requests[-1]['scopeStages'] == [[model, '首发']]
             assert requests[-1]['scopeSheet']=='阶段汇总'
-            assert '直接大定量' not in preview.locator('[data-metric-filter]').inner_text()
+            expect(preview.locator('[data-metric-filter] option')).to_have_text([
+                '全部指标','总小订','总小转大','总直接大定','总大定','小订及首销期退订总数','首销期留存大定','首销期锁单'])
+            preview.locator('[data-metric-filter]').select_option('总大定')
+            expect(preview.get_by_role('checkbox')).to_have_count(0)
             page.locator('#cancel').click()
             view(page,'directOrders')
             button.click()

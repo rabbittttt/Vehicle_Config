@@ -232,9 +232,48 @@ def _terminal_fact(stage, peers, facts, window, metric):
     return None
 
 
+def _derived_stage_rows(stage, peers, facts, today, observed):
+    totals = {}
+    for col, metric, window in ((16, 'small', stage.small), (17, 'converted', stage.launch),
+                                (20, 'direct', stage.launch)):
+        if stage.no_preorder and metric != 'direct':
+            continue
+        item = _item(stage, SUMMARY, SUMMARY_FIELDS[col - 1], stageTotal=True, derived=True)
+        item['before'] = _get(stage.row, col - 1)
+        if not window.valid:
+            item['reason'] = '阶段起止日期缺失或无效'
+        else:
+            item['date'] = window.end.isoformat()
+            if window.end >= today:
+                item['reason'] = '阶段尚未结束'
+            else:
+                value, source, reason = _sum_window(stage, peers, facts, window, metric)
+                if reason:
+                    item['reason'] = reason
+                else:
+                    item.update(after=value, source=source)
+                    observed.add(window.end)
+        totals[col] = item
+        yield item
+
+    gross = _item(stage, SUMMARY, SUMMARY_FIELDS[18], stageTotal=True, derived=True)
+    gross['before'] = _get(stage.row, 18)
+    parts = [totals[20]] if stage.no_preorder else [totals[17], totals[20]]
+    if stage.launch.valid:
+        gross['date'] = stage.launch.end.isoformat()
+    missing = next((part for part in parts if part['after'] is None), None)
+    if missing is None:
+        gross['after'] = sum(part['after'] for part in parts)
+        gross['source'] = '无小订，总大定取总直接大定' if stage.no_preorder else '总小转大 + 总直接大定'
+    else:
+        gross['reason'] = missing['reason']
+    yield gross
+
+
 def _stage_rows(stage, peers, facts, today, observed):
     if stage.number is None:
         return
+    yield from _derived_stage_rows(stage, peers, facts, today, observed)
     for col, metric in ((22, 'small_cancel'), (26, 'net'), (28, 'lock')):
         if metric == 'small_cancel' and stage.no_preorder:
             continue
@@ -307,7 +346,7 @@ def _stage_facts(raw, broad, exact, stage, peers):
 
 def build_order_preview(tables, directory, as_of=None, scope_stages=None, *, display_names=None, scope_sheet=None):
     """Preview actual quantities for visible stages; ownership checks use all stages."""
-    reports = {SUMMARY:('launch','net','lock','cancel'), DAILY:('small','cancel'),
+    reports = {SUMMARY:('small','launch','net','lock','cancel'), DAILY:('small','cancel'),
                CONVERTED:('launch',), DIRECT:('launch',),
                '小订期退订进度':('cancel',), '首销期退订进度':('cancel',)}
     if scope_sheet is not None and (not isinstance(scope_sheet,str) or scope_sheet not in reports):

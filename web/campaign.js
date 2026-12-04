@@ -811,10 +811,11 @@ const campaignEditor = (() => {
     const selected=new Set();
     const writable=row=>row.edit && !row.partial && used(row.after) && row.before!==row.after;
     rows.forEach((row,i)=>{if (writable(row) && !used(row.before)) selected.add(i);});
-    const candidates=[], snapshots=[], matched=[], skipped=[];
+    const candidates=[], snapshots=[], matched=[], derived=[], skipped=[];
     rows.forEach((row,i)=>{
       if (writable(row)) candidates.push(i);
       else if (row.partial) snapshots.push(i);
+      else if (row.derived && used(row.after)) derived.push(i);
       else if (used(row.after)) matched.push(i);
       else skipped.push(i);
     });
@@ -826,7 +827,8 @@ const campaignEditor = (() => {
     }
     const models=[...new Set(scopeStages.map(([model])=>model))];
     const displayField=row=>row.sheet===summaryName?fieldLabel(row.field):row.field;
-    const metrics=[...new Set(rows.filter(row=>row.stageTotal || row.sheet!==summaryName).map(displayField))];
+    const present=new Set(rows.filter(row=>row.stageTotal).map(displayField));
+    const metrics=totalColumns.map(col=>fieldLabel(sheet(summaryName).rows[0][col])).filter(label=>present.has(label));
     let modelFilter='', metricFilter='', filledFilter='', comparisonFilter='';
     function comparison(row) {
       if (row.partial || !used(row.before) || !used(row.after)) return 'unknown';
@@ -872,7 +874,7 @@ const campaignEditor = (() => {
       const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
       const label=[stage,field,when].filter(Boolean).join(' · ');
       const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
-      const status=row.reason || (row.partial?'分时快照，仅预览':used(row.before)?(row.before===row.after?'一致':'不一致'):'填补空值');
+      const status=row.reason || (row.partial?'分时快照，仅预览':used(row.before)?(row.before===row.after?'一致':'不一致'):row.derived?'当前值为空':'填补空值');
       return `<tr><td>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
         <td>${esc(numericText(row.before))}</td><td>${esc(numericText(row.after))}</td>
         <td>${esc(status)}${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
@@ -901,9 +903,10 @@ const campaignEditor = (() => {
       filledFilter=panel.querySelector('[data-filled-filter]').value;
       comparisonFilter=panel.querySelector('[data-comparison-filter]').value;
       const changes=candidates.filter(inScope), same=matched.filter(inScope), partial=snapshots.filter(inScope), missing=skipped.filter(inScope);
-      const quantities=changes.concat(same,partial);
+      const calculated=derived.filter(inScope);
+      const quantities=changes.concat(calculated,same,partial);
       const stages=scopeStages.filter(([model])=>!modelFilter || model===modelFilter).length;
-      panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${same.length?' · 一致 '+same.length+' 项':''}${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
+      panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${calculated.length?' · 计算核对 '+calculated.length+' 项':''}${same.length?' · 一致 '+same.length+' 项':''}${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
       panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (metricFilter || filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
       const detail=panel.querySelector('[data-skipped]');
       detail.hidden=!missing.length;
