@@ -872,6 +872,11 @@ def _read_summary(row_pairs, epoch, scope, other_sources, source):
                 mapping, ignored = _summary_layout(head,scope,source)
         row,special,zeros = _summary_row(cells,caches,mapping,ignored,n,epoch,source,full_import=scope is None)
         result['rows'].append(row)
+        if scope is None:
+            for col in BACKFILLED:
+                value = _get(row,col-1)
+                if _whole_count(value):
+                    result.setdefault('importedTotals', {})[f'{n}:{col}'] = value
         result['literalCells'].extend(special)
         if zeros:
             result.setdefault('zeroFallbackCells',[]).extend(zeros)
@@ -1394,19 +1399,38 @@ def _daily_sum(record, stage):
     return sum(filled.values()) if complete else None
 
 
-def _progress_sum(record, length):
+def _progress_counts(record, length):
     if record is None or not length or length < 1:
         return None
     head, row = record
     amounts = {int(day[1:]): value for day, value in zip(head, row)
                if value is not None and _quantity_axis(CONVERTED, day)}
-    if len(amounts) == length and max(amounts) == length and all(_whole_count(value) for value in amounts.values()):
-        return sum(amounts.values())
+    if len(amounts) == length and min(amounts) == 1 and max(amounts) == length and all(_whole_count(value) for value in amounts.values()):
+        return amounts
     return None
 
 
-def _observed_totals(sheets):
-    sources = {name:_quantity_records(sheets[name]) for name in (DAILY,*PROGRESS_TOTALS)}
+def _cancel_total(row, sources, key, launch_length):
+    first, last, launch, end = (_get(row,i) for i in (8,9,10,11))
+    small = _progress_counts(sources['小订期退订进度'].get(key), _days(first,last))
+    launched = _progress_counts(sources['首销期退订进度'].get(key), launch_length)
+    if small is None or launched is None or launch < first or end < last:
+        return None
+    offset = (date.fromisoformat(launch) - date.fromisoformat(first)).days
+    if offset > len(small):
+        return None
+    # Both sheets may include launch day. Count a shared date once only if its values agree.
+    for day, amount in launched.items():
+        index = offset + day
+        if index in small and small[index] != amount:
+            return None
+        small[index] = amount
+    return sum(small.values())
+
+
+def _observed_totals(sheets, *, include_cancellations=False):
+    names = PROGRESS_SHEETS if include_cancellations else PROGRESS_TOTALS
+    sources = {name:_quantity_records(sheets[name]) for name in (DAILY,*names)}
     stages = {}
     for n,row in enumerate(sheets[SUMMARY]['rows'][1:],2):
         key = _key(row,1)
@@ -1422,23 +1446,32 @@ def _observed_totals(sheets):
         length = _days(_get(row,10),_get(row,11))
         for name,col in PROGRESS_TOTALS.items():
             if not (no_preorder and name == CONVERTED):
-                amounts[col] = _progress_sum(sources[name].get(key),length)
+                counts = _progress_counts(sources[name].get(key),length)
+                if counts is not None:
+                    amounts[col] = sum(counts.values())
         direct = amounts.get(20)
         if direct is not None:
             if no_preorder:
                 amounts[19] = direct
             elif amounts.get(17) is not None:
                 amounts[19] = amounts[17] + direct
+        if include_cancellations and not no_preorder:
+            amounts[ORDER_CANCEL_TOTAL] = _cancel_total(row,sources,key,length)
         totals[n] = {col:value for col,value in amounts.items() if value is not None}
     return totals
+
+
+def review_daily_totals(data):
+    sheets = {s['name']:s for s in data['sheets']}
+    return _observed_totals(sheets, include_cancellations=True)
 
 
 def _reconcile_totals(sheets, previous=None):
     summary = sheets[SUMMARY]
     current = _observed_totals(sheets)
     historical_reports = set(summary.get('reportedTotals', ()))
-    if previous is None:
-        previous = {}
+    after_edit = previous is not None
+    previous = previous or {}
     for n in previous.keys() | current.keys():
         row = summary['rows'][n-1]
         changed = set()
@@ -1446,6 +1479,9 @@ def _reconcile_totals(sheets, previous=None):
         for col in before.keys() | after.keys():
             historical_reports.discard(f'{n}:{col}')
             value = _get(row,col-1)
+            # Old drafts may still have an independent total when the final missing day is filled.
+            if col not in before and col in after and _whole_count(value) and (after_edit or value != after[col]):
+                summary.setdefault('importedTotals', {}).setdefault(f'{n}:{col}', value)
             # When evidence disappears, clear a formerly calculated total. Historical
             # totals without a complete source are outside both sets and stay intact.
             if value != after.get(col):
@@ -1568,6 +1604,16 @@ def _delete_model(sheets, name, previous):
                 positions[n] = len(rows)
         sheet['rows'] = rows
         _refresh_headers(sheet)
+        if 'importedTotals' in sheet:
+            totals = {}
+            for address, value in sheet['importedTotals'].items():
+                n, col = map(int,address.split(':'))
+                if n in positions:
+                    totals[f'{positions[n]}:{col}'] = value
+            if totals:
+                sheet['importedTotals'] = totals
+            else:
+                del sheet['importedTotals']
         for field in ('literalCells','reportedTotals','derivedCells','zeroFallbackCells'):
             if field in sheet:
                 coords = (value.split(':') for value in sheet[field])
