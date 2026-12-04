@@ -899,6 +899,40 @@ def check_order_analysis_fill(browser):
             page.close()
 
 
+def check_daily_total_differences(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        model = '差额核对车型'
+        edits = [dict(sheet='阶段汇总',row=2,col=col,value=value) for col,value in
+                 [(1,model),(9,'2026-01-01'),(10,'2026-01-01'),(11,'2026-01-02'),(12,'2026-01-02'),(22,4)]]
+        edits.append(dict(sheet='小订进度',model=model,date='2026-01-01',value=10))
+        for name,count in [('小转大进度',3),('直接大定进度',2),('小订期退订进度',1),('首销期退订进度',2)]:
+            edits.append(dict(sheet=name,model=model,day=1,value=count))
+        book = load_workbook(BytesIO(export_workbook(apply_edits(empty_workbook(),edits))))
+        for col,count in [(16,9),(17,4),(20,0),(19,7)]:
+            book['阶段汇总'].cell(2,col,count)
+        source = BytesIO()
+        book.save(source)
+        book.close()
+        CampaignStore(store.root).import_legacy(0,source.getvalue(),'核对测试')
+        page = browser.new_page()
+        page.goto(url)
+        ready(page)
+        tab(page,'reporting')
+        view(page,'businessTotals')
+        for width in (1440,390):
+            page.set_viewport_size({'width':width,'height':850})
+            expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_text(
+                ['逐日差额 −1','逐日差额 +1','逐日差额 −2','逐日差额 +2','逐日差额 +1'])
+            action(page,'totals').click()
+            dialog = page.get_by_role('dialog')
+            expect(dialog.locator('.campaign-discrepancy')).to_have_count(5)
+            expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
+            expect(dialog.get_by_text('填报总计 4，逐日合计 3，逐日差额 +1',exact=True)).to_be_visible()
+            assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+            page.locator('#cancel').click()
+        page.close()
+
+
 def check_review_backfill(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -1262,6 +1296,7 @@ if __name__ == '__main__':
         check_legacy_daily_stage_identity(browser)
         check_grid_paste(browser)
         check_order_analysis_fill(browser)
+        check_daily_total_differences(browser)
         check_review_backfill(browser)
         check_readonly(browser)
         check_module_imports(browser)

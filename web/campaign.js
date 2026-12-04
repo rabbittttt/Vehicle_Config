@@ -113,7 +113,7 @@ const campaignEditor = (() => {
   const save=()=>saveWithChoices({});
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
   function acceptPublication(result,visible) {
-    accept({...result,revision:visible.revision,viewToken:visible.viewToken,sheets:visible.sheets});
+    accept({...result,revision:visible.revision,viewToken:visible.viewToken,sheets:visible.sheets,reviewDailyTotals:visible.reviewDailyTotals});
   }
   async function preparePublish() {
     const attempt = uncertainPublish?.edits === edits ? uncertainPublish : null;
@@ -288,14 +288,32 @@ const campaignEditor = (() => {
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料');
   }
-  function grossDifference(small,direct,gross) {
-    if (![small,direct,gross].every(value=>Number.isFinite(value) && value>=0)) return '';
-    const difference=gross-(small+direct);
-    return difference ? `差额 ${difference>0?'+':'−'}${numericText(Math.abs(difference))}` : '';
-  }
-  function grossDifferenceDetail(small,direct,gross) {
-    const difference=grossDifference(small,direct,gross);
-    return difference ? `小转大与直接大定合计 ${numericText(small+direct)}，实绩 ${numericText(gross)}，${difference}` : '';
+  function totalChecks(info,row,index) {
+    const record=info.rows[row-1], notes=[];
+    if (!readOnlyTotalColumns.includes(index) || (noSmallOrders(record) && smallOrderTotals.includes(index))) return notes;
+    const compare=(label,reported,expected,detail)=>{
+      if (!Number.isFinite(reported) || !Number.isFinite(expected) || reported===expected) return;
+      const delta=reported-expected;
+      const short=`${label} ${delta>0?'+':'−'}${numericText(Math.abs(delta))}`;
+      notes.push({short,detail:`${detail}，${short}`});
+    };
+    const col=index+1, observed=current.reviewDailyTotals?.[row]?.[col];
+    const reported=index===21 ? record[index] : info.importedTotals?.[row+':'+col];
+    const source=index===21?'填报总计':'原填总计';
+    compare('逐日差额',reported,observed,`${source} ${numericText(reported)}，逐日合计 ${numericText(observed)}`);
+    if (current.reviewDailyTotals && !Number.isFinite(observed) && (used(reported) || used(record[index]))) {
+      notes.push({detail:'缺少可核对的完整逐日明细'});
+    } else if (Number.isFinite(observed) && !Number.isFinite(reported)) {
+      notes.push({detail:`逐日合计 ${numericText(observed)}，无独立填报总计`});
+    }
+    if (index===18) {
+      const direct=record[19], converted=noSmallOrders(record)?0:record[16];
+      if (Number.isFinite(direct) && Number.isFinite(converted)) {
+        const sum=direct+converted, parts=noSmallOrders(record)?'总直接大定':'小转大与直接大定合计';
+        compare('汇总差额',record[index],sum,`总大定 ${numericText(record[index])}，${parts} ${numericText(sum)}`);
+      }
+    }
+    return notes;
   }
   function renderTotals(query) {
     $('#actions').innerHTML = !readonly && !stages().length ? action('new-stage','新增发布日程') : '';
@@ -307,10 +325,11 @@ const campaignEditor = (() => {
     $('#count').textContent='';
     const body=visible.map(stage=>{
       const {r,row}=stage;
-      const difference=grossDifference(r[16],r[19],r[18]);
       const cells=totalColumns.map(index=>{
+        const differences=totalChecks(info,row,index).filter(note=>note.short).map(note=>
+          `<small class="campaign-discrepancy" title="${esc(note.detail)}">${esc(note.short)}</small>`).join('');
         const anchor=readonly || lockedTotal(info,stage,index)?'':` tabindex="0" data-summary-col="${index}" title="从此格开始粘贴"`;
-        return `<td${anchor}>${esc(numericText(r[index]))}${index===18 && difference ? `<small class="campaign-discrepancy">${esc(difference)}</small>` : ''}</td>`;
+        return `<td${anchor}>${esc(numericText(r[index]))}${differences}</td>`;
       }).join('');
       return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');
@@ -337,14 +356,16 @@ const campaignEditor = (() => {
     const form=$('#dialog-body form');
     const historical=new Set(info.literalCells || []);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
-    const grossControl=form.elements.f18 || form.querySelector('output[aria-label="总大定"]');
-    const grossLabel=grossControl.closest('label');
-    const grossField=document.createElement('div');
-    grossLabel.before(grossField);
-    grossField.append(grossLabel);
-    grossField.insertAdjacentHTML('beforeend','<small class="campaign-discrepancy" id="review-gross-difference" aria-live="polite" hidden></small>');
-    const difference=grossField.querySelector('small');
-    grossControl.setAttribute('aria-describedby',[grossControl.getAttribute('aria-describedby'),difference.id].filter(Boolean).join(' '));
+    for (const index of readOnlyTotalColumns) {
+      const control=form.querySelector(`output[aria-describedby="review-mode-${index}"]`);
+      if (!control) continue;
+      const notes=totalChecks(info,row,index);
+      if (!notes.length) continue;
+      const id='review-total-check-'+index;
+      control.closest('label').insertAdjacentHTML('beforeend',`<span id="${id}">${notes.map(note=>
+        `<small class="${note.short?'campaign-discrepancy':'muted'}">${esc(note.detail)}</small>`).join('')}</span>`);
+      control.setAttribute('aria-describedby',control.getAttribute('aria-describedby')+' '+id);
+    }
 
     form.insertAdjacentHTML('beforeend','<details class="campaign-rates wide"><summary>查看比例</summary><dl></dl></details>');
     const details=form.querySelector('.campaign-rates');
@@ -367,15 +388,8 @@ const campaignEditor = (() => {
         return `<div><dt>${esc(labels[rate])}</dt><dd><output aria-label="${esc(labels[rate])}">${esc(percentage(value))}</output>${note}<small>${esc(formula)}</small></dd></div>`;
       }).join('');
     }
-    function update() {
-      const text=grossDifferenceDetail(quantity(16),quantity(19),quantity(18));
-      difference.textContent=text;
-      difference.hidden=!text;
-      if(details.open)renderRates();
-    }
     details.ontoggle=()=>{if(details.open)renderRates();};
-    form.addEventListener('input',update);
-    update();
+    form.addEventListener('input',()=>{if(details.open)renderRates();});
   }
   const timelinePositions = new Map();
   let indexedWorkbook, indexedReports, stopTimeline;

@@ -14,7 +14,7 @@ from campaign_merge import merge_workbooks, recalled_base, remember_base, rename
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
-    anchor_historical_days, normalize_daily_identities, normalize_generation_names, validate_publication,
+    anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
 
 
@@ -186,6 +186,9 @@ def _publication_rows(sheet):
         for address in sheet.get(tag, []):
             row, col = map(int, address.split(':'))
             marks[row].setdefault(col-1, []).append(tag)
+    for address, value in sheet.get('importedTotals', {}).items():
+        row, col = map(int, address.split(':'))
+        marks[row].setdefault(col-1, []).append(f'原填总计 {value}')
     starts = sheet['headerRows']
     for block, start in enumerate(starts):
         head = sheet['rows'][start-1]
@@ -251,7 +254,7 @@ def _history_value(value):
     if isinstance(value, tuple):
         value, tags = value
         labels = {'reportedTotals':'上报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
-        return f"{value if value is not None else '—'}（{'、'.join(labels[t] for t in tags)}）"
+        return f"{value if value is not None else '—'}（{'、'.join(labels.get(t,t) for t in tags)}）"
     return value
 
 
@@ -519,6 +522,7 @@ class CampaignStore:
             data = backfill_totals(CampaignStore._draft(row))
         return {
             **data,
+            'reviewDailyTotals': review_daily_totals(data),
             'available': True,
             'generationDisplayNames': row['display_names'],
             'revision': row['revision'],

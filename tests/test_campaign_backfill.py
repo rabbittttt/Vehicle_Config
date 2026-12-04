@@ -3,7 +3,7 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
-from stage_workbook import BACKFILLED, COMPUTED, DAILY, SUMMARY, apply_edits, backfill_totals, empty_workbook, export_workbook, import_workbook
+from stage_workbook import BACKFILLED, COMPUTED, DAILY, SUMMARY, apply_edits, backfill_totals, empty_workbook, export_workbook, import_workbook, review_daily_totals
 
 
 def header_edit(col, value, row=2):
@@ -31,6 +31,36 @@ def review(data,col):
 
 
 class BackfillTests(unittest.TestCase):
+    def test_refund_review_counts_shared_dates_once_and_requires_complete_consistent_days(self):
+        small, launch = '小订期退订进度', '首销期退订进度'
+        data = apply_edits(empty_workbook(), schedule()+[header_edit(11,'2026-01-02'), header_edit(12,'2026-01-03'),
+            header_edit(22,10), observation(small,1,0), observation(small,2,2),
+            observation(launch,1,2), observation(launch,2,3)])
+        self.assertEqual(review_daily_totals(data)[2][22],5)
+        self.assertEqual(review(data,22),10)
+        for changes in ([observation(launch,2,None)], [observation(launch,1,1)],
+                        [header_edit(11,'2026-01-04'),header_edit(12,'2026-01-05')]):
+            self.assertNotIn(22,review_daily_totals(apply_edits(data,changes))[2])
+
+    def test_original_totals_survive_recalculation_and_follow_stage_after_deletion(self):
+        source = apply_edits(empty_workbook(),[header_edit(1,'前一车型')]+[
+            {**edit,'row':3} for edit in schedule()]+[
+            observation('小转大进度',1,2), observation('小转大进度',2,0)])
+        book = load_workbook(BytesIO(export_workbook(source)))
+        book[SUMMARY]['Q3'] = 0
+        stream = BytesIO()
+        book.save(stream)
+        book.close()
+        imported = import_workbook(stream.getvalue())
+        data = apply_edits(imported,[dict(sheet=SUMMARY,action='deleteModel',value='前一车型')])
+        self.assertEqual(sheet(data,SUMMARY)['importedTotals'],{'2:17':0})
+        self.assertEqual(review_daily_totals(data)[2][17],2)
+        partial = apply_edits(data,[observation('小转大进度',2,None)])
+        self.assertNotIn(17,review_daily_totals(partial)[2])
+        fixed = apply_edits(partial,[observation('小转大进度',1,0), observation('小转大进度',2,0)])
+        self.assertEqual(sheet(fixed,SUMMARY)['importedTotals'],{'2:17':0})
+        self.assertEqual(review_daily_totals(fixed)[2][17],0)
+
     def test_compact_quantity_sheet_uses_stage_total_and_stops_at_a_missing_day(self):
         base = apply_edits(empty_workbook(), schedule())
         book = load_workbook(BytesIO(export_workbook(base)))
