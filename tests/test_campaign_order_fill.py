@@ -76,7 +76,12 @@ class OrderPreviewTests(unittest.TestCase):
         self.assertEqual(values[(CONVERTED, 1)], 1)
         self.assertEqual(values[(DIRECT, 1)], 3)
         self.assertEqual(values[(DAILY, 2)], 0)
-        self.assertEqual(preview(updated, facts)[0], [])
+        verified = preview(updated, facts)[0]
+        self.assertEqual(len(verified), len(rows))
+        self.assertTrue(all(r['before'] == r['after'] and 'edit' not in r for r in verified))
+        del facts['甲']['2026-01-02']['small']
+        missing = next(r for r in preview(updated, facts)[0] if r['sheet']==DAILY and r.get('day')==2)
+        self.assertEqual((missing['before'], missing['after']), (0, None))
 
     def test_as_of_does_not_write_today_future_or_partial_totals(self):
         data = workbook(schedule())
@@ -138,7 +143,7 @@ class OrderPreviewTests(unittest.TestCase):
         daily['historicalDayStarts'] = [['甲', '', '2026-01-01']]
         facts = {'甲':days(small=[1, 2, 5, 8], converted=[None, 2])}
         rows, _ = preview(data, facts)
-        self.assertEqual([(r['sheet'],r['day'],r['after']) for r in rows], [(DAILY,1,1),(DAILY,2,2)])
+        self.assertEqual([(r['sheet'],r['day'],r['after']) for r in rows if 'edit' in r], [(DAILY,1,1),(DAILY,2,2)])
 
     def test_apply_existing_addresses_before_any_logical_edit_can_insert_columns(self):
         data = workbook(schedule(), schedule('乙'))

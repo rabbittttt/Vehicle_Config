@@ -126,12 +126,10 @@ def _item(stage, sheet, field, **kwargs):
 
 
 def _offer(item, before, value, source, location, *, partial=None):
-    if before == value and not partial:
-        return None
     item.update(before=before, after=value, source=source)
     if partial:
         item.update(partial=True, reason=partial)
-    else:
+    elif before != value:
         item['edit'] = dict(sheet=item['sheet'], value=value, **location)
     return item
 
@@ -171,12 +169,30 @@ def _daily_rows(stage, peers, records, facts, today, observed):
             observed.add(day)
             partial = ('当日快照，仅预览' if day == today else
                        '分时数据未覆盖完整日期，仅预览' if fact.get('partial') else None)
-            row = _offer({**item, 'date':day.isoformat(), 'day':index}, before,
+            yield _offer({**item, 'date':day.isoformat(), 'day':index}, before,
                          fact['value'], fact['source'], location, partial=partial)
-            if row:
-                yield row
         if missing:
-            yield {**item, 'reason':f'有 {missing} 天缺少订单分析实数'}
+            # Retain filled cells individually so a missing observation cannot make them look empty.
+            recorded = set()
+            for _, record, axes in records[name][stage.key]:
+                for axis, column in axes.items():
+                    if _get(record, column) is None:
+                        continue
+                    index = ((_stamp(axis) - window.start).days + 1 if name == DAILY else int(axis[1:]))
+                    if 1 <= index <= (end - window.start).days + 1:
+                        recorded.add(index)
+            for index in sorted(recorded):
+                day = window.start + timedelta(days=index - 1)
+                if metric in facts.get(day, {}):
+                    continue
+                before, _, reason = _daily_target(stage, name, records[name][stage.key], day, index)
+                missing -= 1
+                if reason:
+                    conflicts[reason] = conflicts.get(reason, 0) + 1
+                else:
+                    yield {**item, 'day':index, 'date':day.isoformat(), 'before':before, 'reason':'缺少订单分析实数'}
+        if missing:
+            yield {**item, 'unfilled':True, 'reason':f'有 {missing} 天缺少订单分析实数'}
         for reason, count in conflicts.items():
             yield {**item, 'reason':f'{reason}（{count} 天）'}
 
@@ -248,9 +264,7 @@ def _stage_rows(stage, peers, facts, today, observed):
             if reason:
                 yield {**item, 'reason':reason}
                 continue
-        row = _offer(item, before, value, source, {'row':stage.number, 'col':col})
-        if row:
-            yield row
+        yield _offer(item, before, value, source, {'row':stage.number, 'col':col})
 
 
 def _source_names(stages, name_key):

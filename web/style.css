@@ -657,8 +657,9 @@ footer #error-notice {
 .campaign-table th:first-child,.campaign-table td:first-child { position:sticky;left:0;z-index:1;background:var(--surface); }
 .campaign-table th:first-child { background:var(--table-head); }
 .campaign-table td { font-variant-numeric:tabular-nums; }
-.order-analysis-preview > label { display:flex; align-items:center; gap:8px; }
-.order-analysis-preview [data-model-filter] { min-width:0; max-width:80%; }
+.order-analysis-filters { display:flex; flex-wrap:wrap; gap:8px 16px; }
+.order-analysis-filters label { display:flex; align-items:center; gap:8px; max-width:100%; }
+.order-analysis-filters select { min-width:0; }
 .order-analysis-preview [data-counts] { color:var(--muted); }
 .order-analysis-preview > details { margin-top:10px; }
 .order-analysis-preview > details > summary { padding:5px 0; cursor:pointer; }
