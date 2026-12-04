@@ -118,7 +118,7 @@ def check_configuration(page):
     for value in ['历史车型', '纯电版', '中型', '纯电', '标准发布', '2026-11-01']:
         expect(row).to_contain_text(value, use_inner_text=True)
     expect(page.locator('header nav [data-tab=models], header nav [data-tab=matrix], [data-view=versions]')).to_have_count(0)
-    expect(page.locator('#content')).not_to_contain_text('大定量')
+    expect(page.locator('#content')).not_to_contain_text('总大定')
     action(page, 'stage').click()
     expect(page.get_by_label('代际名', exact=True)).to_have_value('历史车型')
     expect(page.locator('#dialog [name=f18]')).to_have_count(0)
@@ -177,8 +177,8 @@ def check_stage_summary(page):
     expect(page.locator('#content')).not_to_contain_text('小订待转单')
     expect(page.locator('#content')).not_to_contain_text('小订转化率')
     check_summary_layout(page)
-    metrics = {('首销期留存大定' if col == 26 else SUMMARY_FIELDS[col-1]): '只读' if col in BACKFILLED else '手动填报'
-               for col in sorted(BACKFILLED | {22, 26, 28})}
+    metrics = {name:'只读' for name in ('总小订','总小转大','总直接大定','总大定','小订及首销期退订总数')}
+    metrics.update(dict.fromkeys(('首销期留存大定','首销期锁单'),'手动填报'))
     headings = page.locator('.campaign-totals thead th')
     for i, (metric, mode) in enumerate(metrics.items(), 1):
         expect(headings.nth(i)).to_contain_text(metric)
@@ -205,21 +205,21 @@ def check_stage_summary(page):
     expect(net_rate).to_contain_text('历史值，按数量计算 25%')
     expect(net_rate).to_contain_text('首销期留存大定 40 ÷ 总小订 160')
     for rate, formula in [('留存大定到锁单率', '首销期锁单 30 ÷ 首销期留存大定 40'),
-                          ('大定到锁单率', '首销期锁单 30 ÷ 大定量 77')]:
+                          ('大定到锁单率', '首销期锁单 30 ÷ 总大定 77')]:
         entry = rates.locator('div').filter(has=page.get_by_text(rate, exact=True))
         expect(entry).to_contain_text(formula)
     toggle.click()
-    gross = page.get_by_label('大定量', exact=True)
-    direct = page.get_by_label('直接大定量', exact=True)
+    gross = page.get_by_label('总大定', exact=True)
+    direct = page.get_by_label('总直接大定', exact=True)
     expect(gross).to_have_text('77')
     expect(direct).to_have_text('20')
     expect(dialog.locator('output[aria-label="总小订"]')).to_have_text('160')
-    expect(dialog.locator('output[aria-label="小订转大定量"]')).to_have_text('60')
+    expect(dialog.locator('output[aria-label="总小转大"]')).to_have_text('60')
     page.get_by_label('首销期锁单', exact=True).fill('32')
     confirm(page)
     expect(page.locator('[data-summary-col="27"]')).to_have_text('32')
     action(page, 'batch').click()
-    expect(dialog.locator('[name=start] option')).to_have_text(['小订后退定', '首销期留存大定', '首销期锁单'])
+    expect(dialog.locator('[name=start] option')).to_have_text(['首销期留存大定', '首销期锁单'])
     dialog.locator('[name=rows]').fill('总小订\n999')
     expect(page.locator('#dialog-error')).to_contain_text('只读')
     expect(page.locator('#confirm')).to_be_disabled()
@@ -283,7 +283,7 @@ def check_reporting(page):
     tab(page, 'reporting')
     view(page, 'businessTotals')
     action(page, 'totals').click()
-    expect(page.get_by_label('大定量', exact=True)).to_have_text('77')
+    expect(page.get_by_label('总大定', exact=True)).to_have_text('77')
     page.locator('#cancel').click()
     page.get_by_role('button', name='发布', exact=True).click()
     expect(page.locator('#dialog-body')).to_contain_text('车型与日程、小订首销填报')
@@ -368,7 +368,7 @@ def check_rule_context(page):
     expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(3)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     action(page, 'totals').first.click()
-    expect(page.get_by_label('大定量', exact=True)).to_have_text('77')
+    expect(page.get_by_label('总大定', exact=True)).to_have_text('77')
     page.locator('#cancel').click()
     tab(page, 'schedule')
     scroll = page.locator('#content .scroll')
@@ -500,7 +500,7 @@ def check_stage_matrix(browser):
         expect(report_row(page, '矩阵车型')).to_have_count(2)
         totals = report_row(page, '矩阵车型', '焕新')
         totals.locator('[data-campaign-action=totals]').click()
-        expect(page.get_by_label('大定量', exact=True)).to_have_text('82')
+        expect(page.get_by_label('总大定', exact=True)).to_have_text('82')
         page.locator('.campaign-rates summary').click()
         expect(page.get_by_label('净大定率', exact=True)).to_have_text('25%')
         page.locator('#cancel').click()
@@ -890,9 +890,9 @@ def check_review_backfill(browser):
             confirm(page)
         view(page, 'businessTotals')
         action(page, 'totals').click()
-        for label, expected in [('总小订', '12'), ('小订转大定量', '3'), ('直接大定量', '—'), ('大定量', '—')]:
+        for label, expected in [('总小订', '12'), ('总小转大', '3'), ('总直接大定', '—'), ('总大定', '—')]:
             expect(page.get_by_label(label, exact=True)).to_have_text(expected)
-        for label in ('小订后退定', '首销期留存大定', '首销期锁单'):
+        for label in ('首销期留存大定', '首销期锁单'):
             expect(page.get_by_label(label, exact=True)).to_have_value('')
         page.locator('#cancel').click()
         view(page, 'directOrders')
@@ -906,8 +906,8 @@ def check_review_backfill(browser):
         confirm(page)
         view(page, 'businessTotals')
         action(page, 'totals').click()
-        expect(page.get_by_label('直接大定量', exact=True)).to_have_text('4')
-        expect(page.get_by_label('大定量', exact=True)).to_have_text('7')
+        expect(page.get_by_label('总直接大定', exact=True)).to_have_text('4')
+        expect(page.get_by_label('总大定', exact=True)).to_have_text('7')
         page.locator('.campaign-rates summary').click()
         expect(page.get_by_label('小订转化率', exact=True)).to_have_text('25%')
         page.locator('#cancel').click()

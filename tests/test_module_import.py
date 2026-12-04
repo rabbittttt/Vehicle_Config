@@ -259,13 +259,16 @@ class ModuleImportTests(unittest.TestCase):
                 book = load_workbook(BytesIO(module_template('reporting')))
                 sheet = book[name]
                 sheet.append(['测试车型','一期'])
-                column = [c.value for c in sheet[1]].index('小订后退定' if name==SUMMARY else 'D1')+1
+                column = [c.value for c in sheet[1]].index('小订及首销期退订总数' if name==SUMMARY else 'D1')+1
                 sheet.cell(2,column,6)
                 out = BytesIO()
                 book.save(out)
                 book.close()
-                with self.assertRaisesRegex(ValueError,'无小订'):
-                    module_import_edits(data,out.getvalue(),'reporting')
+                if name==SUMMARY:
+                    self.assertEqual(module_import_edits(data,out.getvalue(),'reporting'),[])
+                else:
+                    with self.assertRaisesRegex(ValueError,'无小订'):
+                        module_import_edits(data,out.getvalue(),'reporting')
 
     def test_labelled_progress_does_not_treat_a_vehicle_named_like_a_header_as_end_of_sheet(self):
         data = apply_edits(self.data,[summary_cell(4,1,'车型')])

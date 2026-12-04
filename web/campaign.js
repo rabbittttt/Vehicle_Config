@@ -4,7 +4,11 @@ const campaignEditor = (() => {
   const draftName = '车型日程与填报草稿';
   const summaryName = '阶段汇总';
   const dailyName = '小订进度';
-  const fieldLabel = name => name==='首销期净大定' ? '首销期留存大定' : name;
+  const summaryLabels = new Map(Object.entries({
+    '小订转大定量':'总小转大', '直接大定量':'总直接大定', '大定量':'总大定',
+    '小订后退定':'小订及首销期退订总数', '首销期净大定':'首销期留存大定',
+  }));
+  const fieldLabel = name => summaryLabels.get(name) ?? name;
   const reportMetrics = {
     dailyOrders:dailyName, smallOrderCancellations:'小订期退订进度', conversions:'小转大进度',
     directOrders:'直接大定进度', launchCancellations:'首销期退订进度',
@@ -219,15 +223,15 @@ const campaignEditor = (() => {
   const smallOrderTotals = [15,16,21];
   const totalsGroups = [
     ['小订与转化',smallOrderTotals],
-    ['大定与留存',[18,19,25]],
+    ['大定与留存',[19,18,25]],
     ['锁单',[27]],
   ];
-  const backfillColumns = [15,16,18,19];
-  const manualTotalColumns = [21,25,27];
-  const totalColumns = [...backfillColumns,...manualTotalColumns];
+  const readOnlyTotalColumns = [15,16,19,18,21];
+  const manualTotalColumns = [25,27];
+  const totalColumns = [...readOnlyTotalColumns,...manualTotalColumns];
   const computedCoordinates = new WeakMap();
   function isComputed(info,row,col) {
-    if (info.name===summaryName) return info.computed.includes(col) || backfillColumns.includes(col-1);
+    if (info.name===summaryName) return info.computed.includes(col) || readOnlyTotalColumns.includes(col-1);
     if (!computedCoordinates.has(info)) computedCoordinates.set(info,{
       derived:new Set(info.derivedCells),literal:new Set(info.literalCells),
     });
@@ -237,7 +241,7 @@ const campaignEditor = (() => {
   }
   const lockedTotal=(info,stage,col)=>isComputed(info,stage.row,col+1) || (noSmallOrders(stage.r) && smallOrderTotals.includes(col));
   function reviewHeading(label,index,noteId='') {
-    const manual = !backfillColumns.includes(index);
+    const manual = !readOnlyTotalColumns.includes(index);
     const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'只读'}</span>`;
     return `<span class="review-heading">${esc(label)}${note}</span>`;
   }
@@ -333,7 +337,7 @@ const campaignEditor = (() => {
     const form=$('#dialog-body form');
     const historical=new Set(info.literalCells || []);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
-    const grossControl=form.elements.f18 || form.querySelector('output[aria-label="大定量"]');
+    const grossControl=form.elements.f18 || form.querySelector('output[aria-label="总大定"]');
     const grossLabel=grossControl.closest('label');
     const grossField=document.createElement('div');
     grossLabel.before(grossField);
@@ -962,7 +966,7 @@ const campaignEditor = (() => {
       $('#confirm').disabled=!count;
     }
     function resultRow(i) {
-      const row=rows[i], stage=stageLabel(row.model,row.secondary), field=fieldLabel(row.field);
+      const row=rows[i], stage=stageLabel(row.model,row.secondary), field=row.sheet===summaryName?fieldLabel(row.field):row.field;
       const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
       const label=[stage,field,when].filter(Boolean).join(' · ');
       const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';

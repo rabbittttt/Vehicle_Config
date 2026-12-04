@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from openpyxl import Workbook, load_workbook
 from pathlib import Path
 from server import make_server
-from stage_workbook import DAILY, PROGRESS_SHEETS, RATIOS, REVIEW_COLUMNS, SUMMARY, SUMMARY_FIELDS
+from stage_workbook import DAILY, PROGRESS_SHEETS, REPORT_COLUMN_ORDER, REPORT_LABELS, SUMMARY, SUMMARY_FIELDS
 
 
 def stage_field(row, col, value):
@@ -49,6 +49,20 @@ class CampaignApiTests(unittest.TestCase):
     def draft(self):
         with urlopen(self.base + 'campaign/state') as response:
             return json.load(response)
+
+    def test_cancel_total_accepts_order_analysis_value_only(self):
+        edit = stage_field(2,22,7)
+        body = {'revision':0, 'edits':[stage_field(2,1,'车型甲')], 'scopeStages':[['车型甲','']]}
+        with patch('server.build_order_preview',return_value={'rows':[{'edit':edit}]}):
+            with self.post('order-analysis-preview',body) as response:
+                verified = json.load(response)['rows'][0]['edit']
+        for changed in (stage_field(2,22,8),dict(verified,value=0),dict(stage_field(2,22,4),sheet='车型汇总')):
+            with self.assertRaises(HTTPError) as failed:
+                self.post('preview',{**body,'edits':[*body['edits'],changed]})
+            self.assertEqual(failed.exception.code,400)
+            failed.exception.close()
+        with self.post('save',{**body,'owner':'测试','edits':[*body['edits'],verified]}) as response:
+            self.assertEqual(json.load(response)['sheets'][0]['rows'][1][21],7)
 
     def test_order_analysis_preview_uses_shared_files_and_unsaved_editor_without_saving(self):
         directory = self.root/'shared'/'订单汇总'
@@ -384,7 +398,7 @@ class CampaignApiTests(unittest.TestCase):
             report[name]['C2'] = 5
         review = report['阶段汇总']
         columns = list(next(review.values))
-        self.assertEqual(columns, [*SUMMARY_FIELDS[:2],*[SUMMARY_FIELDS[i-1] for i in sorted(REVIEW_COLUMNS.union(RATIOS))]])
+        self.assertEqual(columns, [REPORT_LABELS.get(i,SUMMARY_FIELDS[i-1]) for i in REPORT_COLUMN_ORDER])
         review.cell(2,columns.index('首销期锁单')+1,7)
         state = fill_and_save('reporting',report)
         sheets = {item['name']:item['rows'] for item in state['sheets']}

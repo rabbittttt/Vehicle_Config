@@ -63,7 +63,7 @@ HEADER_ALIASES = {
     '总小订':('小订总量','累计小订','总小订量'), '小订转大定量':('小订转大定','小转大','总小转大','小转大总量'),
     '小订转化率':('小转大率','小订转大定率','小转大转化率'), '大定量':('总大定','大定总量','首销期大定'),
     '直接大定量':('总直接大定','直接大定','直接大定总量'), '直接大定占比':('大定直接占比','直接大定比例'),
-    '小订后退定':('小订后退订','退订','退订量','总退订'), '小订后退定占比':('小订后退订占比','退订率','退订占比'),
+    '小订后退定':('小订及首销期退订总数','小订后退订','退订','退订量','总退订'), '小订后退定占比':('小订后退订占比','退订率','退订占比'),
     '首销期净大定':('首销期留存大定','留存大定','净大定'), '净大定率':('留存大定率','首销期留存大定率','首销期净大定率'),
     '首销期锁单':('锁单量',)
 }
@@ -856,7 +856,7 @@ def _read_summary(row_pairs, epoch, scope, other_sources, source):
         fields = {SUMMARY_FIELDS[col-1] for col in REPORT_INPUTS}
         quantities = [j for j,cell in enumerate(head) if _summary_title(cell) in fields]
         if not quantities:
-            displayed = {SUMMARY_FIELDS[col-1] for col in BACKFILLED.union(RATIOS)}
+            displayed = {SUMMARY_FIELDS[col-1] for col in BACKFILLED.union(RATIOS, {ORDER_CANCEL_TOTAL})}
             if not other_sources and not any(_summary_title(cell) in displayed for cell in head):
                 raise ValueError('填报导入需要阶段汇总字段或逐日数量工作表')
             return result
@@ -1204,8 +1204,11 @@ def _add_axis(sheet, start, end, label):
 # One-based columns of the review sheet backed by reported quantities.
 PROGRESS_TOTALS = {CONVERTED:17, DIRECT:20}
 BACKFILLED = {16, 17, 19, 20}
-REPORT_INPUTS = {22, 26, 28}
-REVIEW_COLUMNS = BACKFILLED | REPORT_INPUTS
+REPORT_INPUTS = {26, 28}
+ORDER_CANCEL_TOTAL = 22
+REVIEW_COLUMNS = BACKFILLED | REPORT_INPUTS | {ORDER_CANCEL_TOTAL}
+REPORT_LABELS = {17:'总小转大', 20:'总直接大定', 19:'总大定', ORDER_CANCEL_TOTAL:'小订及首销期退订总数'}
+REPORT_COLUMN_ORDER = (1, 2, 16, 17, 18, 20, 19, 21, 22, 23, 26, 27, 28, 29, 30)
 PREORDER_TOTAL_COLUMNS = {16,17,22}
 
 
@@ -1779,8 +1782,8 @@ def reporting_workbook(data, selection, template=False):
             continue
         ws = book.create_sheet(name)
         if name == SUMMARY:
-            cols = [0,1] + [c-1 for c in sorted(REVIEW_COLUMNS.union(RATIOS))]
-            ws.append([SUMMARY_FIELDS[i] for i in cols])
+            cols = [c-1 for c in REPORT_COLUMN_ORDER]
+            ws.append([REPORT_LABELS.get(i+1, SUMMARY_FIELDS[i]) for i in cols])
             for j, col in enumerate(cols, 1):
                 if col+1 in RATIOS:
                     ws.column_dimensions[get_column_letter(j)].number_format = '0.00%'

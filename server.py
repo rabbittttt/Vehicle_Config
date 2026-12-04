@@ -1,6 +1,6 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from itertools import islice
-import argparse, json, os, secrets, sys, zipfile
+import argparse, hmac, json, os, secrets, sys, zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from catalog import HISTORY_PAGE_SIZE, Conflict, combined_history_page
@@ -11,7 +11,7 @@ import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
-from stage_workbook import module_import_edits, module_template
+from stage_workbook import ORDER_CANCEL_TOTAL, RENAMED_SHEETS, SUMMARY, module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
 
@@ -90,6 +90,17 @@ def requested_stage_keys(body):
 
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
     token=secrets.token_urlsafe(32)
+    order_key=secrets.token_bytes(32)
+
+    def is_cancel_total(edit):
+        if not isinstance(edit,dict) or edit.get('col')!=ORDER_CANCEL_TOTAL:
+            return False
+        sheet=edit.get('sheet')
+        return isinstance(sheet,str) and RENAMED_SHEETS.get(sheet,sheet)==SUMMARY
+
+    def order_proof(revision,edit):
+        fields=[revision,{k:v for k,v in sorted(edit.items()) if k!='orderProof'}]
+        return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
     rules=rules or RuleStore(root,None)
     campaigns=CampaignStore(root,display_names=rules.published_display_names)
     class Handler(BaseHTTPRequestHandler):
@@ -211,6 +222,12 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
                 raw=self.rfile.read(size);path=self.route()
                 body=json.loads(raw)
+                if isinstance(body,dict) and isinstance(body.get('edits'),list):
+                    for edit in body['edits']:
+                        if is_cancel_total(edit):
+                            proof=edit.get('orderProof')
+                            if not isinstance(proof,str) or not proof.isascii() or not secrets.compare_digest(proof,order_proof(body.get('revision'),edit)):
+                                raise ValueError('小订及首销期退订总数只读，请从订单分析取数')
                 if path=='/api/profiles/category-workbook':
                     if not isinstance(body,dict):raise ValueError('车型资料请求格式无效')
                     template=body.get('template') is True
@@ -243,6 +260,10 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         base = campaigns.preview(body['revision'], body.get('edits', []), **merge_args)
                         result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages,
                                                      display_names=base['generationDisplayNames'])
+                        for row in result['rows']:
+                            edit=row.get('edit')
+                            if is_cancel_total(edit):
+                                edit['orderProof']=order_proof(body['revision'],edit)
                         return self.send(200, result)
                     if path=='/api/campaign/profile-import-preview':
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
