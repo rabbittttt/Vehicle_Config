@@ -339,6 +339,24 @@ def _read_report(path, report, model_names, display_names, launch_starts):
     return records, notes
 
 
+def _report_files(root, reports, notes):
+    try:
+        entries = sorted(root.iterdir(), key=lambda path: path.name.casefold())
+    except OSError:
+        notes.append('无法读取订单汇总目录')
+        return
+    for title, report in REPORTS.items():
+        if reports is not None and report not in reports:
+            continue
+        base = '首销期?订单节奏' if report == 'launch' else re.escape(title)
+        pattern = re.compile(rf'鸿蒙智行{base}(?:_\d{{4}}(?:-\d{{4}})?)?\.xlsx', re.IGNORECASE)
+        matches = [path for path in entries if pattern.fullmatch(path.name)]
+        if not matches:
+            notes.append(f'未找到鸿蒙智行{title}.xlsx 或对应年份分册')
+        for path in matches:
+            yield path, report
+
+
 def load_order_facts(directory, models, *, display_names=None, launch_starts=None, reports=None):
     """Return observed quantities by supplied model name, ISO date and metric, and source issues."""
     names, notes = {}, []
@@ -354,13 +372,8 @@ def load_order_facts(directory, models, *, display_names=None, launch_starts=Non
     if None in names.values():
         notes.append('有车型名称仅空格或大小写不同，无法唯一匹配，已跳过')
     root = Path(directory)
-    if not root.is_dir():
-        return {}, ['无法读取订单汇总目录']
     selected = {}
-    for title, report in REPORTS.items():
-        if reports is not None and report not in reports:
-            continue
-        path = root / f'鸿蒙智行{title}.xlsx'
+    for path, report in _report_files(root, reports, notes):
         try:
             records, problems = _read_report(path, report, names, display_names, launch_starts or {})
         except FileNotFoundError:

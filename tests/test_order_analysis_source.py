@@ -85,6 +85,37 @@ class OrderAnalysisSourceTests(unittest.TestCase):
         self.assertEqual({k: v['value'] for k, v in facts[self.edition][self.first.isoformat()].items()},
                          {'direct': 99})
 
+    def test_year_parts_are_discovered_for_all_five_reports_without_a_main_file(self):
+        for title,label in [('小订选配比例分析','小订'),('大定选配比例分析','留存大定'),('锁单选配比例分析','交车锁单')]:
+            with self.book(title+'_2021-2025') as book:
+                self.sheet(book,self.model+'by天',['指标','统计类型','分类',self.first],
+                           [label,'数量','数量',0])
+        with self.book('小订退订分析_2025') as book:
+            self.sheet(book,self.model+'_日度退订',['取消日期','当日小订退'],[self.first,2])
+        with self.book('首销订单节奏_2021-2025') as book:
+            self.sheet(book,self.model+'by天',['时间',self.first],['当日直接大定数量',3])
+        facts,notes = load_order_facts(self.directory,[self.model])
+        self.assertEqual(notes,[])
+        day = facts[self.model][self.first.isoformat()]
+        self.assertEqual({k:v['value'] for k,v in day.items()},
+                         {'small':0,'net':0,'lock':0,'small_cancel':2,'direct':3})
+        self.assertIn('首销订单节奏_2021-2025.xlsx',day['direct']['source'])
+
+    def test_archive_overlap_only_excludes_conflicting_metric_and_keeps_other_dates(self):
+        for suffix,qty in [('',4),('_2021-2025',5),('_备份',99)]:
+            with self.book('首销期订单节奏'+suffix) as book:
+                self.sheet(book,self.model+'by天',['时间',self.first,self.second],['当日直接大定数量',qty,8 if suffix else None],
+                           ['当日小订转大定数量',99 if suffix=='_备份' else 2,None])
+        (self.directory/'鸿蒙智行首销期订单节奏_2022.xlsx').write_bytes(b'damaged')
+        facts,notes = load_order_facts(self.directory,[self.model],reports={'launch'})
+        first,second = (facts[self.model][day.isoformat()] for day in (self.first,self.second))
+        self.assertEqual(set(first),{'converted'})
+        self.assertEqual(first['converted']['value'],2)
+        self.assertEqual(second['direct']['value'],8)
+        self.assertTrue(any('1 项' in note and '冲突' in note for note in notes))
+        self.assertTrue(any('_2022.xlsx' in note for note in notes))
+        self.assertFalse(any('未找到' in note for note in notes))
+
     def test_conflicts_duplicates_invalid_hours_and_unknowns(self):
         with self.book('小订退订分析') as book:
             self.sheet(book, self.model + '_小订分时退订', ['小订日期', '小订小时', '小订数'],
