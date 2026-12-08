@@ -764,6 +764,8 @@ def _detail_head(name,cells,epoch,scope=None):
                 if not _is_date(value):
                     raise ValueError(f'{cell.coordinate} 的日期列表头无法识别')
         elif value is not None:
+            if name == '首销期退订进度' and value == 'D1(累加小订期退订)':
+                value = 'D1'
             day = re.fullmatch(r'(?:[dD]|第)?0*(\d+)天?',str(value))
             if day and int(day[1])>0:
                 number = int(day[1])
@@ -1410,27 +1412,12 @@ def _progress_counts(record, length):
     return None
 
 
-def _cancel_total(row, sources, key, launch_length):
-    first, last, launch, end = (_get(row,i) for i in (8,9,10,11))
-    small = _progress_counts(sources['小订期退订进度'].get(key), _days(first,last))
-    launched = _progress_counts(sources['首销期退订进度'].get(key), launch_length)
-    if small is None or launched is None or launch < first or end < last:
-        return None
-    offset = (date.fromisoformat(launch) - date.fromisoformat(first)).days
-    if offset > len(small):
-        return None
-    # Both sheets may include launch day. Count a shared date once only if its values agree.
-    for day, amount in launched.items():
-        index = offset + day
-        if index in small and small[index] != amount:
-            return None
-        small[index] = amount
-    return sum(small.values())
-
-
 def _observed_totals(sheets, *, include_cancellations=False):
-    names = PROGRESS_SHEETS if include_cancellations else PROGRESS_TOTALS
-    sources = {name:_quantity_records(sheets[name]) for name in (DAILY,*names)}
+    progress_totals = dict(PROGRESS_TOTALS)
+    if include_cancellations:
+        # Launch D1 already includes cancellations through the first launch day.
+        progress_totals['首销期退订进度'] = ORDER_CANCEL_TOTAL
+    sources = {name:_quantity_records(sheets[name]) for name in (DAILY,*progress_totals)}
     stages = {}
     for n,row in enumerate(sheets[SUMMARY]['rows'][1:],2):
         key = _key(row,1)
@@ -1444,8 +1431,8 @@ def _observed_totals(sheets, *, include_cancellations=False):
         no_preorder = NO_PREORDER in row[8:10]
         amounts = {16:_daily_sum(sources[DAILY].get(key),row)}
         length = _days(_get(row,10),_get(row,11))
-        for name,col in PROGRESS_TOTALS.items():
-            if not (no_preorder and name == CONVERTED):
+        for name,col in progress_totals.items():
+            if not no_preorder or name == DIRECT:
                 counts = _progress_counts(sources[name].get(key),length)
                 if counts is not None:
                     amounts[col] = sum(counts.values())
@@ -1455,8 +1442,6 @@ def _observed_totals(sheets, *, include_cancellations=False):
                 amounts[19] = direct
             elif amounts.get(17) is not None:
                 amounts[19] = amounts[17] + direct
-        if include_cancellations and not no_preorder:
-            amounts[ORDER_CANCEL_TOTAL] = _cancel_total(row,sources,key,length)
         totals[n] = {col:value for col,value in amounts.items() if value is not None}
     return totals
 

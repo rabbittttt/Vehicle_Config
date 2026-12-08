@@ -37,6 +37,27 @@ def preview(data, facts, today='2026-01-05', scope=None):
 
 
 class OrderPreviewTests(unittest.TestCase):
+    def test_launch_cancel_d1_uses_only_cumulative_column_in_daily_cancel_sheet(self):
+        data = workbook(schedule())
+        with TemporaryDirectory() as directory:
+            for cumulative in (0,None):
+                book = Workbook()
+                ws = book.active
+                ws.title = '甲_日度退订'
+                ws.append(['取消日期','当日小订退','累计小订退'])
+                ws.append(['2026-01-02',7,cumulative])
+                ws.append(['2026-01-03',2,80])
+                book.save(Path(directory)/'鸿蒙智行小订退订分析.xlsx')
+                book.close()
+                result = build_order_preview(data['sheets'],directory,'2026-01-05',scope_sheet='首销期退订进度')
+                changes = {r['day']:r for r in result['rows'] if 'edit' in r}
+                self.assertEqual(changes[2]['after'],2)
+                if cumulative is None:
+                    self.assertNotIn(1,changes)
+                else:
+                    self.assertEqual(changes[1]['after'],0)
+                    self.assertIn('甲_日度退订!C2',changes[1]['source'])
+
     def test_preview_and_edits_are_scoped_to_each_reporting_tab(self):
         data = workbook(schedule())
         facts = {'甲':days(small=[4,0], small_cancel=[1,2,3], converted=[0,1,2],
@@ -72,7 +93,7 @@ class OrderPreviewTests(unittest.TestCase):
 
     def test_five_curves_keep_zero_and_split_stages_by_actual_date(self):
         data = workbook(schedule())
-        facts = {'甲':days(small=[4, 0, 15], small_cancel=[1, 2, 3], converted=[9, 1, 2],
+        facts = {'甲':days(small=[4, 0, 15], small_cancel=[1, 2, 3], cumulative_cancel=[1,3,None], converted=[9, 1, 2],
                           direct=[9, 3, 4], net=[9, 1, 0], lock=[9, 0, 0])}
         rows, _ = preview(data, facts)
         self.assertTrue(all('edit' in r for r in rows if not r.get('derived')))
@@ -86,7 +107,8 @@ class OrderPreviewTests(unittest.TestCase):
                          [4, 3, 10, 7, 6, 1, 0])
         values = {(r['sheet'], r['day']):r['after'] for r in rows if 'day' in r}
         self.assertEqual(values[('小订期退订进度', 2)], 2)
-        self.assertEqual(values[('首销期退订进度', 1)], 2)
+        self.assertEqual(values[('首销期退订进度', 1)], 3)
+        self.assertEqual(values[('首销期退订进度', 2)], 3)
         self.assertEqual(values[(CONVERTED, 1)], 1)
         self.assertEqual(values[(DIRECT, 1)], 3)
         self.assertEqual(values[(DAILY, 2)], 0)

@@ -31,15 +31,14 @@ def review(data,col):
 
 
 class BackfillTests(unittest.TestCase):
-    def test_refund_review_counts_shared_dates_once_and_requires_complete_consistent_days(self):
+    def test_refund_review_sums_cumulative_launch_d1_and_subsequent_daily_counts(self):
         small, launch = '小订期退订进度', '首销期退订进度'
         data = apply_edits(empty_workbook(), schedule()+[header_edit(11,'2026-01-02'), header_edit(12,'2026-01-03'),
-            header_edit(22,10), observation(small,1,0), observation(small,2,2),
-            observation(launch,1,2), observation(launch,2,3)])
-        self.assertEqual(review_daily_totals(data)[2][22],5)
+            header_edit(22,10), observation(small,1,4), observation(small,2,2),
+            observation(launch,1,6), observation(launch,2,3)])
+        self.assertEqual(review_daily_totals(data)[2][22],9)
         self.assertEqual(review(data,22),10)
-        for changes in ([observation(launch,2,None)], [observation(launch,1,1)],
-                        [header_edit(11,'2026-01-04'),header_edit(12,'2026-01-05')]):
+        for changes in ([observation(launch,2,None)], [observation(launch,1,None)]):
             self.assertNotIn(22,review_daily_totals(apply_edits(data,changes))[2])
 
     def test_original_totals_survive_recalculation_and_follow_stage_after_deletion(self):

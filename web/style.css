@@ -736,6 +736,7 @@ footer #error-notice {
 }
 .report-timeline:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .report-timeline table { table-layout:fixed; }
+.report-timeline thead th.launch-cancel-d1 { white-space:normal; overflow-wrap:anywhere; line-height:1.25; }
 .report-timeline tr > th:first-child { width:auto; min-width:0; max-width:none; }
 .report-timeline tr > :last-child {
   position:sticky; right:0; z-index:1; background:var(--surface); box-shadow:-1px 0 var(--border);

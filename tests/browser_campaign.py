@@ -815,11 +815,13 @@ def check_daily_total_differences(browser):
         edits = [dict(sheet='阶段汇总',row=2,col=col,value=value) for col,value in
                  [(1,model),(9,'2026-01-01'),(10,'2026-01-01'),(11,'2026-01-02'),(12,'2026-01-02'),(22,4)]]
         edits.append(dict(sheet='小订进度',model=model,date='2026-01-01',value=10))
-        for name,count in [('小转大进度',3),('直接大定进度',2),('小订期退订进度',1),('首销期退订进度',2)]:
+        for name,count in [('小转大进度',3),('直接大定进度',2),('小订期退订进度',1),('首销期退订进度',3)]:
             edits.append(dict(sheet=name,model=model,day=1,value=count))
         book = load_workbook(BytesIO(export_workbook(apply_edits(empty_workbook(),edits))))
         for col,count in [(16,9),(17,4),(20,0),(19,7)]:
             book['阶段汇总'].cell(2,col,count)
+        launch = book['首销期退订进度']
+        next(cell for cell in launch[1] if cell.value=='D1').value = 'D1(累加小订期退订)'
         source = BytesIO()
         book.save(source)
         book.close()
@@ -831,6 +833,12 @@ def check_daily_total_differences(browser):
         view(page,'businessTotals')
         for width in (1440,390):
             page.set_viewport_size({'width':width,'height':850})
+            view(page,'launchCancellations')
+            header = page.get_by_role('columnheader',name='D1(累加小订期退订)',exact=True)
+            expect(header).to_be_visible()
+            assert header.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+            expect(report_cell(report_row(page,model),'D1')).to_have_text('3')
+            view(page,'businessTotals')
             expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_text(
                 ['逐日差额 −1','逐日差额 +1','逐日差额 −2','逐日差额 +2','逐日差额 +1'])
             action(page,'totals').click()

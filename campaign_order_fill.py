@@ -156,14 +156,18 @@ def _daily_rows(stage, peers, records, facts, today, observed, scope_sheet=None)
             continue
         missing = (end - window.start).days + 1
         conflicts = {}
+        def source_metric(day):
+            return 'cumulative_cancel' if name == '首销期退订进度' and day == window.start else metric
         for day, fields in facts.items():
-            if day < window.start or day > end or metric not in fields:
+            source_key = source_metric(day)
+            if day < window.start or day > end or source_key not in fields:
                 continue
-            fact = fields[metric]
+            fact = fields[source_key]
             missing -= 1
             index = (day - window.start).days + 1
             before, location, reason = _daily_target(stage, name, records[name][stage.key], day, index)
-            if _ambiguous(stage, peers, day, metric, fact):
+            if (source_key == 'cumulative_cancel' and not _owns_cancel_total(stage, peers, fact)
+                    or _ambiguous(stage, peers, day, metric, fact)):
                 reason = AMBIGUOUS
             if reason:
                 conflicts[reason] = conflicts.get(reason, 0) + 1
@@ -185,7 +189,7 @@ def _daily_rows(stage, peers, records, facts, today, observed, scope_sheet=None)
                         recorded.add(index)
             for index in sorted(recorded):
                 day = window.start + timedelta(days=index - 1)
-                if metric in facts.get(day, {}):
+                if source_metric(day) in facts.get(day, {}):
                     continue
                 before, _, reason = _daily_target(stage, name, records[name][stage.key], day, index)
                 missing -= 1
@@ -211,11 +215,15 @@ def _sum_window(stage, peers, facts, window, metric):
     return sum(fact['value'] for _, fact in used), f'{window.start} 至 {window.end} 逐日合计（{window.length} 天），末日来源 {origin}', None
 
 
+def _owns_cancel_total(stage, peers, fact):
+    return fact.get('specific') or not any(other is not stage and not other.no_preorder for other in peers)
+
+
 def _terminal_fact(stage, peers, facts, window, metric):
     if metric == 'small_cancel':
         cum = facts.get(window.end, {}).get('cumulative_cancel')
         # A generation-level cumulative can include another small-order campaign.
-        if cum and (cum.get('specific') or not any(other is not stage and not other.no_preorder for other in peers)):
+        if cum and _owns_cancel_total(stage, peers, cum):
             return cum
     else:
         cum = facts.get(window.end, {}).get('cumulative_' + metric)
