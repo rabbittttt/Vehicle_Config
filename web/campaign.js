@@ -831,7 +831,8 @@ const campaignEditor = (() => {
     const displayField=row=>row.sheet===summaryName?fieldLabel(row.field):row.field;
     const present=new Set(rows.filter(row=>row.stageTotal).map(displayField));
     const metrics=totalColumns.map(col=>fieldLabel(sheet(summaryName).rows[0][col])).filter(label=>present.has(label));
-    let modelFilter='', metricFilter='', filledFilter='', comparisonFilter='';
+    const days=[...new Set(rows.map(row=>row.day).filter(Number.isInteger))].sort((a,b)=>a-b);
+    let modelFilter='', metricFilter='', dayFilter=0, filledFilter='', comparisonFilter='';
     function comparison(row) {
       if (row.partial || !used(row.before) || !used(row.after)) return 'unknown';
       return row.before===row.after?'same':'different';
@@ -840,6 +841,7 @@ const campaignEditor = (() => {
       const row=rows[i];
       if (modelFilter && row.model!==modelFilter) return false;
       if (metricFilter && displayField(row)!==metricFilter) return false;
+      if (dayFilter && row.day!==dayFilter) return false;
       if (filledFilter) {
         // Diagnostic summaries can cover multiple cells with different current values.
         if (!row.day && !row.stageTotal && !row.unfilled) return false;
@@ -850,7 +852,8 @@ const campaignEditor = (() => {
     const html=`<section class="order-analysis-preview">
       <div class="order-analysis-filters">
       <label>车型 <select data-model-filter>${option('','全部车型','')}${models.map(m=>option(m,m,'')).join('')}</select></label>
-      ${scopeSheet===summaryName?`<label>填报指标 <select data-metric-filter>${option('','全部指标','')}${metrics.map(m=>option(m,m,'')).join('')}</select></label>`:''}
+      ${scopeSheet===summaryName?`<label>填报指标 <select data-metric-filter>${option('','全部指标','')}${metrics.map(m=>option(m,m,'')).join('')}</select></label>`:
+        `<label>日序 <select data-day-filter>${option('','全部日序','')}${days.map(day=>option(String(day),'D'+day,'')).join('')}</select></label>`}
       <label>是否已有填报值 <select data-filled-filter><option value="">全部</option><option value="yes">已填报</option><option value="no">未填报</option></select></label>
       <label>与填报值是否一致 <select data-comparison-filter><option value="">全部</option><option value="same">一致</option><option value="different">不一致</option><option value="unknown">无法比较</option></select></label>
       </div>
@@ -902,6 +905,7 @@ const campaignEditor = (() => {
     function filterResults() {
       modelFilter=panel.querySelector('[data-model-filter]').value;
       metricFilter=panel.querySelector('[data-metric-filter]')?.value || '';
+      dayFilter=Number(panel.querySelector('[data-day-filter]')?.value || 0);
       filledFilter=panel.querySelector('[data-filled-filter]').value;
       comparisonFilter=panel.querySelector('[data-comparison-filter]').value;
       const changes=candidates.filter(inScope), same=matched.filter(inScope), partial=snapshots.filter(inScope), missing=skipped.filter(inScope);
@@ -909,7 +913,7 @@ const campaignEditor = (() => {
       const quantities=changes.concat(calculated,same,partial);
       const stages=scopeStages.filter(([model])=>!modelFilter || model===modelFilter).length;
       panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${calculated.length?' · 计算核对 '+calculated.length+' 项':''}${same.length?' · 一致 '+same.length+' 项':''}${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
-      panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (metricFilter || filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
+      panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (metricFilter || dayFilter || filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
       const detail=panel.querySelector('[data-skipped]');
       detail.hidden=!missing.length;
       detail.querySelector('summary').textContent=`未取数（${missing.length}）`;

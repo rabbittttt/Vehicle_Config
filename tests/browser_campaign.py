@@ -743,6 +743,7 @@ def check_order_analysis_fill(browser):
             expect(preview).to_be_visible()
             assert requests[-1]['scopeStages'] == [[model, '首发']]
             assert requests[-1]['scopeSheet']=='阶段汇总'
+            expect(preview.get_by_role('combobox',name='日序')).to_have_count(0)
             expect(preview.locator('[data-metric-filter] option')).to_have_text([
                 '全部指标','总小订','总小转大','总直接大定','总大定','小订及首销期退订总数','首销期留存大定','首销期锁单'])
             preview.locator('[data-metric-filter]').select_option('总大定')
@@ -778,9 +779,19 @@ def check_order_analysis_fill(browser):
             comparison.select_option('')
             assert len(requests) == request_count
             existing.check()
+            day = preview.get_by_role('combobox',name='日序',exact=True)
+            expect(day.locator('option')).to_have_text(['全部日序','D1','D2','D3'])
+            day.select_option(label='D3')
+            expect(partial).to_be_visible()
+            expect(page.locator('#confirm')).to_be_disabled()
+            day.select_option(label='D2')
+            expect(existing).to_have_count(0)
+            expect(blank).to_be_checked()
+            expect(page.locator('#confirm')).to_have_text('应用（1）')
+            assert len(requests) == request_count
             confirm(page)
             view(page, 'directOrders')
-            expect(report_cell(target, 'D1')).to_have_text('8')
+            expect(report_cell(target, 'D1')).to_have_text('0')
             expect(report_cell(target, 'D2')).to_have_text('0')
             expect(report_cell(target, 'D3')).to_have_text('—')
             view(page, 'conversions')
