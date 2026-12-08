@@ -845,7 +845,7 @@ def check_daily_total_differences(browser):
         for width in (1440,390):
             page.set_viewport_size({'width':width,'height':850})
             view(page,'launchCancellations')
-            header = page.get_by_role('columnheader',name='D1累计',exact=True)
+            header = page.get_by_role('columnheader',name='D1(累加小订期)',exact=True)
             expect(header).to_be_visible()
             expect(header).to_have_attribute('title','D1(累加小订期退订)')
             expect(header).to_have_css('white-space','nowrap')

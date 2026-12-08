@@ -552,16 +552,21 @@ const campaignEditor = (() => {
     const columns = table.querySelector('colgroup');
     const bands = [...table.rows].map(row=>({before:row.cells[1], after:row.cells[2]}));
     let start=0, end=0, cellWidth=0, scale=1, track=0, available=0, modelWidth=0, actionsWidth=0, outerWidth, scrollFrame;
-    const position = ()=>grid.scrollLeft/(cellWidth*scale);
+    let firstDayExtra=0;
+    const offset = index=>index*cellWidth+Math.min(index,1)*firstDayExtra;
+    const position = ()=>{
+      const left=grid.scrollLeft/scale, firstWidth=cellWidth+firstDayExtra;
+      return left<firstWidth ? left/firstWidth : (left-firstDayExtra)/cellWidth;
+    };
     function paint(force=false) {
       const first = Math.min(times.length-1,Math.floor(position()));
       const limit = Math.min(times.length,first+Math.ceil(available/cellWidth)+1);
       if (!force && scale===1 && first>=start && limit<=end) return;
       const next = Math.max(0,first-4), until = Math.min(times.length,limit+4);
-      const span = (until-next)*cellWidth;
-      const leading = Math.max(0,Math.min(track-span,next*cellWidth+grid.scrollLeft*(1-1/scale)));
+      const span = offset(until)-offset(next);
+      const leading = Math.max(0,Math.min(track-span,offset(next)+grid.scrollLeft*(1-1/scale)));
       const trailing = Math.max(0,track-leading-span);
-      const widths=[modelWidth,leading,...Array(until-next).fill(cellWidth),trailing,actionsWidth];
+      const widths=[modelWidth,leading,...Array.from({length:until-next},(_,i)=>i+next===0?cellWidth+firstDayExtra:cellWidth),trailing,actionsWidth];
       columns.replaceChildren(...widths.map(width=>{
         const col=document.createElement('col');
         col.style.width=width+'px';
@@ -580,7 +585,7 @@ const campaignEditor = (() => {
           for(let i=from;i<to;i++) {
             const key=times.key(i);
             if (!r && key==='D1' && progressName===reportMetrics.launchCancellations) {
-              html+=`<th scope="col" class="launch-cancel-d1" aria-colindex="${i+2}" title="D1(累加小订期退订)">D1累计</th>`;
+              html+=`<th scope="col" class="launch-cancel-d1" aria-colindex="${i+2}" title="D1(累加小订期退订)">D1(累加小订期)</th>`;
             } else if (!r) html+=`<th scope="col" aria-colindex="${i+2}">${esc(key)}</th>`;
             else html+=reportCell(stages[r-1],records[r-1],key,i+2);
           }
@@ -606,13 +611,14 @@ const campaignEditor = (() => {
       available=Math.max(1,width-modelWidth-actionsWidth);
       cellWidth=Math.max(px('--report-time-width',68),available/times.length);
       // Date arithmetic can span centuries. Stay inside the browser's maximum layout width.
-      const full=cellWidth*times.length;
+      firstDayExtra=progressName===reportMetrics.launchCancellations ? Math.max(0,112-cellWidth) : 0;
+      const full=offset(times.length);
       track=Math.min(full,16000000);
       scale=track===full ? 1 : (track-available)/(full-available);
       outerWidth=width;
       table.style.width=(modelWidth+actionsWidth+track)+'px';
       const target=at ?? timelinePositions.get(positionKey) ?? 0;
-      grid.scrollLeft=target*cellWidth*scale;
+      grid.scrollLeft=offset(target)*scale;
       paint(true);
     }
     measure();
@@ -632,8 +638,8 @@ const campaignEditor = (() => {
       const i=times.index(button.dataset.key), row=button.closest('tr');
       const next=event.key==='Home'?0:event.key==='End'?times.length-1:Math.max(0,Math.min(times.length-1,i+(event.key==='ArrowLeft'?-1:1)));
       const left=grid.scrollLeft/scale;
-      if(next*cellWidth<left) grid.scrollLeft=next*cellWidth*scale;
-      else if((next+1)*cellWidth>left+available) grid.scrollLeft=((next+1)*cellWidth-available)*scale;
+      if(offset(next)<left) grid.scrollLeft=offset(next)*scale;
+      else if(offset(next+1)>left+available) grid.scrollLeft=(offset(next+1)-available)*scale;
       paint();
       const target=row.querySelector('[data-key="'+CSS.escape(times.key(next))+'"]');
       (target || grid).focus({preventScroll:true});
