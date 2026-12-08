@@ -580,7 +580,7 @@ const campaignEditor = (() => {
           for(let i=from;i<to;i++) {
             const key=times.key(i);
             if (!r && key==='D1' && progressName===reportMetrics.launchCancellations) {
-              html+=`<th scope="col" class="launch-cancel-d1" aria-colindex="${i+2}">D1(累加小订期退订)</th>`;
+              html+=`<th scope="col" class="launch-cancel-d1" aria-colindex="${i+2}" title="D1(累加小订期退订)">D1累计</th>`;
             } else if (!r) html+=`<th scope="col" aria-colindex="${i+2}">${esc(key)}</th>`;
             else html+=reportCell(stages[r-1],records[r-1],key,i+2);
           }

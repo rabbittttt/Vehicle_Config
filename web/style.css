@@ -712,7 +712,7 @@ footer #error-notice {
 .report-matrix table { border-collapse:separate; border-spacing:0; font-variant-numeric:tabular-nums; }
 .report-matrix :is(th,td) { padding:2px 5px; white-space:nowrap; text-align:right; }
 .report-matrix thead th { height:32px; text-align:center; z-index:2; box-shadow:0 1px var(--border); }
-.report-matrix:not(.campaign-totals) thead th:not(:first-child,:last-child) { text-align:right; padding-inline-end:13px; }
+.report-matrix:not(.campaign-totals) thead th:not(:first-child,:last-child,.launch-cancel-d1) { text-align:right; padding-inline-end:13px; }
 .report-matrix tbody th { top:auto; border-top:1px solid var(--border); color:var(--text); }
 .report-matrix tr > th:first-child {
   position:sticky; left:0; width:clamp(11rem,17vw,16rem); min-width:11rem;
@@ -736,7 +736,7 @@ footer #error-notice {
 }
 .report-timeline:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .report-timeline table { table-layout:fixed; }
-.report-timeline thead th.launch-cancel-d1 { white-space:normal; overflow-wrap:anywhere; line-height:1.25; }
+.report-timeline thead th.launch-cancel-d1 { padding-inline:2px; }
 .report-timeline tr > th:first-child { width:auto; min-width:0; max-width:none; }
 .report-timeline tr > :last-child {
   position:sticky; right:0; z-index:1; background:var(--surface); box-shadow:-1px 0 var(--border);
