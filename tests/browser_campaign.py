@@ -246,7 +246,7 @@ def check_quantity_progress(page):
 def check_reporting(page):
     tab(page, 'reporting')
     expect(page.locator('#view-tabs button')).to_have_text([
-        '阶段汇总', '小订进度', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度',
+        '阶段汇总', '小订进度', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度（仅小订退订）',
     ])
     expect(page.locator('[data-view=businessTotals]')).to_have_attribute('aria-pressed', 'true')
     expect(page.locator('[data-view=stageProgress]')).to_have_count(0)

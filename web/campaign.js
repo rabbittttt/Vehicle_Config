@@ -855,7 +855,7 @@ const campaignEditor = (() => {
       <p data-counts></p><div data-quantities></div>
       ${notes.length ? `<details><summary>本次取数的源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
       <details data-skipped><summary></summary><div data-missing></div></details></section>`;
-    modal('按自动分析填报 · '+scopeSheet,html,hasChanges ? async()=>{
+    modal('按自动分析填报 · '+viewLabels[view],html,hasChanges ? async()=>{
       // Keep the service's edit order: adding a date can shift physical cell coordinates.
       const changes=rows.filter((_,i)=>inScope(i) && selected.has(i)).map(row=>row.edit);
       if (!changes.length) return false;
@@ -1016,13 +1016,13 @@ const campaignEditor = (() => {
     const row=Number(target.row);
     if(kind==='report-detail'){
       if(progressName===dailyName)return dailyDetail(target);
-      if(!row)return modal(stageLabel(target.model,target.secondary)+' · '+progressName,empty('暂无进度记录'));
+      if(!row)return modal(stageLabel(target.model,target.secondary)+' · '+viewLabels[view],empty('暂无进度记录'));
       const p=progressBlock();
       const record=p.s.rows[row-1];
       const secondary=record[p.labels.indexOf('二级代际名')] || '';
       const subject=stageLabel(record[0],secondary);
       const stage=reportIndex().models.get(record[0])?.get(secondary);
-      rowForm(p.s,row,p.days,subject+' · '+progressName,null,readonly || (stage && !acceptsMetric(stage)));
+      rowForm(p.s,row,p.days,subject+' · '+viewLabels[view],null,readonly || (stage && !acceptsMetric(stage)));
       return;
     }
     if(kind==='stage'||kind==='totals'){
