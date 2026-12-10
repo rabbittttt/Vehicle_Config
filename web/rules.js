@@ -430,7 +430,7 @@ const orderRules = (() => {
   async function preparePublish() {
     if (publishAttempted || !isDirty()) {
       const latest = await api('rules/state');
-      if (publishAttempted && latest.draft.revision !== state.draft.revision) {
+      if (publishAttempted && isDirty() && latest.draft.revision !== state.draft.revision) {
         if (latest.published.revision > state.published.revision &&
             JSON.stringify(latest.published.data) === JSON.stringify(draft)) {
           accept(latest);

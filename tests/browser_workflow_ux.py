@@ -363,7 +363,7 @@ def test_readonly(browser):
         page.close()
 
 
-def test_publication_retry(browser, *, lose_campaign_response=False):
+def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_rule_save=False):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, source):
         campaign = CampaignStore(store.root)
         if lose_campaign_response:
@@ -384,7 +384,7 @@ def test_publication_retry(browser, *, lose_campaign_response=False):
                 lost_response_status.append(response.status)
                 response.dispose()
                 route.abort("failed")
-            elif not lose_campaign_response and len(publications) == 2:
+            elif not lose_campaign_response and not concurrent_rule_save and len(publications) == 2:
                 route.fulfill(status=503, json={"error": "规则服务暂时不可用"})
             else:
                 route.continue_()
@@ -437,13 +437,17 @@ def test_publication_retry(browser, *, lose_campaign_response=False):
         owner = dialog.get_by_label("本次维护人")
         expect(owner).to_have_count(1)
         owner.fill("统一发布维护人")
+        if concurrent_rule_save:
+            latest = rules.get()["draft"]
+            latest["data"]["gen_names"][0]["target"] = "其他人保存的新代际"
+            rules.save(latest["data"], latest["revision"], "其他维护人")
         confirm.click()
         if lose_campaign_response:
             expect(dialog).to_contain_text("代际规则、电池与选配尚未执行")
             assert lost_response_status == [200]
             first_attempt = ["campaign/publish"]
         else:
-            expect(dialog).to_contain_text("规则服务暂时不可用")
+            expect(dialog).to_contain_text("规则草稿已被其他人修改" if concurrent_rule_save else "规则服务暂时不可用")
             expect(dialog).to_contain_text("已发布")
             first_attempt = ["campaign/publish", "rules/publish"]
         assert publications == first_attempt
@@ -453,16 +457,20 @@ def test_publication_retry(browser, *, lose_campaign_response=False):
 
         dialog.get_by_role("button", name="重新核对", exact=True).click()
         expect(dialog.get_by_role("heading", level=3)).to_have_text(["代际规则、电池与选配"])
+        expected_rule = "其他人保存的新代际" if concurrent_rule_save else "待发布代际"
+        expect(dialog.locator(".script-diff")).to_contain_text(expected_rule)
         confirm.click()
         expect(dialog).to_be_hidden()
         expect(publish).to_be_disabled()
         check_draft_status_everywhere(page, "配置草稿 · 无待发布变更")
         assert publications == first_attempt + ["rules/publish"]
         assert campaign.published()["revision"] == 1
-        assert rules.get()["published"]["data"]["gen_names"][0]["target"] == "待发布代际"
+        assert rules.get()["published"]["data"]["gen_names"][0]["target"] == expected_rule
         assert campaign.history_page()["history"][0]["actor"] == "统一发布维护人"
         assert rules.history_page()["history"][0]["actor"] == "统一发布维护人"
         switch_view(page, "history")
+        if not page.locator("header #search").is_visible():
+            page.get_by_role("button", name="筛选", exact=True).click()
         page.locator("header #search").fill("统一发布维护人")
         records = page.locator("#content tbody tr")
         expect(records).to_have_count(2)
@@ -478,6 +486,7 @@ if __name__ == "__main__":
         test_reload_drafts(browser)
         test_global_tools(browser)
         test_publication_retry(browser)
+        test_publication_retry(browser, concurrent_rule_save=True)
         test_publication_retry(browser, lose_campaign_response=True)
         test_readonly(browser)
         browser.close()
