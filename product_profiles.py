@@ -8,6 +8,7 @@ import re
 from openpyxl import load_workbook
 
 from catalog import Conflict, now
+from campaign_merge import MergeConflict
 
 EMPTY = {'benefits': [], 'rivals': []}
 BENEFIT_CATEGORIES = ('选配金', '定向选配优惠', '尾款减免', 'ADS标准补贴', '随车礼包', '积分赠送',
@@ -226,17 +227,86 @@ def history_changes(connect, ident):
                     yield [title, item, action, label, left, right]
 
 
-def save(connect, data, revision, actor, publish):
+def _merge_draft(base, current, local, resolutions):
+    if not isinstance(resolutions, dict):
+        raise ValueError('冲突处理选择无效')
+    conflicts = []
+    labels = {'model':'适用车型','version':'适用版本','category':'权益分类','details':'权益内容',
+              'name':'名称','start':'生效日期','end':'结束日期','models':'关联车型','price':'指导价'}
+
+    def choose(field, before, remote, mine):
+        key = json.dumps([table, ident, field], ensure_ascii=False)
+        if mine == before or mine == remote:
+            return remote
+        if remote == before and key not in resolutions:
+            return mine
+        choice = resolutions.get(key)
+        if isinstance(choice, dict) and 'current' in choice and choice['current'] == remote:
+            if choice.get('choice') == 'mine':
+                return mine
+            if choice.get('choice') == 'theirs':
+                return remote
+        conflicts.append(dict(id=key, profileTable=table, sheet=title, model=row.get('model') or row.get('name'),
+                              secondary=(row.get('details') or row.get('name')) if table=='benefits' else '',
+                              field=labels.get(field,field), base=before, current=remote, local=mine))
+        return remote
+
+    result = dict(current)
+    for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
+        original, latest, edited = ({r['id']:r for r in data[table]} for data in (base,current,local))
+        merged = latest.copy()
+        for ident in dict.fromkeys([*original,*edited]):
+            before, remote, mine = original.get(ident), latest.get(ident), edited.get(ident)
+            if before == mine:
+                continue
+            row = before or mine
+            if before is None or remote is None or mine is None:
+                value = choose('整条记录',before,remote,mine)
+            else:
+                value = remote.copy()
+                for field in dict.fromkeys([*before,*mine]):
+                    if before.get(field) != mine.get(field):
+                        selected = choose(field,before.get(field),remote.get(field),mine.get(field))
+                        if selected is None:
+                            value.pop(field,None)
+                        else:
+                            value[field] = selected
+                if table=='benefits' and value['end'] and value['start'] > value['end']:
+                    dates = lambda record: [record['start'],record['end']]
+                    value['start'], value['end'] = choose('有效期',dates(before),dates(remote),dates(mine))
+            if value is None:
+                merged.pop(ident,None)
+            else:
+                merged[ident] = value
+        result[table] = list(merged.values())
+    if conflicts:
+        raise MergeConflict('请选择冲突字段要保留的值', conflicts=conflicts)
+    if 'rivalSeries' in local:
+        original = set(base.get('rivalSeries', []))
+        local_names = set(local['rivalSeries'])
+        result['rivalSeries'] = list(dict.fromkeys([
+            *(n for n in current.get('rivalSeries', []) if n not in original or n in local_names),
+            *(n for n in local['rivalSeries'] if n not in original)]))
+    return validate(result)
+
+
+def save(connect, data, revision, actor, publish, *, resolutions=None):
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        return save_in_transaction(db,data,revision,actor,publish)
+        return save_in_transaction(db,data,revision,actor,publish,resolutions=resolutions)
 
 
-def save_in_transaction(db, data, revision, actor, publish=False):
+def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions=None):
     data = series_profiles(validate(data))
     current = state(db)
     if current['revision'] != revision:
-        raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
+        if publish or resolutions is None:
+            raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
+        entry = db.execute('SELECT data FROM profile_versions WHERE id=?', (revision,)).fetchone()
+        if revision != 0 and not entry:
+            raise Conflict('原车型资料版本不存在，请重新载入草稿后核对')
+        base = series_profiles(json.loads(entry['data'])) if entry else EMPTY
+        data = _merge_draft(base,current['draft'],data,resolutions)
     # A client predating manual series can still edit benefits and competitor links.
     if 'rivalSeries' not in data and current['draft'].get('rivalSeries'):
         data['rivalSeries'] = current['draft']['rivalSeries']

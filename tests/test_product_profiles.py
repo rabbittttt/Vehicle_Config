@@ -5,11 +5,49 @@ import unittest
 from tempfile import TemporaryDirectory
 
 from campaign_store import CampaignStore
+from campaign_merge import MergeConflict
 from catalog import Conflict
 from product_profiles import history_changes, read, save, series_members
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_joint_save_rechecks_choices_if_a_benefit_changes_again(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            row = dict(id='b',model='车型甲',version='',start='2026-01-01',end='',details='原权益')
+            def data(details):
+                return {'benefits':[dict(row,details=details)],'rivals':[]}
+            save(store.connect,data('原权益'),0,'甲',True)
+            save(store.connect,data('新权益'),1,'乙',False)
+            profile = dict(revision=1,data={'benefits':[], 'rivals':[]},resolutions={})
+            edits = [dict(sheet='阶段汇总',row=2,col=1,value='车型甲')]
+            for details in ('新权益','再次更新'):
+                with self.assertRaises(MergeConflict) as error:
+                    store.save_merged(0,edits,'甲',profiles=profile)
+                self.assertEqual(store.get()['revision'],0)
+                item, = error.exception.details['conflicts']
+                self.assertEqual(item['current']['details'],details)
+                self.assertIsNone(item['local'])
+                profile['resolutions'][item['id']] = dict(choice='theirs',current=item['current'])
+                if details=='新权益':
+                    save(store.connect,data('再次更新'),2,'乙',False)
+            result = store.save_merged(0,edits,'甲',profiles=profile)
+            self.assertEqual(result['profiles']['draft'],data('再次更新'))
+            self.assertEqual(result['campaign']['revision'],1)
+
+    def test_benefit_save_preserves_concurrent_competitor_and_independent_additions(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            row = dict(id='a',model='车型甲',version='',start='2026-01-01',end='',details='礼包')
+            rival = dict(id='c',name='竞品',version='',price='',models=['车型甲'])
+            save(store.connect,dict(benefits=[row],rivals=[rival]),0,'乙',False)
+            local = dict(benefits=[dict(row,id='b',details='补贴')],rivals=[])
+            merged = save(store.connect,local,0,'甲',False,resolutions={})
+            self.assertEqual(merged['draft'],dict(benefits=[row,*local['benefits']],rivals=[rival]))
+            self.assertEqual(save(store.connect,local,0,'甲',False,resolutions={}),merged)
+            with self.assertRaises(Conflict):
+                save(store.connect,local,0,'甲',True,resolutions={})
+
     def test_empty_manual_series_survives_reload_publish_and_older_clients(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)

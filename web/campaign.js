@@ -76,22 +76,23 @@ const campaignEditor = (() => {
     if (typeof value==='object') return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）');
     return String(value);
   }
-  function chooseConflicts(conflicts,previous,owner,profiles) {
+  function chooseConflicts(conflicts,previous,owner,retry) {
     const fields=conflicts.map((item,i)=>{
       const heading=[item.sheet,item.model,item.secondary,fieldLabel(item.field)].filter(Boolean).map(esc).join(' · ');
-      const choice=(key,label,value)=>`<label><input type="radio" name="c${i}" value="${key}" required><span>${label}<strong>${esc(conflictValue(value))}</strong></span></label>`;
+      const format=value=>item.profileTable ? productProfiles.conflictText(item,value) : conflictValue(value);
+      const choice=(key,label,value)=>`<label><input type="radio" name="c${i}" value="${key}" required><span>${label}<strong>${esc(format(value))}</strong></span></label>`;
       if (item.structural) return `<fieldset data-save-conflict><legend>${heading}</legend>
         <p>${esc(conflictValue(item.current))}</p><p class="muted">我的修改　${esc(conflictValue(item.local))}</p>
         <label><input type="radio" name="c${i}" value="theirs" required>放弃此处修改</label></fieldset>`;
       return `<fieldset data-save-conflict><legend>${heading}</legend>
-        <p class="muted">原值　${esc(conflictValue(item.base))}</p>
+        <p class="muted">原值　${esc(format(item.base))}</p>
         ${choice('mine','保留我的值',item.local)}${choice('theirs','采用当前草稿值',item.current)}
       </fieldset>`;
     }).join('');
     writeModal('解决保存冲突',`<form data-save-conflicts>${fields}</form>`,values=>{
       const choices={...previous};
       conflicts.forEach((item,i)=>{choices[item.id]={choice:values.get('c'+i),current:item.current};});
-      return saveWithChoices(choices,profiles);
+      return retry(choices);
     },'保存所选结果');
     if (owner && !sessionUser) $('#write-owner').value=owner;
   }
@@ -105,7 +106,7 @@ const campaignEditor = (() => {
       } else accept(await draftRequest('campaign/save',edits,{resolutions},writeApi));
     } catch(error) {
       if (error.status!==409 || !error.details?.conflicts?.length) throw error;
-      chooseConflicts(error.details.conflicts,resolutions,owner,profiles);
+      chooseConflicts(error.details.conflicts,resolutions,owner,choices=>saveWithChoices(choices,profiles));
       return false;
     }
     notice((profiles?'车型资料草稿':draftName)+'已保存');
@@ -1168,7 +1169,7 @@ const campaignEditor = (() => {
   return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
-    apply,accept,describeScheduleChanges,saveWithProfiles:profiles=>saveWithChoices({},profiles),
+    apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),
     categoryRequest:(path,extra,request)=>draftRequest(path,edits,extra,request),
     render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,downloadTemplate,importFiles,importModule};
 })();

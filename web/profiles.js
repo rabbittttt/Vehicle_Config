@@ -67,8 +67,26 @@ const productProfiles = (() => {
     const entry=from.pop();
     to.push({data:draft,group:entry.group}); draft=entry.data; renderKeepingScroll();
   }
-  async function write(action) {
-    accept(await writeApi('profiles/'+action,{data:draft,revision:state.revision}));
+  async function save(resolutions={}) {
+    const owner=($('#dialog[open] #write-owner') || $('#owner')).value.trim();
+    try {
+      accept(await writeApi('profiles/save',{data:draft,revision:state.revision,resolutions}));
+    } catch(error) {
+      if (error.status!==409 || !error.details?.conflicts?.length) throw error;
+      campaignEditor.chooseConflicts(error.details.conflicts,resolutions,owner,save);
+      return false;
+    }
+  }
+  function conflictText(item,value) {
+    if (item.field==='整条记录') {
+      if (!value) return '（无此记录）';
+      if (item.profileTable==='benefits') return recordLabel('benefits',value)+' · '+(value.end || '长期');
+      return [value.name,value.version,value.price,...value.models].filter(Boolean).join(' · ');
+    }
+    if (item.field==='有效期') return value[0]+' 至 '+(value[1] || '长期');
+    if (Array.isArray(value)) return value.join('、') || '（空）';
+    if (item.field==='适用版本' && !value) return '全部版本';
+    return value || '（空）';
   }
   async function preparePublish() {
     const latest=await api('profiles/state');
@@ -90,7 +108,9 @@ const productProfiles = (() => {
       }
       for(const row of before.values()) changes.push('移除 · '+viewLabels[key]+' · '+recordLabel(key,row));
     }
-    return {html:'<ul>'+changes.map(c=>'<li>'+esc(c)+'</li>').join('')+'</ul>',publish:()=>write('publish')};
+    return {html:'<ul>'+changes.map(c=>'<li>'+esc(c)+'</li>').join('')+'</ul>',publish:async()=>{
+      accept(await writeApi('profiles/publish',{data:draft,revision:state.revision}));
+    }};
   }
   function benefitText(row) {
     return row.details || row.name || '';
@@ -359,7 +379,7 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
   }
-  return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,save:()=>write('save'),preparePublish,
+  return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,save:()=>save(),conflictText,preparePublish,
     namesFor,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};
@@ -396,7 +416,7 @@ const scheduleExcel = (() => {
     async function save() {
       const changed=editors().filter(e=>e.isDirty());
       if (changed.length===2) {
-        return campaignEditor.saveWithProfiles({profileRevision:productProfiles.revision(),profileData:productProfiles.editing()});
+        return campaignEditor.saveWithProfiles({profileRevision:productProfiles.revision(),profileData:productProfiles.editing(),profileMerge:true});
       }
       if (changed.length) return changed[0].save();
     }

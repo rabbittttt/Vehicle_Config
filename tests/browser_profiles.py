@@ -11,7 +11,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import SOURCE, fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
-from product_profiles import LOCK_WORKBOOK
+from product_profiles import LOCK_WORKBOOK, read, save
 
 
 def rule_fixture(directory):
@@ -430,10 +430,73 @@ def check_schedule_roster(browser):
             page.close()
 
 
+def check_concurrent_benefits(browser):
+    with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory) as (url, store, *_):
+        lock_fixture(directory, '长续航版')
+        campaign = CampaignStore(store.root)
+        model = '车型甲 2026款'
+        campaign.save(0,[dict(sheet='阶段汇总',row=2,col=1,value=model)],'初始化',publish=True)
+        row = dict(id='first',model=model,version='',start='2020-01-01',end='',details='原礼包')
+        other = dict(row,id='second',details='原补贴')
+        save(campaign.connect,dict(benefits=[row,other],rivals=[]),0,'初始化',True)
+        desktop = browser.new_page()
+        mobile = browser.new_page(viewport={'width':390,'height':844})
+        for page in (desktop,mobile):
+            page.goto(url)
+            ready(page)
+            fill_owner(page)
+            page.locator('[data-view=benefits]').click()
+
+        def edit(page, ident, field, value):
+            page.locator(f'[data-profile-action=edit][data-id="{ident}"]').click()
+            page.get_by_role('dialog').get_by_label(field).fill(value)
+            page.get_by_role('button',name='应用',exact=True).click()
+            ready(page)
+
+        def save_page(page):
+            page.locator('#save').click()
+            ready(page)
+
+        edit(desktop,'first','权益内容','桌面礼包')
+        edit(mobile,'second','权益内容','手机补贴')
+        edit(mobile,'first','结束日期','2099-01-01')
+        save_page(desktop)
+        save_page(mobile)
+        expect(mobile.locator('#save')).to_be_disabled()
+        expect(mobile.locator('#content')).to_contain_text('桌面礼包')
+        assert read(campaign.connect)['draft']['benefits'] == [
+            dict(row,details='桌面礼包',end='2099-01-01'),dict(other,details='手机补贴')]
+
+        edit(desktop,'first','权益内容','桌面新礼包')
+        edit(mobile,'first','权益内容','手机新礼包')
+        save_page(desktop)
+        save_page(mobile)
+        dialog = mobile.get_by_role('dialog',name='解决保存冲突')
+        conflict = dialog.get_by_role('group',name='购车权益',exact=False)
+        expect(conflict).to_have_count(1)
+        expect(conflict).to_contain_text('桌面新礼包')
+        expect(conflict).to_contain_text('手机新礼包')
+        dialog.get_by_role('button',name='取消',exact=True).click()
+        expect(mobile.locator('#save')).to_be_enabled()
+        save_page(mobile)
+        conflict.get_by_label('保留我的值',exact=False).check()
+        dialog.get_by_role('button',name='保存所选结果').click()
+        expect(dialog).to_be_hidden()
+        expect(mobile.locator('#save')).to_be_disabled()
+        mobile.locator('#publish').click()
+        mobile.get_by_role('button',name='确认发布').click()
+        ready(mobile)
+        assert read(campaign.connect)['published']['benefits']==[
+            dict(row,details='手机新礼包',end='2099-01-01'),dict(other,details='手机补贴')]
+        desktop.close()
+        mobile.close()
+
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel='msedge')
         check(browser)
+        check_concurrent_benefits(browser)
         check_new_rival_series(browser)
         check_schedule_roster(browser)
         browser.close()
