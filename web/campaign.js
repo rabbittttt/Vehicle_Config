@@ -112,16 +112,13 @@ const campaignEditor = (() => {
   }
   const save=()=>saveWithChoices({});
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
-  function acceptPublication(result,visible) {
-    accept({...result,revision:visible.revision,viewToken:visible.viewToken,sheets:visible.sheets,reviewDailyTotals:visible.reviewDailyTotals});
-  }
   async function preparePublish() {
     const attempt = uncertainPublish?.edits === edits ? uncertainPublish : null;
     const latest=await api('campaign/state');
     if (attempt && latest.publishedRevision >= attempt.edition) {
       const edition=await api('campaign/published?view=editor&revision='+attempt.edition);
       if (JSON.stringify(edition.sheets)===JSON.stringify(attempt.sheets)) {
-        acceptPublication(latest,attempt.visible);
+        accept(latest);
         return null;
       }
     }
@@ -132,7 +129,9 @@ const campaignEditor = (() => {
       throw Error(draftName+'有并发修改，请先保存草稿，再核对发布变更。');
     }
     if (!(dirty?current:latest).hasUnpublishedChanges) {
-      if (!dirty) acceptPublication(latest,saved);
+      // Opening the review alone keeps the editor's private merged view.
+      if (!dirty) accept({...latest,revision:saved.revision,viewToken:saved.viewToken,
+        sheets:saved.sheets,reviewDailyTotals:saved.reviewDailyTotals});
       return null;
     }
     const candidate={revision:latest.revision,edits};
@@ -145,8 +144,6 @@ const campaignEditor = (() => {
       throw error;
     }
     if (!preview.changes.length) return null;
-    const visible=differentBase ? saved :
-      {revision:preview.revision+1,sheets:current.sheets};
 
     function sample(values, total, unit) {
       return esc(values.join('、') + (values.length < total ? `等 ${total} ${unit}` : ''));
@@ -172,11 +169,11 @@ const campaignEditor = (() => {
         if (error.status===409) throw changedDuringReview();
         if (!error.status || error.status >= 500) {
           uncertainPublish = {edits:candidate.edits,edition:preview.publishedRevision+1,
-            sheets:dirty?current.sheets:latest.sheets,visible};
+            sheets:dirty?current.sheets:latest.sheets};
         }
         throw error;
       }
-      acceptPublication(result,visible);
+      accept(result);
       return result.projectionPending ? result.projectionError || '数据已发布，下游同步待重试' : '';
     }};
   }

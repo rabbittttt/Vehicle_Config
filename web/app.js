@@ -455,6 +455,18 @@ function writeModal(title,html,action,label) {
   if (action && !sessionUser && !$('#write-owner').value) $('#write-owner').focus();
 }
 
+async function refreshAfterPublication(results) {
+  const groups = publishGroups.filter(({editor})=>!editor.isDirty());
+  const loads = await Promise.allSettled(groups.map(({editor})=>editor.load()));
+  if (tab==='history') await renderHistory();
+  else renderKeepingScroll();
+  const messages = results.map(result=>result.message);
+  loads.forEach((load,index)=>{
+    if (load.status==='rejected') messages.push(groups[index].title+'刷新失败：'+load.reason.message);
+  });
+  notice(messages.join('。'), loads.some(load=>load.status==='rejected') || results.some(result=>result.warning));
+}
+
 async function reviewPublication(groups=publishGroups, completed=[], previousOwner='') {
   const prepared = await Promise.all(groups.map(async group => {
     try {
@@ -469,6 +481,7 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
   const sections = pending.map(({group,html})=>`<section><h3>${esc(group.title)}</h3>${html}</section>`).join('');
   const receipt = completed.map(result=>`<p>${esc(result.message)}</p>`).join('');
   if (!pending.length) {
+    if (previousOwner) await refreshAfterPublication(completed);
     modal('发布', receipt + '<p>当前没有待发布的变更。</p>');
     $('#cancel').textContent='关闭';
     return;
@@ -499,8 +512,7 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
         return false;
       }
     }
-    notice(results.map(result=>result.message).join('。'), results.some(result=>result.warning));
-    if (tab==='history') await renderHistory();
+    await refreshAfterPublication(results);
   }
   const valid = pending.every(item=>item.publish);
   writeModal('核对发布变更', receipt+sections, valid ? publish : null, '确认发布');

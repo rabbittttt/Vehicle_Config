@@ -6,6 +6,7 @@ from playwright.sync_api import expect, sync_playwright
 from browser_campaign import check_draft_status_everywhere
 from browser_rules_check import add_vehicle, fill_owner, isolated_server, ready, switch_view
 from campaign_store import CampaignStore
+import product_profiles
 
 
 def check_header_actions(page, tab):
@@ -262,6 +263,39 @@ def test_readonly(browser):
         page.close()
 
 
+def test_publication_refreshes_other_drafts(browser, width=1120):
+    with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
+        campaign = CampaignStore(store.root)
+        model = "问界 M9 2026款"
+        campaign.save(0, [dict(sheet="阶段汇总", row=2, col=1, value=model)], "日程维护人")
+        page = browser.new_page(viewport={"width": width, "height": 820})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        switch_view(page, "schedule", "benefits")
+        page.locator("#publish").click()
+        dialog = page.locator("#dialog")
+        expect(dialog.get_by_role("heading", level=3)).to_have_text(["车型与日程、小订首销填报"])
+
+        # A colleague saves in two other modules after the preview was opened.
+        benefit = dict(id="benefit", model=model, version="", details="核对期间新增的权益", start="2020-01-01", end="")
+        product_profiles.save(campaign.connect, dict(benefits=[benefit], rivals=[]), 0, "权益维护人", False)
+        rule = rules.get()["draft"]
+        rule["data"]["gen_names"][0]["target"] = "核对期间修改的代际"
+        rules.save(rule["data"], rule["revision"], "规则维护人")
+
+        dialog.get_by_role("button", name="确认发布").click()
+        expect(dialog).to_be_hidden()
+        expect(page.locator("#content")).to_contain_text(benefit["details"])
+        expect(page.locator("#status")).to_have_text("配置草稿 · 待发布")
+        switch_view(page, "generation", "gen_names")
+        expect(page.locator("#content")).to_contain_text("核对期间修改的代际")
+        assert campaign.published()["revision"] == 1
+        assert product_profiles.read(campaign.connect)["published"]["benefits"] == []
+        assert rules.get()["published"]["data"]["gen_names"][0]["target"] != "核对期间修改的代际"
+        page.close()
+
+
 def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_rule_save=False):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, source):
         campaign = CampaignStore(store.root)
@@ -377,6 +411,7 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="msedge")
         test_editor(browser)
         test_reload_drafts(browser)
+        test_publication_refreshes_other_drafts(browser)
         test_publication_retry(browser)
         test_publication_retry(browser, concurrent_rule_save=True)
         test_publication_retry(browser, lose_campaign_response=True)

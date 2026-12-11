@@ -824,6 +824,7 @@ def check_daily_total_differences(browser):
         page = browser.new_page()
         page.goto(url)
         ready(page)
+        fill_owner(page)
         tab(page,'reporting')
         view(page,'businessTotals')
         for width in (1440,390):
@@ -844,6 +845,14 @@ def check_daily_total_differences(browser):
             expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
             expect(dialog.get_by_text('填报总计 4，逐日合计 3，逐日差额 +1',exact=True)).to_be_visible()
             assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+            dialog.get_by_label('首销期留存大定',exact=True).fill('5' if width==1440 else '6')
+            confirm(page)
+            page.locator('#publish').click()
+            confirm(page)
+            expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_text(
+                ['逐日差额 −1','逐日差额 +1','逐日差额 −2','逐日差额 +2','逐日差额 +1'])
+            action(page,'totals').click()
+            expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
             page.locator('#cancel').click()
         page.close()
 
@@ -1101,12 +1110,10 @@ def check_concurrent_editors(browser):
         expect(review).to_be_hidden()
         ready(second)
         self_view = second.locator('#content')
-        expect(self_view).to_contain_text('原能源')
-        expect(self_view).not_to_contain_text('甲的新能')
+        expect(self_view).to_contain_text('甲的新能源')
         assert campaign.published()['sheets'][0]['rows'][1][2:6] == ['乙档位','甲的新能源','乙发布','下午']
         second.locator('#reload').click()
         expect(second.locator('#notice')).to_have_text('已重新载入草稿')
-        expect(self_view).to_contain_text('甲的新能源')
         tab(second, 'generation')
         expect(second.locator('#reload')).to_have_text('重新载入草稿')
         expect(second.locator('#reload')).to_be_visible()
