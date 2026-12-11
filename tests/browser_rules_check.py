@@ -177,71 +177,6 @@ def check_conditional_prices(browser):
             page.close()
 
 
-def check_version_display_names(browser):
-    with tempfile.TemporaryDirectory() as tmp, isolated_server(tmp) as (url, _, rules, source):
-        old_snapshot = rules.get()['draft']['data'].copy()
-        old_snapshot.pop('version_names')
-        with rules.db:
-            rules._event('草稿', '旧版草稿维护人', old_snapshot, [])
-        page = browser.new_page(viewport={'width': 1440, 'height': 1000})
-        errors = []
-        page.on('pageerror', lambda error: errors.append(str(error)))
-        try:
-            page.goto(url)
-            ready(page)
-            fill_owner(page)
-            switch_view(page, 'generation', 'version_names')
-            expect(page.locator('#view-tabs [data-view]')).to_have_text(['代际显示名称', '版本显示名称', '代际合并'])
-            page.get_by_role('button', name='新增规则', exact=True).click()
-            page.get_by_label('版本中文名称', exact=True).fill('原始版本甲')
-            page.get_by_label('标准名称', exact=True).fill('标准版本甲')
-            page.locator('#confirm').click()
-            ready(page)
-            content = page.locator('#content')
-            expect(content.get_by_role('columnheader')).to_have_text(['版本中文名称', '标准名称', '操作'])
-            page.locator('#model').select_option('车型甲 2026款')
-            expect(content.get_by_role('cell', name='标准版本甲', exact=True)).to_be_visible()
-            search = page.locator('#search')
-            search.fill('不存在的版本')
-            expect(content).to_contain_text('没有匹配的规则')
-            search.fill('原始版本甲')
-            expect(content.locator('tbody tr')).to_have_count(1)
-            page.locator('#save').click()
-            ready(page)
-            assert 'VERSION_DISPLAY_NAME_MAP' not in assignments(source)
-            page.reload()
-            ready(page)
-            switch_view(page, 'generation', 'version_names')
-            page.set_viewport_size({'width': 390, 'height': 844})
-            expect(page.locator('[data-view="version_names"]')).to_be_in_viewport()
-            content.get_by_role('button', name='编辑', exact=True).click()
-            expect(page.get_by_label('版本中文名称', exact=True)).to_have_value('原始版本甲')
-            page.get_by_label('标准名称', exact=True).fill('标准版本乙')
-            page.locator('#confirm').click()
-            ready(page)
-            assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'), 'mobile overflow'
-            page.locator('#publish').click()
-            diff = page.locator('#dialog-body .diff')
-            expect(diff).to_contain_text('版本中文名称：原始版本甲')
-            expect(diff).to_contain_text('标准名称：标准版本乙')
-            page.get_by_role('button', name='确认发布', exact=True).click()
-            expect(page.locator('#dialog')).to_be_hidden()
-            ready(page)
-            assert assignments(source)['VERSION_DISPLAY_NAME_MAP'] == {'原始版本甲': '标准版本乙'}
-            assert assignments(source)['VERSION_NAME_MAP'] == {'标准旧名': '标准版'}
-
-            switch_view(page, 'history')
-            content.get_by_role('row').filter(has_text='旧版草稿维护人').get_by_role('button', name='查看差异').click()
-            page.get_by_role('button', name='恢复到编辑区').click()
-            expect(page.locator('#dialog')).to_be_hidden()
-            switch_view(page, 'generation', 'version_names')
-            expect(content.get_by_role('cell', name='标准版本乙', exact=True)).to_be_visible()
-            expect(page.locator('#save')).to_be_disabled()
-            assert not errors, errors
-        finally:
-            page.close()
-
-
 def main():
     with tempfile.TemporaryDirectory() as tmp, isolated_server(tmp) as (url, store, rules, source), sync_playwright() as pw:
         campaign = CampaignStore(store.root)
@@ -249,7 +184,10 @@ def main():
                           dict(sheet='阶段汇总', row=2, col=2, value='焕新 2028款')], '首发维护人', publish=True)
         initial_rules=rules.get()['draft']['data']
         with rules.db:
-            rules._event('草稿','早期操作人',initial_rules,[])
+            old_rules = {**initial_rules, 'version_names': [{'id':'old', 'source':'旧原名', 'target':'旧标准名'}]}
+            rules._event('草稿', '早期操作人', old_rules, [
+                {'table':'version_names', 'field':'新增', 'before':None, 'after':old_rules['version_names'][0]}
+            ])
             for _ in range(40):
                 rules._event('草稿','后续操作人',initial_rules,[])
         browser = pw.chromium.launch(channel='msedge', headless=True)
@@ -517,11 +455,13 @@ def main():
         expect(content).not_to_contain_text('未保存车型甲')
         header.locator('[data-tab=generation]').click()
         expect(page.locator('#view-tabs [aria-pressed="true"]')).to_have_text('代际显示名称')
+        generation_tabs = page.locator('#view-tabs [data-view]')
+        expect(generation_tabs).to_have_text(['代际显示名称', '代际合并'])
         page.set_viewport_size({'width': 1440, 'height': 1000})
+        expect(generation_tabs).to_have_text(['代际显示名称', '代际合并'])
         expect(header.locator('[data-tab="generation"]')).to_have_attribute('aria-current', 'page')
         assert not errors, errors
         check_conditional_prices(browser)
-        check_version_display_names(browser)
         browser.close()
     print('Rules browser checks passed: shared navigation, header filters, isolated drafts, publishing, history, and external change conflicts.')
 

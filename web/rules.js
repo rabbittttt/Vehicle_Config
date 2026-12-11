@@ -3,7 +3,6 @@
 const orderRules = (() => {
   const titles = {
     gen_names: '代际显示名称',
-    version_names: '版本显示名称',
     merge_groups: '代际合并',
     battery_rules: '电池包规则',
     option_names: '选配名称合并',
@@ -11,7 +10,6 @@ const orderRules = (() => {
   };
   const fields = {
     gen_names: ['source', 'target'],
-    version_names: ['source', 'target'],
     merge_groups: ['name', 'members'],
     battery_rules: ['generation', 'version', 'sku', 'capacity'],
     option_names: ['source', 'target'],
@@ -44,7 +42,6 @@ const orderRules = (() => {
     return value;
   }
   function label(table, field) {
-    if (table === 'version_names' && field === 'source') return '版本中文名称';
     if (table === 'battery_rules' && field === 'generation') return '代际关键词';
     return labels[field];
   }
@@ -189,7 +186,7 @@ const orderRules = (() => {
     }
 
     const search = query.toLocaleLowerCase();
-    const names = ['version_names', 'option_names'].includes(table) ? null : filteredModelNames();
+    const names = table === 'option_names' ? null : filteredModelNames();
     const rows = draft[table]
       .map((row, index) => ({row, index}))
       .filter(({row}) => matchesModel(table,row,names) && Object.values(row).map(text).join(' ').toLocaleLowerCase().includes(search));
@@ -385,11 +382,15 @@ const orderRules = (() => {
     if (action === 'history') {
       return run(async () => {
         const record = await api('rules/history/' + id);
-        modal('脚本规则 #' + id, diffHTML(record.changes), readonly ? null : async () => {
+        const changes = record.changes.filter(({table}) => Object.hasOwn(fields, table));
+        modal('脚本规则 #' + id, diffHTML(changes), readonly ? null : async () => {
           if (!ready()) await load();
-          const restored = {...draft, ...record.data};
+          const restored = {...draft};
+          for (const key of Object.keys(fields)) {
+            if (Object.hasOwn(record.data, key)) restored[key] = record.data[key];
+          }
           const table = Object.keys(fields).find(key => JSON.stringify(draft[key]) !== JSON.stringify(restored[key]))
-            || record.changes[0]?.table || 'gen_names';
+            || changes[0]?.table || 'gen_names';
           change(restored, false);
           switchView(sections.generation.includes(table) ? 'generation' : 'options', table);
           notice('规则已恢复到编辑区，尚未保存');

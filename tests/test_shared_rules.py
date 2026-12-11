@@ -53,6 +53,19 @@ class RuleTests(unittest.TestCase):
         with self.assertRaises(Conflict):self.store.save(data,1,'other')
         self.path.write_bytes(text+b'# external\r\n')
         with self.assertRaises(Conflict):self.store.publish(data,2,p['source_hash'],'tester')
+    def test_retired_script_constant_remains_unmanaged(self):
+        legacy = b'VERSION_DISPLAY_NAME_MAP = {"old": "display"}  # external configuration\r\n'
+        self.path.write_bytes(SOURCE + legacy)
+        state = self.store.get()
+        loaded = self.store.reload(0, state['source']['hash'], 'tester')
+        data = loaded['draft']['data']
+        self.assertNotIn('version_names', data)
+        data['gen_names'].append(dict(id='g', source='Old', target='New'))
+        preview = self.store.preview(data, loaded['draft']['revision'])
+        self.store.publish(data, loaded['draft']['revision'], preview['source_hash'], 'tester')
+        self.assertIn(legacy, self.path.read_bytes())
+        self.assertEqual(parse_source(self.path.read_bytes())['values']['GEN_DISPLAY_NAME_MAP'], {'Old': 'New'})
+
     def test_excel_roundtrip_blank_and_conflicts(self):
         data=self.changed();p=preview_rules_import(data,[{'raw':rules_excel(data),'name':'test.xlsx'}]);self.assertEqual(p['errors'],[]);self.assertEqual(p['changes'],[])
         other=copy.deepcopy(data);other['option_prices'][0]['price']=7
@@ -63,7 +76,7 @@ class RuleTests(unittest.TestCase):
         base = {name:[] for name in self.changed()}
         book = load_workbook(BytesIO(rules_excel(base, template=True)))
         for name,values in {
-            '代际显示名称':['原车型','车型甲'], '版本显示名称':['旧版名','标准版名'], '代际合并':['合并组','车型甲\n车型乙'],
+            '代际显示名称':['原车型','车型甲'], '代际合并':['合并组','车型甲\n车型乙'],
             '电池包规则':['车型甲','纯电','大电池','80度'], '选配名称合并':['音响旧名','音响'],
             '选配金':['车型甲','音响','升级音响',0,'否','Max',None,'六座'],
         }.items():
@@ -73,7 +86,7 @@ class RuleTests(unittest.TestCase):
         book.close()
         result = preview_rules_import(base,[{'raw':out.getvalue()}])
         self.assertEqual(result['issues'],[])
-        self.assertEqual(result['summary']['added'],6)
+        self.assertEqual(result['summary']['added'],5)
         second = preview_rules_import(result['data'],[{'raw':out.getvalue()}])
         self.assertEqual(second['issues'],[])
         self.assertEqual(second['changes'],[])
@@ -97,9 +110,16 @@ class RuleTests(unittest.TestCase):
         edited = copy.deepcopy(base)
         edited['gen_names'].append({'id':'g2','source':'旧传播名','target':'标准传播名'})
         edited['option_prices'][0]['price'] = 300
-        old_export = {'raw':rules_excel(edited)}
+        book = load_workbook(BytesIO(rules_excel(edited)))
+        retired = book.create_sheet('版本显示名称')
+        retired.append(['版本中文名称', '标准名称'])
+        retired.append(['旧版本', '显示名'])
+        raw = BytesIO()
+        book.save(raw)
+        book.close()
+        old_export = {'raw': raw.getvalue()}
         for scope, titles, changed_table in (
-            ('generation',['代际显示名称','版本显示名称','代际合并'],'gen_names'),
+            ('generation',['代际显示名称','代际合并'],'gen_names'),
             ('options',['电池包规则','选配名称合并','选配金'],'option_prices')
         ):
             with self.subTest(scope=scope):
