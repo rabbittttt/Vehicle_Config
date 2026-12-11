@@ -181,7 +181,7 @@ const campaignEditor = (() => {
     }};
   }
   const action = (kind,label,attrs='') => `<button type="button" data-campaign-action="${kind}" ${attrs}>${label}</button>`;
-  const empty = message => `<div class="empty"><strong>${esc(message)}</strong></div>`;
+  const empty = (message, resettable = false) => `<div class="empty"><strong>${esc(message)}</strong>${resettable?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
   const dateText = value => String(value ?? '').slice(0,10);
   const displayValue = value => value === null || value === undefined || value === '' ? '—' : String(value);
   const lower = text => String(text ?? '').toLocaleLowerCase();
@@ -285,7 +285,7 @@ const campaignEditor = (() => {
       <td data-label="首销期">${periodSummary(r[10],r[11],r[6],r[13])}</td>
       <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}</td>
       </tr>`).join('');
-    $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料');
+    $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料', Boolean(query||brand||model||year));
   }
   function totalChecks(info,row,index) {
     const record=info.rows[row-1], notes=[];
@@ -333,7 +333,7 @@ const campaignEditor = (() => {
       return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');
     if(!body) {
-      $('#content').innerHTML=empty(query||brand||model||year?'没有匹配的车型':'暂无可核对的车型');
+      $('#content').innerHTML=empty(query||brand||model||year?'没有匹配的车型':'暂无可核对的车型', Boolean(query||brand||model||year));
       return;
     }
     const headings=totalColumns.map(i=>`<th scope="col">${reviewHeading(labels[i],i)}</th>`).join('');
@@ -522,7 +522,9 @@ const campaignEditor = (() => {
       const location = record ? `data-row="${record.row}" data-col="${col}"` : '';
       const label = [stage.label, key, matches.length > 1 ? '第 '+record.row+' 行' : '',
         used(value) ? numericText(value) : '未填'].filter(Boolean).join(' · ');
-      return action('report-cell',text,`class="${cls}" ${attributes} ${location} aria-label="${esc(label)}" title="${esc(label)}"`);
+      const title = [stage.label, key, progressName === dailyName ? target : '', matches.length > 1 ? '第 '+record.row+' 行' : '',
+        used(value) ? numericText(value) : '未填'].filter(Boolean).join(' · ');
+      return action('report-cell',text,`class="${cls}" ${attributes} ${location} aria-label="${esc(label)}" title="${esc(title)}"`);
     });
     return `<td aria-colindex="${colIndex}">${buttons.join(' ')}</td>`;
   }
@@ -634,7 +636,22 @@ const campaignEditor = (() => {
     };
     grid.onkeydown=event=>{
       const button=event.target.closest('[data-campaign-action="report-cell"]');
-      if (!button || !['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
+      if (!button) return;
+      if (['ArrowUp','ArrowDown'].includes(event.key)) {
+        event.preventDefault();
+        const key=CSS.escape(button.dataset.key);
+        let row=button.closest('tr');
+        while (row=(event.key==='ArrowUp'?row.previousElementSibling:row.nextElementSibling)) {
+          const target=row.querySelector(`[data-campaign-action="report-cell"][data-key="${key}"]`);
+          if (target) {
+            target.scrollIntoView({block:'nearest',inline:'nearest'});
+            target.focus({preventScroll:true});
+            break;
+          }
+        }
+        return;
+      }
+      if (!['ArrowLeft','ArrowRight','Home','End'].includes(event.key)) return;
       event.preventDefault();
       const i=times.index(button.dataset.key), row=button.closest('tr');
       const next=event.key==='Home'?0:event.key==='End'?times.length-1:Math.max(0,Math.min(times.length-1,i+(event.key==='ArrowLeft'?-1:1)));
@@ -670,7 +687,7 @@ const campaignEditor = (() => {
     $('#actions').innerHTML = toolbar.join('');
     const shown = stages.slice(...paginator(stages.length));
     $('#count').textContent = '';
-    if (!stages.length) { $('#content').innerHTML = empty(query||brand||model||year ? '没有匹配的车型' : '暂无车型'); return; }
+    if (!stages.length) { $('#content').innerHTML = empty(query||brand||model||year ? '没有匹配的车型' : '暂无车型', Boolean(query||brand||model||year)); return; }
     showTimeline(shown,stages.length,times);
   }
   function renderView(view,query) {
@@ -743,7 +760,7 @@ const campaignEditor = (() => {
     if (groups===scheduleGroups && !readOnly && row<=info.rows.length) {
       const count=stages().filter(stage=>stage[0]===r[0]).length;
       remove=`<details class="wide"><summary>删除车型</summary><p>将删除「${esc(r[0])}」的 ${count} 条日程、填报数据和购车权益。同车系还有其他年款，或已在竞品页单独登记时，保留竞品清单。</p>
-        ${action('delete-model','确认删除车型',`class="link" data-row="${row}"`)}</details>`;
+        ${action('delete-model','确认删除车型',`class="link danger" data-row="${row}"`)}</details>`;
     }
     modal(title,`<form class="form campaign-form">${controls}${suggestions}${periods}${remove}</form>`, readOnly?null:async values=>{
       const pending = [];
@@ -865,7 +882,14 @@ const campaignEditor = (() => {
       <label>是否已有填报值 <select data-filled-filter><option value="">全部</option><option value="yes">已填报</option><option value="no">未填报</option></select></label>
       <label>与填报值是否一致 <select data-comparison-filter><option value="">全部</option><option value="same">一致</option><option value="different">不一致</option><option value="unknown">无法比较</option></select></label>
       </div>
-      <p data-counts></p><div data-quantities></div>
+      <div class="order-analysis-summary">
+        <p data-counts></p>
+        <div class="order-analysis-bulk" data-bulk-actions hidden>
+          <button type="button" data-bulk="all">全选可填</button>
+          <button type="button" data-bulk="blank">仅选空值</button>
+          <button type="button" data-bulk="none">清空选择</button>
+        </div>
+      </div><div data-quantities></div>
       ${notes.length ? `<details><summary>本次取数的源表提示（${notes.length}）</summary><ul>${notes.map(note=>`<li>${esc(note)}</li>`).join('')}</ul></details>` : ''}
       <details data-skipped><summary></summary><div data-missing></div></details></section>`;
     modal('按自动分析填报 · '+viewLabels[view],html,hasChanges ? async()=>{
@@ -886,11 +910,12 @@ const campaignEditor = (() => {
       const row=rows[i], stage=stageLabel(row.model,row.secondary), field=displayField(row);
       const when=[row.day?'D'+String(row.day).replace(/^D/i,''):'',row.stageTotal && row.date?'截至 '+row.date:row.date].filter(Boolean).join(' · ');
       const label=[stage,field,when].filter(Boolean).join(' · ');
-      const box=writable(row)?`<input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}>`:'—';
+      const box=writable(row)?`<label class="row-hit"><input type="checkbox" data-index="${i}" aria-label="${esc(label)}" ${selected.has(i)?'checked':''}></label>`:'—';
       const status=row.reason || (row.partial?'分时快照，仅预览':used(row.before)?(row.before===row.after?'一致':'不一致'):row.derived?'当前值为空':'填补空值');
-      return `<tr><td>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
+      const kind=row.reason?'muted':row.partial?'partial':used(row.before)?(row.before===row.after?'same':'diff'):row.derived?'muted':'fill';
+      return `<tr><td${writable(row)?' class="check-cell"':''}>${box}</td><td>${esc(stage)}</td><td>${esc(field)}${when?`<small>${esc(when)}</small>`:''}</td>
         <td>${esc(numericText(row.before))}</td><td>${esc(numericText(row.after))}</td>
-        <td>${esc(status)}${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
+        <td><span class="oa-status oa-${kind}">${esc(status)}</span>${row.source?`<small>${esc(row.source)}</small>`:''}</td></tr>`;
     }
     function showResults(id,indices) {
       if (!indices.length) return;
@@ -921,6 +946,7 @@ const campaignEditor = (() => {
       const quantities=changes.concat(calculated,same,partial);
       const stages=scopeStages.filter(([model])=>!modelFilter || model===modelFilter).length;
       panel.querySelector('[data-counts]').textContent=`${stages} 个车型阶段 · 可填报 ${changes.length} 项${calculated.length?' · 计算核对 '+calculated.length+' 项':''}${same.length?' · 一致 '+same.length+' 项':''}${partial.length?' · 快照 '+partial.length+' 项':''}${dataThrough?' · 本次取数最近日期 '+dataThrough:''}`;
+      panel.querySelector('[data-bulk-actions]').hidden=!changes.length;
       panel.querySelector('[data-quantities]').innerHTML=quantities.length ? resultsTable('quantities',quantities.length) : (metricFilter || dayFilter || filledFilter || comparisonFilter ? '<p>当前筛选没有匹配的数量</p>' : '<p>当前范围没有可填报的变更</p>');
       const detail=panel.querySelector('[data-skipped]');
       detail.hidden=!missing.length;
@@ -931,6 +957,19 @@ const campaignEditor = (() => {
       updateButton();
     }
     panel.querySelector('.order-analysis-filters').onchange=filterResults;
+    panel.querySelector('[data-bulk-actions]').onclick=event=>{
+      const bulk=event.target.closest('[data-bulk]')?.dataset.bulk;
+      if (!bulk) return;
+      for (const i of candidates) {
+        if (!inScope(i)) continue;
+        if (bulk==='all' || (bulk==='blank' && !used(rows[i].before))) selected.add(i);
+        else selected.delete(i);
+      }
+      for (const box of panel.querySelectorAll('[data-results="quantities"] tbody [data-index]')) {
+        box.checked=selected.has(Number(box.dataset.index));
+      }
+      updateButton();
+    };
     panel.onchange=event=>{
       if (!event.target.matches('[data-index]')) return;
       const i=Number(event.target.dataset.index);
@@ -948,7 +987,9 @@ const campaignEditor = (() => {
     const stage=reportIndex().models.get(target.model)?.get(target.secondary);
     if (!stage || daily && !stage.start) throw Error('请核对小订开始日期');
     const records=(stage.records.get(info.name) || []).filter(r=>!target.row || r.row===Number(target.row));
-    const inputs = `<label>日序<input type="number" name="day" min="1" step="1" ${target.key?'readonly':''} required></label><label>${amountName}<input name="amount" type="number" min="0" step="1"></label>`;
+    const dayInput = `<label>日序<input type="number" name="day" min="1" step="1" ${target.key?'readonly':''} required></label>`;
+    const dayControl = daily ? `<div class="field-with-hint">${dayInput}<small class="muted field-hint" data-day-date></small></div>` : dayInput;
+    const inputs = `${dayControl}<label>${amountName}<input name="amount" type="number" min="0" step="1"></label>`;
     let sourceCell=null;
     const storageKey=raw=>daily?offsetDate(stage.start,Number(raw.slice(1))-1):raw;
     modal('修改 · '+title,`<form class="form campaign-form">${stageSelect(target)}${inputs}</form>`,async values=>{
@@ -971,6 +1012,10 @@ const campaignEditor = (() => {
       if (control.validity.valid) {
         try { label=storageKey(normalizedDay(control.value)); }
         catch { /* Invalid or out-of-range input is reported when submitted. */ }
+      }
+      if (daily) {
+        const hint=form.querySelector('[data-day-date]');
+        if (hint) hint.textContent=label ? '对应日期 '+label : '';
       }
       const found=[];
       for (const record of records) {

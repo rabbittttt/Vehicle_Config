@@ -219,7 +219,7 @@ const productProfiles = (() => {
       const [name]=members;
       if (name.length>256) throw Error('车系名称不能超过 256 字');
       if (namesFor('rivals').some(m=>m.toLowerCase()===name.toLowerCase())) throw Error('车系「'+name+'」已存在');
-      const rivals=values.get('competitors').split('、').map(v=>v.trim()).filter(Boolean);
+      const rivals=values.get('competitors').split(/[、,，;；]+/).map(v=>v.trim()).filter(Boolean);
       if (rivals.some(n=>n.length>256)) throw Error('竞品名称不能超过 256 个字符');
       const next={...draft,rivalSeries:[...(draft.rivalSeries || []),name],
         rivals:linkedRows(draft.rivals,name,rivals,new Map())};
@@ -244,7 +244,7 @@ const productProfiles = (() => {
       const next={...draft,rivalSeries:remaining,rivals:linkedRows(draft.rivals,name,[],new Map())};
       if (!remaining.length && !state.draft.rivalSeries?.length) delete next.rivalSeries;
       replace(next);
-    },'移除');
+    },'移除',{danger:true});
   }
   function renderRivals(query) {
     const index=rivalIndex();
@@ -262,7 +262,8 @@ const productProfiles = (() => {
       .map(m=>[m,[...(index.get(m)?.values() || [])]])
       .filter(([m,names])=>[m,...names].some(n=>n.toLowerCase().includes(query)));
     if (!rows.length) {
-      $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车系</strong></div>';
+      const filtered=Boolean(query || brand || model || year || rivalSeries);
+      $('#content').innerHTML=`<div class="empty"><strong>暂无符合条件的车系</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
       return;
     }
     if (revealSeries) {
@@ -280,8 +281,8 @@ const productProfiles = (() => {
     for (const series of namesFor('benefits').flatMap(seriesMembers)) removable.delete(series);
     const body=rows.slice(start,end).map(([m,names])=>{
       const tiles=`<div class="rival-tiles"${readonly?'':' aria-hidden="true"'}>${rivalTiles(names)}</div>`;
-      const cell=readonly?tiles:`<div class="rival-cell">${tiles}<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" value="${esc(names.join('、'))}"></div>`;
-      const remove=!readonly && removable.has(m)?`<button class="link" data-profile-action="remove-series" data-model="${esc(m)}" aria-label="移除${esc(m)}">移除</button>`:'';
+      const cell=readonly?tiles:`<div class="rival-cell">${tiles}<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" placeholder="顿号或逗号分隔，如：竞品甲、竞品乙" value="${esc(names.join('、'))}"></div>`;
+      const remove=!readonly && removable.has(m)?`<button class="link danger" data-profile-action="remove-series" data-model="${esc(m)}" aria-label="移除${esc(m)}">移除</button>`:'';
       return `<tr><th scope="row">${esc(m)}</th><td>${remove?`<div class="manual-rival-row">${cell}${remove}</div>`:cell}</td></tr>`;
     });
     $('#content').innerHTML='<div class="scroll"><table class="rival-table"><thead><tr><th>车系</th><th>竞品车型</th></tr></thead><tbody>'+body.join('')+'</tbody></table></div>';
@@ -298,7 +299,7 @@ const productProfiles = (() => {
       field.oninput=()=>{
         if (readonly || busy) return;
         base ||= draft;
-        const names=field.value.split('、').map(n=>n.trim()).filter(Boolean);
+        const names=field.value.split(/[、,，;；]+/).map(n=>n.trim()).filter(Boolean);
         const rows=linkedRows(base.rivals,field.dataset.rivalModel,names,ids);
         if (same(rows,draft.rivals)) return;
         if (draft===base) {
@@ -344,7 +345,8 @@ const productProfiles = (() => {
       if (matchName || visible.length) groups.push([name,visible]);
     }
     if (!groups.length) {
-      $('#content').innerHTML='<div class="empty"><strong>暂无符合条件的车型</strong></div>';
+      const filtered=Boolean(query || brand || model || year);
+      $('#content').innerHTML=`<div class="empty"><strong>暂无符合条件的车型</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
       return;
     }
     const [start,end]=paginator(groups.length);
@@ -353,14 +355,14 @@ const productProfiles = (() => {
     if (!readonly) headers.push('操作');
     const body=groups.slice(start,end).map(([name,records])=>{
       const count=records.length || 1;
-      const add=`<button class="link" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
+      const add=`<button class="link benefit-add" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
       return (records.length?records:[null]).map((r,i)=>{
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
         const cells=r?`<td class="benefit-category">${esc(r.category || '未分类')}</td><td class="benefit-detail">${esc(benefitText(r))}</td>
           <td class="benefit-version">${esc(versionLabel(r))}</td>
           <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="4"></td>';
         const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
-          <button class="link" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
+          <button class="link danger" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
         return '<tr>'+heading+cells+
           (readonly?'':'<td class="operation">'+controls+(i===0?add:'')+'</td>')+'</tr>';
       }).join('');
@@ -377,10 +379,11 @@ const productProfiles = (() => {
     if (!row) return;
     if (action==='edit') return run(()=>editBenefit(row.model,row));
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
-      ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除');
+      ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除',{danger:true});
   }
   return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,save:()=>save(),conflictText,preparePublish,
     namesFor,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
+    hasLocalFilter:()=>Boolean(rivalSeries),resetLocalFilters:()=>{rivalSeries='';},
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};
 })();
@@ -503,8 +506,8 @@ const scheduleExcel = (() => {
       groups.push(`<dt>${viewLabels[key]}</dt><dd>${entries.changes.length} 处更改</dd>`);
       rows.push(...entries.changes);
     }
-    const detailRows=rows.map(cells=>'<tr>'+cells.map(cell=>`<td>${esc(cell)}</td>`).join('')+'</tr>').join('');
-    const details=`<div class="scroll"><table><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${detailRows}</tbody></table></div>`;
+    const detailRows=rows.map(cells=>`<tr><td>${esc(cells[0])}</td><td${cells[1]?' class="diff-before"':''}>${esc(cells[1])}</td><td${cells[2]?' class="diff-after"':''}>${esc(cells[2])}</td></tr>`).join('');
+    const details=`<div class="scroll"><table class="diff"><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${detailRows}</tbody></table></div>`;
     modal('导入预览',`<div class="file-list"><span>${esc(file.name)}</span></div><dl>${groups.join('')}</dl>${details}`,async()=>{
       // The campaign preview can fail. Complete it before replacing either profile table.
       const group=sequence+1;

@@ -41,6 +41,7 @@ def test_editor(browser):
         ready(page)
         expect(page.locator("#publish")).to_be_disabled()
         expect(page.locator("#status")).to_have_text("配置草稿 · 无待发布变更")
+        expect(page.locator("#status")).to_have_attribute("data-state", "clean")
         add = page.locator('[data-campaign-action="add-stage"]')
         add.click()
         name = page.get_by_label("代际名", exact=True)
@@ -72,6 +73,7 @@ def test_editor(browser):
         page.keyboard.press("Control+Shift+z")
         expect(page.locator("#content")).to_contain_text("未保存车型甲")
         check_draft_status_everywhere(page, "配置草稿 · 有未保存修改")
+        expect(page.locator("#status")).to_have_attribute("data-state", "dirty")
         expect(page.locator("#export")).to_have_accessible_name("导出车型资料（Excel）")
         expect(page.locator("#template")).to_be_enabled()
         expect(page.locator("#import")).to_be_visible()
@@ -301,10 +303,12 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
             page.locator("#confirm").click()
             ready(page)
             check_draft_status_everywhere(page, "配置草稿 · 有未保存修改")
+            expect(page.locator("#status")).to_have_attribute("data-state", "dirty")
             switch_view(page, "generation", "gen_names")
             page.locator("#save").click()
             ready(page)
             check_draft_status_everywhere(page, "配置草稿 · 待发布")
+            expect(page.locator("#status")).to_have_attribute("data-state", "pending")
         add_vehicle(page)
         switch_view(page, "history")
         expect(page.locator("#status")).to_have_text("配置草稿 · 有未保存修改")
@@ -351,6 +355,7 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
         expect(dialog).to_be_hidden()
         expect(publish).to_be_disabled()
         check_draft_status_everywhere(page, "配置草稿 · 无待发布变更")
+        expect(page.locator("#status")).to_have_attribute("data-state", "clean")
         assert publications == first_attempt + ["rules/publish"]
         assert campaign.published()["revision"] == 1
         assert rules.get()["published"]["data"]["gen_names"][0]["target"] == expected_rule

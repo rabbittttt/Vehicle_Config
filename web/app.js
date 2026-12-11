@@ -110,7 +110,7 @@ function flags() {
     ?campaignEditor.ready() && typeof productProfiles!=='undefined' && productProfiles.ready():ready;
   $('#import').disabled=history || readonly || !excelReady;
   $('#export').disabled=$('#template').disabled=history || !excelReady;
-  $('#clear-filters').disabled=!searchValue();
+  $('#clear-filters').disabled=!hasActiveFilters();
   $('#undo').disabled=readonly || history || !editor.canUndo();
   $('#redo').disabled=readonly || history || !editor.canRedo();
   updateDraftStatus();
@@ -122,18 +122,23 @@ function flags() {
 }
 let showProgress=false, progressLabel='正在载入…';
 function updateDraftStatus() {
-  let state;
-  if (showProgress) state=progressLabel;
-  else if (!csrf) state=busy?'正在载入…':'未载入';
-  else if (readonly) state=readonlyStatus;
-  else if (publishGroups.some(({editor})=>editor.isDirty())) state='有未保存修改';
-  else if (publishGroups.some(({editor})=>!editor.ready())) state='草稿未完整载入';
-  else if (publishGroups.some(({editor})=>editor.hasPendingPublish())) state='待发布';
-  else state='无待发布变更';
-  if (!showProgress && campaignEditor.hasPendingProjection()) state+=' · 报表数据待同步';
+  let state, kind;
+  if (showProgress) { state=progressLabel; kind='busy'; }
+  else if (!csrf) { state=busy?'正在载入…':'未载入'; kind=busy?'busy':'error'; }
+  else if (readonly) { state=readonlyStatus; kind='readonly'; }
+  else if (publishGroups.some(({editor})=>editor.isDirty())) { state='有未保存修改'; kind='dirty'; }
+  else if (publishGroups.some(({editor})=>!editor.ready())) { state='草稿未完整载入'; kind='pending'; }
+  else if (publishGroups.some(({editor})=>editor.hasPendingPublish())) { state='待发布'; kind='pending'; }
+  else { state='无待发布变更'; kind='clean'; }
+  if (!showProgress && campaignEditor.hasPendingProjection()) {
+    state+=' · 报表数据待同步';
+    if (kind==='clean') kind='pending';
+  }
   const label='配置草稿 · '+state;
-  setText($('#status'),label);
-  $('#status').title=label;
+  const statusEl=$('#status');
+  setText(statusEl,label);
+  statusEl.title=label;
+  statusEl.dataset.state=kind;
 }
 async function run(fn, label='正在处理…') {
   if(busy)return;
@@ -233,13 +238,20 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   },'正在读取适用版本…');
   if(tab!=='history' && !activeEditor().ready())run(activeEditor().load,'正在读取数据…');
 }
+function updateScrollHints(row) {
+  if (!row || row.hidden) return;
+  row.toggleAttribute('data-scroll-left', row.scrollLeft > 2);
+  row.toggleAttribute('data-scroll-right', row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
+}
 function revealActiveTab(row) {
   const active = row.querySelector('.active');
-  if (!active || row.scrollWidth <= row.clientWidth) return;
-  const bounds = row.getBoundingClientRect();
-  const item = active.getBoundingClientRect();
-  if (item.left < bounds.left) row.scrollLeft += item.left - bounds.left;
-  else if (item.right > bounds.right) row.scrollLeft += item.right - bounds.right;
+  if (active && row.scrollWidth > row.clientWidth) {
+    const bounds = row.getBoundingClientRect();
+    const item = active.getBoundingClientRect();
+    if (item.left < bounds.left) row.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right) row.scrollLeft += item.right - bounds.right;
+  }
+  updateScrollHints(row);
 }
 const nav = $('header nav');
 const toolsButton = $('#data-tools');
@@ -282,6 +294,8 @@ function updateExcelActions() {
 const tabSizes = new ResizeObserver(entries => entries.forEach(entry => revealActiveTab(entry.target)));
 tabSizes.observe(nav);
 tabSizes.observe(viewTabs);
+nav.addEventListener('scroll', () => updateScrollHints(nav), {passive:true});
+viewTabs.addEventListener('scroll', () => updateScrollHints(viewTabs), {passive:true});
 function render() {
   filters();
   if (nav.dataset.active !== tab) {
@@ -302,6 +316,8 @@ function render() {
     viewTabs.closest('section').setAttribute('aria-labelledby',viewTabs.hidden ? 'tab-'+tab : 'view-'+view);
     revealActiveTab(viewTabs);
   }
+  updateScrollHints(nav);
+  updateScrollHints(viewTabs);
   if(isCampaignView()) campaignEditor.render(view,searchValue());
   else if(isProfileView()) productProfiles.render();
   else if(isRuleView()) orderRules.render(view,searchValue());
@@ -341,7 +357,7 @@ async function renderHistory(search=searchValue(),notifyRefresh=false) {
       const link=`<button class="link" ${action}>查看差异</button>`;
       return `<tr><td>${rules?'订单规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
     });
-    const empty=search?'<strong>没有匹配的变更记录</strong><button data-clear>清空搜索</button>':'<strong>暂无变更记录</strong>';
+    const empty=hasActiveFilters()?'<strong>没有匹配的变更记录</strong><button type="button" data-clear>重置筛选</button>':'<strong>暂无变更记录</strong>';
     content.innerHTML=rows.length?`<div class="scroll"><table><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
     if (notifyRefresh) notice('已刷新变更记录');
   } catch(error) {
@@ -358,8 +374,9 @@ async function showHistoryDetails(button) {
   const n=Number(detailPage);
   const {changes,hasMore}=await api(source+'/history/'+id+'?page='+n);
   const value=v=>Array.isArray(v)?v.filter(x=>x!=null).join('、'):v==null || v===''?'—':v;
+  const hasDiffValue=v=>Array.isArray(v)?v.some(x=>x!=null && x!==''):v!==null && v!==undefined && v!=='';
   const rows=changes.map(([section,item,action,field,before,after])=>
-    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign'?campaignEditor.fieldLabel(field):field)}</td><td>${esc(value(before))}</td><td>${esc(value(after))}</td></tr>`).join('');
+    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign'?campaignEditor.fieldLabel(field):field)}</td><td${hasDiffValue(before)?' class="diff-before"':''}>${esc(value(before))}</td><td${hasDiffValue(after)?' class="diff-after"':''}>${esc(value(after))}</td></tr>`).join('');
   const nav=(p,label,disabled)=>`<button data-history-source="${esc(source)}" data-history-id="${esc(id)}" data-detail-page="${p}" ${disabled?'disabled':''}>${label}</button>`;
   const pages=n>1 || hasMore ? `<div class="pagination">${nav(n-1,'上一页',n===1)}第 ${n} 页${nav(n+1,'下一页',!hasMore)}</div>` : '';
   modal((source==='campaign'?'日程与填报':'车型资料')+' #'+id, rows?
@@ -393,6 +410,8 @@ function closeOrKeepEditing() {
     $('#dialog-title').textContent=discardPrompt.title;
     $('#confirm').textContent=discardPrompt.confirm;
     $('#confirm').disabled=discardPrompt.disabled;
+    $('#confirm').classList.toggle('danger', Boolean(discardPrompt.danger));
+    $('#confirm').classList.toggle('primary', !discardPrompt.danger);
     $('#cancel').textContent='取消';
     $('#dialog-body').hidden=$('#dialog-error').hidden=false;
     const focus=discardPrompt.focus;
@@ -400,21 +419,25 @@ function closeOrKeepEditing() {
     (focus?.isConnected?focus:$('#dialog-body form input, #dialog-body form select, #dialog-body form textarea'))?.focus();
   }else if(hasFormInput()){
     discardPrompt={title:$('#dialog-title').textContent, confirm:$('#confirm').textContent,
-      disabled:$('#confirm').disabled, focus:$('#dialog-body form :focus')};
+      disabled:$('#confirm').disabled, danger:$('#confirm').classList.contains('danger'), focus:$('#dialog-body form :focus')};
     $('#dialog-title').textContent='放弃尚未应用的输入？';
     $('#dialog-body').hidden=$('#dialog-error').hidden=true;
     $('#confirm').textContent='放弃输入';
     $('#confirm').disabled=false;
+    $('#confirm').classList.remove('danger');
+    $('#confirm').classList.add('primary');
     $('#cancel').textContent='继续编辑';
     $('#cancel').focus();
   }else $('#dialog').close();
 }
-function modal(title,html,action,label='确定') {
+function modal(title,html,action,label='确定',options={}) {
   discardPrompt=null;
   $('#dialog-body').hidden=$('#dialog-error').hidden=false;
   $('#cancel').textContent='取消';
   $('#dialog-body').onchange=null;$('#dialog-title').textContent=title;$('#dialog-body').innerHTML=html;$('#dialog-error').textContent='';confirmAction=action;
   $('#confirm').textContent=label;$('#confirm').hidden=!action;$('#confirm').disabled=false;
+  $('#confirm').classList.toggle('danger', Boolean(options.danger));
+  $('#confirm').classList.toggle('primary', !options.danger);
   initialForm=formSnapshot();
   if(!$('#dialog').open){returnFocus=lastOpener;$('#dialog').showModal();}flags();
   const form=$('#dialog-body form');
@@ -529,15 +552,18 @@ document.addEventListener('click',e=>{
   if(b.dataset.ruleAction && (isRuleView() || tab==='history'))return orderRules.handleClick(b,view);
   if(b.dataset.historySource && tab==='history')return run(()=>showHistoryDetails(b));
   if(b.dataset.page){page=Number(b.dataset.page);render();}
-  if(b.hasAttribute('data-clear'))clearSearch();
+  if(b.hasAttribute('data-clear'))resetFilters();
 });
-function clearSearch() {
+const hasActiveFilters=()=>Boolean(brand || model || year || searchValue() || (view==='rivals' && typeof productProfiles!=='undefined' && productProfiles.hasLocalFilter?.()));
+function resetFilters() {
+  brand=''; model=''; year='';
   queries[searchScope()]='';
   $('#search').value='';
+  if (typeof productProfiles!=='undefined' && productProfiles.resetLocalFilters) productProfiles.resetLocalFilters();
   page=1;
   render();
 }
-$('#clear-filters').onclick=clearSearch;
+$('#clear-filters').onclick=resetFilters;
 $('#brand').onchange=e=>{brand=e.target.value;page=1;render();};
 $('#model').onchange=e=>{model=e.target.value;page=1;render();};
 $('#year').onchange=e=>{year=e.target.value;page=1;render();};
@@ -575,7 +601,7 @@ $('#reload').onclick=()=>{
   };
   if (!editor.isDirty()) return run(load,'正在重新载入草稿…');
   const title=editor!==activeEditor()?'车型资料':publishGroups.find(group=>group.editor===editor).title;
-  modal('放弃未保存的修改？',`<p>「${esc(title)}」将恢复到最近保存的草稿。</p>`,load,'放弃修改并载入');
+  modal('放弃未保存的修改？',`<p>「${esc(title)}」将恢复到最近保存的草稿。</p>`,load,'放弃修改并载入',{danger:true});
   $('#cancel').focus();
 };
 $('#undo').onclick=()=>draftControls().undo();

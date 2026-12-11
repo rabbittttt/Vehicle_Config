@@ -6,6 +6,10 @@ from urllib.parse import unquote
 
 from playwright.sync_api import expect, sync_playwright
 
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from stage_workbook import (apply_edits, empty_workbook)
 from tests.workbook_fixture import export_workbook
 
@@ -51,7 +55,13 @@ def check(browser, url):
 
     frame.locator('[data-tab=generation]').click()
     frame.locator('[data-view=gen_names]').click()
+    frame.locator('[data-rule-action=add]').click()
+    frame.get_by_label('原名称', exact=True).fill('old')
+    frame.get_by_label('标准名称', exact=True).fill('standard')
+    frame.locator('#confirm').click()
     expect(frame.locator('#content')).to_contain_text('standard')
+    frame.locator('#save').click()
+    expect(frame.locator('#save')).to_be_disabled()
     expect(frame.locator('h1')).to_have_text('车型配置')
     frame.locator('[data-tab=reporting]').click()
     expect(frame.locator('[data-view=businessTotals]')).to_have_text('阶段汇总')
@@ -97,8 +107,9 @@ def check_imports(page, app, account, model):
     template = apply_edits(empty_workbook(), [{'sheet':'阶段汇总', 'row':2, 'col':1, 'value':model}])
     submit(app.locator('#import'), '日程.xlsx', export_workbook(template, {'scope':'schedule'}), 'profile-import-preview')
     expect(app.get_by_role('heading', name='导入预览')).to_be_visible()
-    app.locator('#cancel').click()
-    expect(app.locator('#content')).not_to_contain_text(model)
+    app.locator('#confirm').click()
+    expect(app.locator('#dialog')).to_be_hidden()
+    expect(app.locator('#content')).to_contain_text(model)
 
 def check_account_change(browser, url, *, legacy_portal=False):
     page = browser.new_page(viewport={'width': 1440, 'height': 1000})

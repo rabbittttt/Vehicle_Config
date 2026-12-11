@@ -164,8 +164,9 @@ const orderRules = (() => {
     notice('已重做规则修改');
   }
 
-  function ruleButton(action, caption, { id = '', disabled = false, inline = false } = {}) {
-    return `<button ${inline ? 'class="link"' : ''} data-rule-action="${action}" data-rule-id="${esc(id)}" ${disabled ? 'disabled' : ''}>${caption}</button>`;
+  function ruleButton(action, caption, { id = '', disabled = false, inline = false, danger = false } = {}) {
+    const cls = [inline ? 'link' : '', danger ? 'danger' : ''].filter(Boolean).join(' ');
+    return `<button ${cls ? `class="${cls}" ` : ''}data-rule-action="${action}" data-rule-id="${esc(id)}" ${disabled ? 'disabled' : ''}>${caption}</button>`;
   }
 
   function renderView(table, query) {
@@ -186,7 +187,7 @@ const orderRules = (() => {
     const range = paginator(rows.length);
     $('#count').textContent = rows.length ? `${rows.length} 条记录` : '';
     if (!rows.length) {
-      $('#content').innerHTML = `<div class="empty"><strong>${search || names ? '没有匹配的规则' : '暂无'+titles[table]}</strong>${search ? '<button data-clear>清空搜索</button>' : ''}</div>`;
+      $('#content').innerHTML = `<div class="empty"><strong>${search || names ? '没有匹配的规则' : '暂无'+titles[table]}</strong>${search || names ? '<button type="button" data-clear>重置筛选</button>' : ''}</div>`;
       return;
     }
 
@@ -194,7 +195,7 @@ const orderRules = (() => {
     const headings = fields[table].map(field => `<th>${esc(label(table, field))}</th>`).join('');
     const body = rows.slice(...range).map(({row, index}) => {
       const controls = ['edit', 'copy', 'delete'].map((name, i) =>
-        ruleButton(name, ['编辑', '复制', '删除'][i], {id: row.id, inline: true, disabled: readonly}));
+        ruleButton(name, ['编辑', '复制', '删除'][i], {id: row.id, inline: true, danger: name === 'delete', disabled: readonly}));
       if (battery && !search && !names) {
         controls.push(ruleButton('up', '上移', {id: row.id, inline: true, disabled: readonly || index === 0}));
         controls.push(ruleButton('down', '下移', {id: row.id, inline: true, disabled: readonly || index === draft[table].length - 1}));
@@ -210,7 +211,7 @@ const orderRules = (() => {
     const describe = (table, value) => value == null ? '—' : Array.isArray(value) ? text(value) :
       Object.entries(value).filter(([key]) => key !== 'id').map(([key, item]) => `${label(table, key) || key}：${text(item)}`).join('\n');
     return `<div class="scroll"><table class="diff"><thead><tr><th>规则 / 字段</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${changes.map(change => `
-      <tr><td>${esc(titles[change.table])}<small>${esc(change.field)}</small></td><td>${esc(describe(change.table, change.before))}</td><td>${esc(describe(change.table, change.after))}</td></tr>`
+      <tr><td>${esc(titles[change.table])}<small>${esc(change.field)}</small></td><td${change.before != null ? ' class="diff-before"' : ''}>${esc(describe(change.table, change.before))}</td><td${change.after != null ? ' class="diff-after"' : ''}>${esc(describe(change.table, change.after))}</td></tr>`
     ).join('')}</tbody></table></div>`;
   }
 
@@ -220,7 +221,7 @@ const orderRules = (() => {
       ${fallback ? '<input type="hidden" name="price_condition" value="default">' :
         `<label>匹配条件<input name="price_condition" maxlength="4000" required value="${esc(condition)}"></label>`}
       <label>${fallback ? '默认价' : '金额'}（元）<input name="price_amount" type="number" min="0" step="any" required value="${esc(amount)}"></label>
-      <button type="button" class="link" data-remove-price aria-label="移除此价格">移除</button>
+      <button type="button" class="link danger" data-remove-price aria-label="移除此价格">移除</button>
     </div>`;
   }
 
@@ -365,7 +366,7 @@ const orderRules = (() => {
       const caption = fields[table].map(field => text(record[field])).filter(Boolean).join(' · ');
       return modal('删除规则', `<div class="selection-summary">${esc(caption)}</div>`, () => {
         change({...draft, [table]: draft[table].filter(row => row.id !== id)});
-      }, '删除');
+      }, '删除', {danger: true});
     }
     if (action === 'up' || action === 'down') {
       if (searchValue() || brand || model || year) return;
