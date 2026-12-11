@@ -164,16 +164,16 @@ def check(browser):
         expect(content.get_by_role('rowheader',name='问界 M9',exact=True)).to_have_count(0)
         book=download('template')
         sheet=book['购车权益']
-        assert [c.value for c in sheet[1]]==['适用车型','权益分类','权益内容','适用版本','生效日期','结束日期']
+        assert [c.value for c in sheet[1]]==['适用车型','权益分类','权益项目','权益内容','适用版本','生效日期','结束日期']
         assert sheet.max_row==1
-        sheet.append(['尊界 V800 2030款','','预告权益'])
+        sheet.append(['尊界 V800 2030款','','','预告权益'])
         upload(book)
         expect(page.locator('#error-notice')).to_contain_text('车型不存在')
         sheet.delete_rows(sheet.max_row)
         sheet['A2']='问界 M9 2025款'
         sheet['A3']='问界 M9 2027款'
-        sheet['C2']='质保'
-        sheet['C3']='充电'
+        sheet['D2']='质保'
+        sheet['D3']='充电'
         upload(book)
         dialog.get_by_role('button',name='应用到编辑区').click()
         assert [(r[0],r[4]) for r in list(download('export')['购车权益'].values)[1:]]==[
@@ -198,9 +198,9 @@ def check(browser):
         dialog.get_by_label('生效日期').fill('2020-01-01')
         dialog.get_by_label('结束日期').fill('2020-01-31')
         category=dialog.get_by_label('权益分类',exact=True)
-        expect(category.locator('option')).to_have_text(['未分类','选配金','定向选配优惠','尾款减免','ADS标准补贴','随车礼包','积分赠送',
-                                                        '未提车补贴','现车优惠','交付激励','展车优惠','增换购补贴','精英大客户'])
-        category.select_option('ADS标准补贴')
+        expect(category.locator('option')).to_have_text(['未分类','明补','暗补','其他权益'])
+        category.select_option('明补')
+        dialog.get_by_label('权益项目',exact=True).fill('ADS标准补贴')
         dialog.get_by_label('权益内容').fill('首年保养')
         dialog.get_by_role('button',name='应用').click()
         expect(content).not_to_contain_text('首年保养')
@@ -218,7 +218,8 @@ def check(browser):
         group=table.locator('tbody').filter(has=page.get_by_text('车型甲 2026款',exact=True))
         lock_fixture(directory, '焕新版')
         group.get_by_role('button',name='编辑',exact=True).click()
-        expect(category).to_have_value('ADS标准补贴')
+        expect(category).to_have_value('明补')
+        expect(dialog.get_by_label('权益项目',exact=True)).to_have_value('ADS标准补贴')
         expect(long_range).to_be_checked()
         expect(flagship).to_be_checked()
         expect(versions.locator('label')).to_have_text(['全部版本','焕新版','四驱旗舰版','长续航版'])
@@ -246,7 +247,7 @@ def check(browser):
         expect(m9).to_have_value('竞品三、竞品四、竞品五')
         state=page.request.get(url+'api/profiles/state').json()
         assert state['draft']==state['published']
-        assert next(r.get('category') for r in state['published']['benefits'] if r['details']=='首年保养')=='ADS标准补贴'
+        assert next((r.get('category'), r.get('item')) for r in state['published']['benefits'] if r['details']=='首年保养')==('明补','ADS标准补贴')
         assert next(r['version'] for r in state['published']['benefits'] if r['details']=='首年保养')==['长续航版','四驱旗舰版']
         assert {r['name']:r['models'] for r in state['published']['rivals']}=={
             '竞品一':['车型乙'],'竞品二':['车型甲'],'竞品三':['问界 M9'],'竞品四':['问界 M9'],'竞品五':['问界 M9'],
@@ -266,7 +267,7 @@ def check(browser):
         page.locator('[data-view=benefits]').click()
         bundled=download('template')
         bundled['车型与日程'].append(['问界 M6 2030款','首发'])
-        bundled['购车权益'].append(['问界 M6 2030款','','跨页权益'])
+        bundled['购车权益'].append(['问界 M6 2030款','','','跨页权益'])
         bundled['竞品车型'].append(['问界 M6','跨页竞品'])
         upload(bundled)
         expect(dialog).to_contain_text('跨页权益')
@@ -492,10 +493,47 @@ def check_concurrent_benefits(browser):
         mobile.close()
 
 
+def check_onepage_display(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        known = '问界 M9 2026款'
+        extra = '享界 S9 2026款'
+        campaign.save(0,[dict(sheet='阶段汇总',row=2,col=1,value=known)],'初始化',publish=True)
+        item = dict(id='gift',model='问界M9 2026款',version='D5M',start='2020-01-01',end='',
+                    category='明补',item='随车精品',details='基础礼包\n升级礼包')
+        second = dict(item,id='cash',model=extra,category='暗补',item='现车优惠',details='现车补贴')
+        extra_item = dict(second,id='stock',model=known)
+        for width in (1440,390):
+            page = browser.new_page(viewport={'width':width,'height':844})
+            page.goto(url)
+            ready(page)
+            if width==1440:
+                # A file may be imported after the workbench was opened.
+                save(campaign.connect,dict(benefits=[extra_item,second,item],rivals=[]),0,'一页纸导入',False)
+            page.locator('[data-view=benefits]').click()
+            ready(page)
+            grid=page.locator('.profile-table')
+            expect(grid.get_by_role('rowheader')).to_have_count(2)
+            first=grid.locator('tbody').filter(has=page.get_by_role('rowheader',name=known,exact=True))
+            expect(first).to_contain_text('基础礼包\n升级礼包')
+            expect(first.locator('.benefit-category')).to_have_text(['明补','暗补'])
+            expect(first.locator('.benefit-item')).to_have_text(['随车精品','现车优惠'])
+            expect(grid.get_by_role('rowheader',name=extra)).to_be_visible()
+            assert grid.evaluate('table=>table.clientWidth<=table.parentElement.clientWidth')
+            if width==390:
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                page.get_by_role('button',name='筛选',exact=True).click()
+            page.locator('#model').select_option(extra)
+            expect(grid.get_by_role('rowheader')).to_have_text([extra])
+            expect(grid.locator('.benefit-item')).to_have_text('现车优惠')
+            page.close()
+
+
 if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel='msedge')
         check(browser)
+        check_onepage_display(browser)
         check_concurrent_benefits(browser)
         check_new_rival_series(browser)
         check_schedule_roster(browser)

@@ -14,34 +14,35 @@ from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 from excel_style import style_header
-from product_profiles import BENEFIT_CATEGORIES, manual_series_name, series_members, series_profiles, validate
+from product_profiles import BENEFIT_CATEGORIES, manual_series_name, normalize_benefit_category, series_members, series_profiles, validate
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
 COLUMNS = {
-    'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '编号')),
+    'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '权益项目', '编号')),
     'rivals': ('竞品车型', ('车系', '竞品车型')),
 }
-BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'category', 'id')
+BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'category', 'item', 'id')
 PREVIOUS_BENEFIT_FIELDS = (*BENEFIT_FIELDS[:5], 'id')
 PREVIOUS_BENEFIT_HEADERS = (*COLUMNS['benefits'][1][:5], '编号')
 LEGACY_BENEFIT_HEADERS = ('车型', '权益名称', *PREVIOUS_BENEFIT_HEADERS[1:])
-BENEFIT_TEMPLATE_FIELDS = ('model','category','details','version','start','end')
-BENEFIT_TEMPLATE_HEADERS = ('适用车型','权益分类','权益内容','适用版本','生效日期','结束日期')
+BENEFIT_TEMPLATE_FIELDS = ('model','category','item','details','version','start','end')
+BENEFIT_TEMPLATE_HEADERS = ('适用车型','权益分类','权益项目','权益内容','适用版本','生效日期','结束日期')
 LEGACY_RIVAL_HEADERS = ('车型', '竞品车型')
 LEGACY_BENEFIT_FIELDS = ('model', 'name', *PREVIOUS_BENEFIT_FIELDS[1:])
 BENEFIT_LABELS = {**dict(zip(BENEFIT_FIELDS, COLUMNS['benefits'][1])), 'name':'权益名称'}
 
 
 def benefit_export_row(row):
-    if isinstance(row, dict) and row.keys()==set(BENEFIT_FIELDS):
-        return [row[field] for field in BENEFIT_FIELDS]
+    if isinstance(row, dict) and row.keys() | {'item'} == set(BENEFIT_FIELDS):
+        row = normalize_benefit_category(row)
+        return [row.get(field, '') for field in BENEFIT_FIELDS]
     if isinstance(row, list):
         if len(row)==len(PREVIOUS_BENEFIT_FIELDS):
-            return [*row[:-1], '', row[-1]]
+            return [*row[:-1], '', '', row[-1]]
         if len(row)==len(LEGACY_BENEFIT_FIELDS):
             model, name, version, start, end, details, ident = row
-            return [model, version, start, end, details or name, '', ident]
+            return [model, version, start, end, details or name, '', '', ident]
     raise ValueError('购车权益导出字段无效')
 
 
@@ -144,7 +145,7 @@ def sheet_records(scope, book, cached, batch):
     title, headers = layout(scope)
     if title not in book.sheetnames:
         raise ValueError('缺少工作表「'+title+'」')
-    width = len(LEGACY_BENEFIT_HEADERS) if scope == 'benefits' else len(headers)
+    width = len(headers)
     limit = batch.cells + (MAX_ROWS+1)*width
     rows = batch.worksheet_value_rows(book[title], cached[title], MAX_ROWS+1, width, limit)
     i = 0
@@ -164,6 +165,10 @@ def sheet_records(scope, book, cached, batch):
                 fields = ('model','rivals')
             elif scope == 'benefits' and tuple(values) == BENEFIT_TEMPLATE_HEADERS:
                 fields = BENEFIT_TEMPLATE_FIELDS
+            elif scope == 'benefits' and tuple(values) == tuple(h for h in headers if h != '权益项目'):
+                fields = tuple(f for f in BENEFIT_FIELDS if f != 'item')
+            elif scope == 'benefits' and tuple(values) == tuple(h for h in BENEFIT_TEMPLATE_HEADERS if h != '权益项目'):
+                fields = tuple(f for f in BENEFIT_TEMPLATE_FIELDS if f != 'item')
             elif scope == 'benefits' and tuple(values) == PREVIOUS_BENEFIT_HEADERS:
                 fields = PREVIOUS_BENEFIT_FIELDS
             elif scope == 'benefits' and tuple(values) == LEGACY_BENEFIT_HEADERS:
@@ -187,13 +192,19 @@ def version_label(value):
 
 
 def merge_benefits(rows, incoming, allowed, display_names):
+    canonical = {}
+    for model in [*allowed, *(row['model'] for row in rows)]:
+        name = display_names.get(model, model)
+        canonical.setdefault(''.join(name.split()).casefold(), name)
+
     def display(model):
-        return display_names.get(model, model)
+        name = display_names.get(model, model)
+        return canonical.get(''.join(name.split()).casefold(), name)
 
     def benefit_scope(row):
         return display(row['model']), frozenset(version_names(row['version']))
 
-    allowed = {display(model) for model in allowed}
+    allowed = set(canonical.values())
     ids = {row['id']: row for row in rows}
     scopes = defaultdict(list)
     for row in rows:
@@ -204,6 +215,7 @@ def merge_benefits(rows, incoming, allowed, display_names):
     for i, candidate in incoming:
         if not any(value for key, value in candidate.items() if key != 'model'):
             continue  # Empty prefilled model row.
+        candidate = normalize_benefit_category(candidate)
         category = candidate.get('category')
         if category and category not in BENEFIT_CATEGORIES:
             raise ValueError(f'第 {i} 行权益分类「{category}」不在可选范围内')
@@ -230,6 +242,8 @@ def merge_benefits(rows, incoming, allowed, display_names):
                 matches = [row for row in matches if row['start'] == candidate['start']]
             if category:
                 matches = [row for row in matches if row.get('category') == category]
+            if candidate.get('item'):
+                matches = [row for row in matches if row.get('item') == candidate['item']]
             if candidate.get('name'):
                 matches = [row for row in matches if row.get('name') == candidate['name']]
             if len(matches) > 1:

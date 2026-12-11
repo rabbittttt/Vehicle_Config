@@ -28,11 +28,20 @@ const productProfiles = (() => {
     }
     return [...codes].map(code=>brand+' '+code);
   }
+  const modelKey = name => name.replace(/\s+/g,'').toLowerCase();
+  function benefitModelNames(known,data=draft,display=campaignEditor.displayName) {
+    const names=new Map();
+    for (const raw of [...known,...(data?.benefits || []).map(row=>row.model)]) {
+      const name=display(raw), key=modelKey(name);
+      if (!names.has(key)) names.set(key,name);
+    }
+    return [...names.values()];
+  }
   function namesFor(scope,data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
     let names=known.map(display);
     if (scope==='rivals') {
       names=[...names,...(data?.rivalSeries || []),...(data?.rivals || []).flatMap(r=>r.models)].flatMap(seriesMembers);
-    }
+    } else names=benefitModelNames(known,data,display);
     // Order Analysis's full model selector sorts by brand and compact subject name.
     const rows=[...new Set(names)].map(name=>{
       const key=name.replace(/\s+/g,'').replace(/\u2011/g,'-');
@@ -53,6 +62,15 @@ const productProfiles = (() => {
     if (isProfileView()) renderKeepingScroll(); else flags();
   }
   async function load() { accept(await api('profiles/state')); }
+  async function refreshBenefits() {
+    const latest=await api('profiles/state');
+    if (!state || (!dirty() && latest.revision!==state.revision)) {
+      accept(latest);
+    } else if (!same(latest.benefitImportErrors,state.benefitImportErrors)) {
+      state={...state,benefitImportErrors:latest.benefitImportErrors};
+      renderKeepingScroll();
+    }
+  }
   function change(key, rows) {
     replace({...draft,[key]:rows});
   }
@@ -122,11 +140,16 @@ const productProfiles = (() => {
     return versionsOf(row).join('、') || '全部版本';
   }
   function recordLabel(key,row) {
-    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,row.category,benefitText(row)].filter(Boolean).join(' · ') : row.name;
+    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,row.category,row.item,benefitText(row)].filter(Boolean).join(' · ') : row.name;
   }
   function benefitGroups(data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
     const groups=new Map(namesFor('benefits',data,known,display).map(name=>[name,[]]));
-    for (const row of data.benefits) groups.get(display(row.model))?.push(row);
+    const byKey=new Map([...groups].map(([name,records])=>[modelKey(name),records]));
+    for (const row of data.benefits) byKey.get(modelKey(display(row.model))).push(row);
+    const rank=new Map(state.benefitCategories.map((category,index)=>[category,index]));
+    for (const records of groups.values()) {
+      records.sort((a,b)=>(rank.get(a.category) ?? rank.size)-(rank.get(b.category) ?? rank.size));
+    }
     return groups;
   }
   async function editBenefit(modelName,row) {
@@ -136,6 +159,7 @@ const productProfiles = (() => {
     const options=[...versions].map(v=>`<label><input type="checkbox" name="version" value="${esc(v)}" ${selected.includes(v)?'checked':''}>${esc(v)}</label>`).join('');
     const html=`<form class="form campaign-form"><label>适用车型<output>${esc(campaignEditor.displayName(modelName))}</output></label>
       <label><span id="benefit-category-label">权益分类</span><select name="category" aria-labelledby="benefit-category-label">${option('','未分类',row?.category || '')}${state.benefitCategories.map(c=>option(c,c,row?.category)).join('')}</select></label>
+      <label class="wide">权益项目<input name="item" maxlength="256" value="${esc(row?.item || '')}"></label>
       <fieldset class="wide benefit-versions"><legend>适用版本</legend><div>
       <label><input type="checkbox" name="allVersions" ${selected.length?'':'checked'}>全部版本</label>${options}</div></fieldset>
       <label class="wide">权益内容<textarea name="details" maxlength="4000" required>${esc(row?benefitText(row):'')}</textarea></label>
@@ -153,6 +177,8 @@ const productProfiles = (() => {
         details:row && !row.details && details===row.name ? '' : details};
       const category=values.get('category');
       if (category || row?.category) next.category=category;
+      const item=values.get('item').trim();
+      if (item || row?.item) next.item=item;
       change('benefits',row?draft.benefits.map(r=>r.id===row.id?next:r):[...draft.benefits,next]);
       if (!allDates && (start>onDate || end && end<onDate)) notice('权益已应用，可在「全部日期」查看');
     },'应用');
@@ -278,7 +304,7 @@ const productProfiles = (() => {
     const [start,end]=paginator(rows.length);
     $('#count').textContent=rows.length+' 个车系';
     const removable=new Set(draft.rivalSeries || []);
-    for (const series of namesFor('benefits').flatMap(seriesMembers)) removable.delete(series);
+    for (const series of campaignEditor.modelNames().map(campaignEditor.displayName).flatMap(seriesMembers)) removable.delete(series);
     const body=rows.slice(start,end).map(([m,names])=>{
       const tiles=`<div class="rival-tiles"${readonly?'':' aria-hidden="true"'}>${rivalTiles(names)}</div>`;
       const cell=readonly?tiles:`<div class="rival-cell">${tiles}<input type="text" data-rival-model="${esc(m)}" aria-label="${esc(m)}的竞品车型" placeholder="顿号或逗号分隔，如：竞品甲、竞品乙" value="${esc(names.join('、'))}"></div>`;
@@ -318,7 +344,7 @@ const productProfiles = (() => {
     const rivals=namesFor('rivals',data,known,display).filter(m=>!series.size || series.has(m))
       .map(m=>[m,[...(index.get(m)?.values() || [])].join('、')]);
     const benefits=[...benefitGroups(data,known,display)].filter(([name])=>!selected.size || selected.has(name))
-      .flatMap(([name,records])=>records.map(r=>({model:name,version:versionsOf(r).join('\n'),start:r.start,end:r.end,details:benefitText(r),category:r.category || '',id:r.id})));
+      .flatMap(([name,records])=>records.map(r=>({model:name,version:versionsOf(r).join('\n'),start:r.start,end:r.end,details:benefitText(r),category:r.category || '',item:r.item || '',id:r.id})));
     return {rivals,benefits};
   }
 
@@ -334,40 +360,41 @@ const productProfiles = (() => {
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
     const groups=[];
+    const errors=(state.benefitImportErrors || []).map(msg=>`<p class="error" role="alert">${esc(msg)}</p>`).join('');
     const nameMatches=campaignEditor.identitySearch(query);
     for (const [name,records] of benefitGroups()) {
       if (!active(name)) continue;
       const matchName=nameMatches(name);
       const visible=records.filter(r=>{
         if (!allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
-        return matchName || [r.details,r.name,r.category || '未分类',versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
+        return matchName || [r.details,r.name,r.category || '未分类',r.item,versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
       });
       if (matchName || visible.length) groups.push([name,visible]);
     }
     if (!groups.length) {
       const filtered=Boolean(query || brand || model || year);
-      $('#content').innerHTML=`<div class="empty"><strong>暂无符合条件的车型</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
+      $('#content').innerHTML=errors+`<div class="empty"><strong>暂无符合条件的车型</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
       return;
     }
     const [start,end]=paginator(groups.length);
     $('#count').textContent=groups.length+' 款车型';
-    const headers=['适用车型','权益分类','权益内容','适用版本','有效期'];
+    const headers=['适用车型','权益分类','权益项目','权益内容','适用版本','有效期'];
     if (!readonly) headers.push('操作');
     const body=groups.slice(start,end).map(([name,records])=>{
       const count=records.length || 1;
       const add=`<button class="link benefit-add" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
       return (records.length?records:[null]).map((r,i)=>{
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
-        const cells=r?`<td class="benefit-category">${esc(r.category || '未分类')}</td><td class="benefit-detail">${esc(benefitText(r))}</td>
+        const cells=r?`<td class="benefit-category">${esc(r.category || '未分类')}</td><td class="benefit-item">${esc(r.item || '')}</td><td class="benefit-detail">${esc(benefitText(r))}</td>
           <td class="benefit-version">${esc(versionLabel(r))}</td>
-          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="4"></td>';
+          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="5"></td>';
         const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
           <button class="link danger" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
         return '<tr>'+heading+cells+
           (readonly?'':'<td class="operation">'+controls+(i===0?add:'')+'</td>')+'</tr>';
       }).join('');
     });
-    $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
+    $('#content').innerHTML=errors+'<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
   }
   function handle(b) {
     if (!ready() || readonly || busy) return;
@@ -381,8 +408,8 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除',{danger:true});
   }
-  return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,save:()=>save(),conflictText,preparePublish,
-    namesFor,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
+  return {ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,refreshBenefits,save:()=>save(),conflictText,preparePublish,
+    namesFor,benefitModelNames,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     hasLocalFilter:()=>Boolean(rivalSeries),resetLocalFilters:()=>{rivalSeries='';},
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};
@@ -469,7 +496,8 @@ const scheduleExcel = (() => {
     };
     const choices=key=>{
       const {data,known,display}=editions[key];
-      return productProfiles.filterNames(known,data,display).map(name=>
+      const names=productProfiles.benefitModelNames(known,data,display);
+      return productProfiles.filterNames(names,data,display).map(name=>
         `<label><input type="checkbox" name="models" value="${esc(name)}">${esc(name)}</label>`).join('');
     };
     const options=choices('editor');

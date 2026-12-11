@@ -110,7 +110,7 @@ class CampaignApiTests(unittest.TestCase):
         model = '问界 M9 2026款'
         book.active.append([model,'首销','高配'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
-        book['购车权益'].append([model,'随车礼包','购车礼','','2026-12-01'])
+        book['购车权益'].append([model,'明补','随车礼包','购车礼','','2026-12-01'])
         raw = BytesIO()
         book.save(raw)
         book.close()

@@ -11,8 +11,12 @@ from catalog import Conflict, now
 from campaign_merge import MergeConflict
 
 EMPTY = {'benefits': [], 'rivals': []}
-BENEFIT_CATEGORIES = ('选配金', '定向选配优惠', '尾款减免', 'ADS标准补贴', '随车礼包', '积分赠送',
-                      '未提车补贴', '现车优惠', '交付激励', '展车优惠', '增换购补贴', '精英大客户')
+BENEFIT_CATEGORIES = ('明补', '暗补', '其他权益')
+_OLD_CATEGORIES = {
+    '选配金':'明补', '定向选配优惠':'明补', '尾款减免':'明补', 'ADS标准补贴':'明补',
+    '随车礼包':'明补', '积分赠送':'明补', '未提车补贴':'暗补', '现车优惠':'暗补',
+    '交付激励':'暗补', '展车优惠':'暗补', '增换购补贴':'暗补', '精英大客户':'暗补',
+}
 LOCK_WORKBOOK = '鸿蒙智行锁单选配比例分析.xlsx'
 FIELDS = {
     'benefits': ('model', 'version', 'start', 'end', 'details'),
@@ -84,8 +88,15 @@ def series_members(value):
     return tuple(f'{brand} {code}' for code in codes)
 
 
+def normalize_benefit_category(row):
+    category = row.get('category')
+    if isinstance(category, str) and category in _OLD_CATEGORIES:
+        return {**row, 'category': _OLD_CATEGORIES[category], 'item':row.get('item') or category}
+    return row
+
+
 def series_profiles(data):
-    return {**data, 'rivals': [
+    return {**data, 'benefits':[normalize_benefit_category(row) for row in data['benefits']], 'rivals': [
         {**row, 'models': list(dict.fromkeys(series for name in row['models'] for series in series_members(name)))}
         for row in data['rivals']
     ]}
@@ -126,7 +137,8 @@ def validate(data):
             if table == 'rivals':
                 keys.add('models')
             else:
-                keys.update(row.keys() & {'name','category'})
+                row = normalize_benefit_category(row)
+                keys.update(row.keys() & {'name','category','item'})
             if row.keys() != keys:
                 raise ValueError('资料字段不完整')
             for field in keys - {'models'}:
@@ -172,7 +184,7 @@ def validate(data):
                         raise ValueError('指导价须为非负数字') from None
                     if not price.is_finite() or price < 0:
                         raise ValueError('指导价须为非负数字')
-    return data
+    return {**data, 'benefits':[normalize_benefit_category(row) for row in data['benefits']]}
 
 
 def state(db):
@@ -205,11 +217,14 @@ def history_changes(connect, ident):
         yield ['竞品车型', series, '新增', '车系', None, series]
     for series in sorted(old_series - new_series):
         yield ['竞品车型', series, '移除', '车系', series, None]
-    labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容','category':'权益分类',
+    labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容','category':'权益分类','item':'权益项目',
               'name':'名称','models':'关联车型','price':'指导价'}
     for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
         old = {r['id']:r for r in before[table]}
         new = {r['id']:r for r in after[table]}
+        if table == 'benefits':
+            old = {key:normalize_benefit_category(row) for key,row in old.items()}
+            new = {key:normalize_benefit_category(row) for key,row in new.items()}
         for key in dict.fromkeys([*new,*old]):
             a, b = old.get(key, {}), new.get(key, {})
             if a == b:
@@ -231,7 +246,7 @@ def _merge_draft(base, current, local, resolutions):
     if not isinstance(resolutions, dict):
         raise ValueError('冲突处理选择无效')
     conflicts = []
-    labels = {'model':'适用车型','version':'适用版本','category':'权益分类','details':'权益内容',
+    labels = {'model':'适用车型','version':'适用版本','category':'权益分类','item':'权益项目','details':'权益内容',
               'name':'名称','start':'生效日期','end':'结束日期','models':'关联车型','price':'指导价'}
 
     def choose(field, before, remote, mine):
@@ -312,10 +327,10 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
         data['rivalSeries'] = current['draft']['rivalSeries']
     elif data.get('rivalSeries') == []:
         del data['rivalSeries']
-    # Older editors may omit the category when sending an existing record.
-    categories = {r['id']:r['category'] for r in current['draft']['benefits'] if r.get('category')}
-    data = {**data, 'benefits':[dict(r,category=categories[r['id']]) if 'category' not in r and r['id'] in categories
-                                 else r for r in data['benefits']]}
+    # Older editors do not send fields introduced after their view loaded.
+    previous = {r['id']:{k:r[k] for k in ('category','item') if k in r}
+                for r in current['draft']['benefits']}
+    data = {**data, 'benefits':[{**previous.get(r['id'],{}),**r} for r in data['benefits']]}
     if data != current['draft'] or (publish and data != current['published']):
         db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
                    ('发布' if publish else '保存草稿', actor, now(), json.dumps(data, ensure_ascii=False)))

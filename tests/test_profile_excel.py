@@ -98,16 +98,16 @@ class ProfileExcelTests(TestCase):
         data = {'benefits':[item],'rivals':[]}
         file = {'raw':workbook('benefits',[item])}
         self.assertEqual(preview('benefits',file,data,['车甲'])['changes'],[])
-        other = dict(item,id='',category='现车优惠')
+        other = dict(item,id='',category='暗补',item='现车优惠')
         imported = preview('benefits',{'raw':workbook('benefits',[other])},data,['车甲'])
-        self.assertEqual([row['category'] for row in imported['rows']],['随车礼包','现车优惠'])
+        self.assertEqual([(row['category'],row['item']) for row in imported['rows']],[('明补','随车礼包'),('暗补','现车优惠')])
         with self.assertRaisesRegex(ValueError,'第 2 行权益分类'):
             preview('benefits',{'raw':workbook('benefits',[dict(other,category='错误')])},data,['车甲'])
         old = legacy_file('购车权益',['车型','适用版本','生效日期','结束日期','权益内容','编号'],
                           [['车甲','','','','更新内容','a']])
-        self.assertEqual(preview('benefits',old,data,['车甲'])['rows'],[dict(item,details='更新内容')])
+        self.assertEqual(preview('benefits',old,data,['车甲'])['rows'],[dict(item,details='更新内容',category='明补',item='随车礼包')])
         book = load_workbook(BytesIO(file['raw']))
-        self.assertIn('ADS标准补贴',book.active.data_validations.dataValidation[0].formula1)
+        self.assertEqual(book.active.data_validations.dataValidation[0].formula1,'"明补,暗补,其他权益"')
         book.close()
 
     def test_benefit_version_set_matches_without_id_and_can_be_reset(self):
@@ -122,6 +122,22 @@ class ProfileExcelTests(TestCase):
         self.assertEqual(imported(multi, '全部版本', 'old')['rows'], [{**row,'version':''}])
         with self.assertRaisesRegex(ValueError, '全部版本和具体版本'):
             imported(multi, '全部版本\nPro', 'old')
+
+    def test_same_category_items_and_unscheduled_models_round_trip(self):
+        model = '享界 S9 2026款'
+        rows = [dict(model=model, id=f'b{i}', version='D5M', start='2026-12-01', end='',
+                     category='其他权益', item=item, details=details)
+                for i,(item,details) in enumerate([('金融权益','方案一\n方案二'), ('用户运营','积分奖励')])]
+        data = {'benefits':rows, 'rivals':[]}
+        file = {'raw':workbook('benefits',rows)}
+        self.assertEqual(category_preview(empty_workbook(),file,data,{'benefits':[]})['profiles']['benefits']['changes'],[])
+        candidate = {**rows[0],'model':'享界S9 2026款','id':'','details':'方案三'}
+        previewed = preview('benefits',{'raw':workbook('benefits',[candidate])},data,[])
+        self.assertEqual(previewed['rows'],[{**rows[0],'details':'方案三'},rows[1]])
+        previous = legacy_file('购车权益', ['适用车型','权益分类','权益内容','适用版本','生效日期','结束日期'],
+                               [[model,'选配金','历史补贴','D5M','2026-12-01','']])
+        last = preview('benefits',previous,data,[])['rows'][-1]
+        self.assertEqual((last['category'],last['item']),('明补','选配金'))
 
     def test_legacy_model_header_adds_to_same_named_series_but_new_header_can_replace(self):
         existing = {'benefits':[], 'rivals': [
@@ -213,7 +229,7 @@ class ProfileExcelTests(TestCase):
         raw = workbook('benefits', [['已有车型','','','','',''], ['甲','','','','免费充电','']])
         with BytesIO(raw) as stream:
             book = load_workbook(stream, read_only=True)
-            self.assertEqual(next(book.active.values), ('车型','适用版本','生效日期','结束日期','权益内容','权益分类','编号'))
+            self.assertEqual(next(book.active.values), ('车型','适用版本','生效日期','结束日期','权益内容','权益分类','权益项目','编号'))
             book.close()
         empty = {'benefits': [], 'rivals': []}
         result = preview('benefits', {'raw': raw}, empty, ['甲','已有车型'])

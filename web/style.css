@@ -872,7 +872,7 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   white-space:normal; overflow-wrap:anywhere;
 }
 .profile-table tbody :is(th,td) { padding-block:5px; }
-.profile-table .benefit-detail { white-space:pre-line; overflow-wrap:anywhere; }
+.profile-table :is(.benefit-item,.benefit-detail) { white-space:pre-line; overflow-wrap:anywhere; }
 .profile-table .operation { width:1%; min-width:0; }
 .benefit-record-actions { display:inline-flex; }
 @media (min-width:701px) {
@@ -910,7 +910,7 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   .profile-table tbody + tbody { border-top:1px solid var(--border); }
   .profile-table tbody tr {
     display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
-    grid-template-areas:"model add" "category category" "detail detail" "version version" "period period" "tools tools";
+    grid-template-areas:"model add" "category category" "item item" "detail detail" "version version" "period period" "tools tools";
     padding:2px 12px;
   }
   .profile-table tbody tr + tr { border-top:1px dashed var(--border); padding-top:8px; }
@@ -918,6 +918,8 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   .profile-table tbody th { grid-area:model; padding-block:8px; font-weight:600; }
   .profile-table .benefit-blank { display:none; }
   .profile-table .benefit-category { grid-area:category; color:var(--muted); font-size:var(--type-note); }
+  .profile-table .benefit-item { grid-area:item; font-weight:600; }
+  .profile-table .benefit-item:empty { display:none; }
   .profile-table .benefit-detail { grid-area:detail; padding-bottom:4px; }
   .profile-table .benefit-version, .profile-table .benefit-period { color:var(--muted); font-size:var(--type-note); }
   .profile-table .benefit-version { grid-area:version; }

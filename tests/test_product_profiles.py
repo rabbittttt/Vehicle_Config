@@ -76,12 +76,18 @@ class ProductProfilesTests(unittest.TestCase):
             store = CampaignStore(directory)
             row = dict(id='b',model='车型甲',version='',start='2026-12-04',end='',details='购车礼包')
             classified = {**row,'category':'随车礼包'}
-            save(store.connect,{'benefits':[classified],'rivals':[]},0,'甲',True)
+            legacy = json.dumps({'benefits':[classified],'rivals':[]},ensure_ascii=False)
+            with closing(store.connect()) as db, db:
+                db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
+                           ('发布','甲','2026-12-04',legacy))
             result = save(store.connect,{'benefits':[row],'rivals':[]},1,'旧页面',False)
-            self.assertEqual(result['draft']['benefits'],[classified])
+            self.assertEqual(result['draft']['benefits'],[{**row,'category':'明补','item':'随车礼包'}])
+            self.assertEqual(result['revision'],1)
+            with closing(store.connect()) as db:
+                self.assertEqual(db.execute('SELECT data FROM profile_versions WHERE id=1').fetchone()[0],legacy)
             cleared = save(store.connect,{'benefits':[{**row,'category':''}],'rivals':[]},1,'甲',False)
             self.assertEqual(list(history_changes(store.connect,cleared['revision']))[0][-3:],
-                             ['权益分类','随车礼包',''])
+                             ['权益分类','明补',''])
 
     def test_invalid_manual_series_are_rejected_without_writing(self):
         with TemporaryDirectory() as directory:

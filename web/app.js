@@ -175,6 +175,7 @@ function renderKeepingScroll() {
 function allProductNames() {
   const names=campaignEditor.modelNames();
   if (view==='rivals') return productProfiles.filterNames(names);
+  if (view==='benefits') return productProfiles.benefitModelNames(names);
   if (isRuleView()) names.push(...orderRules.modelNames());
   return [...new Set(names.map(campaignEditor.displayName))];
 }
@@ -232,10 +233,10 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   notice();
   render();
   revealView();
-  if(view==='benefits' && !readonly && !orderRules.ready()) return run(async()=>{
-    if (!productProfiles.ready()) await productProfiles.load();
-    await orderRules.load(); render();
-  },'正在读取适用版本…');
+  if(view==='benefits') return run(async()=>{
+    await productProfiles.refreshBenefits();
+    if (!readonly && !orderRules.ready()) await orderRules.load();
+  },'正在读取购车权益…');
   if(tab!=='history' && !activeEditor().ready())run(activeEditor().load,'正在读取数据…');
 }
 function updateScrollHints(row) {

@@ -8,6 +8,7 @@ from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
 import profile_excel
 import product_profiles
+from benefit_sync import BenefitSync
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
@@ -53,7 +54,7 @@ def import_preview(body, draft, preview, validate, conflict_message):
             raise ValueError(errors[0])
     return {**preview(base, body.get('files')), 'revision': draft['revision']}
 
-def order_reports_directory(data_dir):
+def shared_directory(data_dir):
     if os.environ.get('SHARED_DATA_ROOT'):
         shared = ROOT/os.environ['SHARED_DATA_ROOT']
     elif os.environ.get('PLANHUB_DATA_ROOT'):
@@ -64,7 +65,11 @@ def order_reports_directory(data_dir):
         shared = data_dir.parent
     else:
         shared = ROOT.parent/'工作台数据'/'shared'
-    return shared/'订单汇总'
+    return shared
+
+
+def order_reports_directory(data_dir):
+    return shared_directory(data_dir)/'订单汇总'
 
 
 def lock_workbook_path(data_dir):
@@ -88,7 +93,7 @@ def requested_stage_keys(body):
     return {tuple(pair) for pair in pairs}
 
 
-def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None):
+def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None):
     token=secrets.token_urlsafe(32)
     order_key=secrets.token_bytes(32)
 
@@ -103,6 +108,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
         return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
     rules=rules or RuleStore(root)
     campaigns=CampaignStore(root,display_names=rules.published_display_names)
+    benefits=BenefitSync(benefit_directory,campaigns.connect) if benefit_directory is not None and not readonly else None
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,obj,kind='application/json; charset=utf-8'):
             raw=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
@@ -145,7 +151,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                                            'canWrite':not readonly and (not proxy_secret or bool(identity))})
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(root,path_sources or {}))
-                if path=='/api/profiles/state':return self.send(200,product_profiles.read(campaigns.connect))
+                if path=='/api/profiles/state':
+                    errors=benefits.scan() if benefits else []
+                    return self.send(200,{**product_profiles.read(campaigns.connect),'benefitImportErrors':errors})
                 if path=='/api/profiles/benefit-versions':
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
                     source = lock_workbook_path(root)
@@ -334,9 +342,14 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'保存或读取失败，请检查服务日志并核对当前数据状态'})
     class Server(ThreadingHTTPServer):
         def server_close(self):
+            if benefits:
+                benefits.close()
             super().server_close()
             rules.db.close()
-    return Server((host,port),Handler)
+    server=Server((host,port),Handler)
+    if benefits:
+        benefits.start()
+    return server
 
 def runtime_info(directory,sources):
     root=Path(directory).resolve()
@@ -381,7 +394,8 @@ def main():
     else:
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
+    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources,
+                                           benefit_directory=shared_directory(root)/'权益')
     try:
         print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
         server.serve_forever()

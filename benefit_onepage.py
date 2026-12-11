@@ -1,0 +1,247 @@
+"""Read the model-by-benefit matrix in an 权益一页纸 workbook."""
+from collections import defaultdict
+from datetime import date
+from itertools import groupby
+import re
+import unicodedata
+from xml.etree.ElementTree import iterparse
+
+from openpyxl.utils import get_column_letter, range_boundaries
+
+from xlsx_input import WorkbookBatch
+
+
+GROUPS = ('明补', '暗补', '其他权益')
+HEADERS = {'品牌', '车型', '代际名', '主激光雷达', '版本', '活动周期'}
+MAX_ROWS, MAX_COLS, MAX_CELLS = 1000, 1024, 1_000_000
+EMPTY = {'', '/', '／', '—', '-'}
+
+
+def _date_pattern(prefix):
+    return (rf'(?:(?P<{prefix}y>\d{{4}})[年./-])?'
+            rf'(?P<{prefix}m>\d{{1,2}})[月./-](?P<{prefix}d>\d{{1,2}})日?'
+            r'(?:\s*\d{1,2}(?:[时点](?:\d{1,2}分?)?|:\d{2}(?::\d{2})?))?')
+
+
+PERIOD = re.compile(r'(?<!\d)' + _date_pattern('s') + r'\s*(?:至|到|[-~—–－]+)\s*'
+                    + _date_pattern('e') + r'(?!\d)')
+
+
+def _match_period(text):
+    matches = list(PERIOD.finditer(unicodedata.normalize('NFKC', text)))
+    if len(matches) > 1:
+        raise ValueError(f'包含多个活动周期：{text}')
+    return matches[0] if matches else None
+
+
+def filename_period_key(filename):
+    """Ignore edition numbers and copy suffixes when dating yearless periods."""
+    match = _match_period(filename)
+    if not match:
+        return ''
+    return ':'.join(str(int(part)) if part else '' for part in match.groups())
+
+
+def _period(text, reference_date):
+    match = _match_period(text)
+    if not match:
+        return None
+    sy, ey = (int(match[k]) if match[k] else None for k in ('sy', 'ey'))
+    sm, sd, em, ed = (int(match[k]) for k in ('sm', 'sd', 'em', 'ed'))
+    rollover = (em, ed) < (sm, sd)
+    if sy or ey:
+        years = [sy if sy else ey - rollover]
+    else:
+        years = range(reference_date.year - 1, reference_date.year + 2)
+    choices = []
+    for year in years:
+        try:
+            start, end = date(year, sm, sd), date(ey or year + rollover, em, ed)
+        except ValueError:
+            continue
+        if start <= end:
+            distance = max((start - reference_date).days, (reference_date - end).days, 0)
+            choices.append((distance, start, end))
+    if not choices:
+        raise ValueError(f'活动周期日期无效：{text}')
+    _, start, end = min(choices)
+    return start.isoformat(), end.isoformat()
+
+
+def _text(value):
+    return '' if value is None else str(value).strip()
+
+
+def _compact(text):
+    return ''.join(text.split())
+
+
+def _model(brand, series, generation):
+    generation = ' '.join(generation.split())
+    series = ' '.join(series.split())
+    if not generation:
+        raise ValueError('缺少代际名')
+    if brand and generation.startswith(brand):
+        generation = generation[len(brand):].strip()
+    if brand and series.startswith(brand):
+        series = series[len(brand):].strip()
+    if series and _compact(series).casefold() not in _compact(generation).casefold():
+        generation = f'{series} {generation}'
+    return ' '.join(filter(None, (brand, generation)))
+
+
+def _version(radar, version, generation):
+    # Repeated generation names are descriptive. Other radar/trim headings
+    # distinguish columns even when the 版本 cell reads "All".
+    labels = []
+    for part in (radar, version):
+        part = ' '.join(part.split())
+        if (part in EMPTY or part.casefold() in {'all', '全部', '全系', '全部版本'}
+                or _compact(part) == _compact(generation) or part in labels):
+            continue
+        labels.append(part)
+    return ' · '.join(labels)
+
+
+def _worksheet(sheet, cached, batch):
+    """Keep formula caches and fill only cells covered by real Excel merges."""
+    values = {}
+    errors = set()
+    for row, (cells, cached_cells) in enumerate(
+            batch.worksheet_value_rows(sheet, cached, MAX_ROWS, MAX_COLS, MAX_CELLS), 1):
+        for col, (cell, cache) in enumerate(zip(cells, cached_cells), 1):
+            if cell.value is None:
+                continue
+            value = cache.value if cell.data_type == 'f' else cell.value
+            if cache.data_type == 'e' or cell.data_type == 'e' or value is None:
+                errors.add((row, col))
+            values[row, col] = _text(value)
+
+    # Read-only worksheets omit merge metadata from their cell iterator.
+    # A full editable open would materialize formatted, otherwise empty cells.
+    merged_cells = 0
+    with sheet._get_source() as src:
+        for _, node in iterparse(src):
+            if node.tag.endswith('}mergeCell'):
+                left, top, right, bottom = range_boundaries(node.attrib['ref'])
+                key = (top, left)
+                if key in values:
+                    merged_cells += (right-left+1) * (bottom-top+1)
+                    if bottom > MAX_ROWS or right > MAX_COLS or merged_cells > MAX_CELLS:
+                        raise ValueError(f'{sheet.title} 合并单元格范围过大')
+                    for r in range(top, bottom+1):
+                        for c in range(left, right+1):
+                            values[r, c] = values[key]
+                            if key in errors:
+                                errors.add((r, c))
+            node.clear()
+    return values, errors
+
+
+def _parse_sheet(sheet, cached, batch, filename, reference_date):
+    values, errors = _worksheet(sheet, cached, batch)
+    header = {}
+    body = []
+    for (r, c), text in sorted(values.items()):
+        if c != 1:
+            continue
+        title = _compact(text)
+        group = next((name for name in GROUPS if title == name or
+                      title.startswith((name + '（', name + '('))), None)
+        if group:
+            body.append((r, group))
+        elif not body and title in HEADERS:
+            if title in header:
+                raise ValueError(f'{sheet.title} 第 {r} 行重复表头「{title}」')
+            header[title] = r
+    if '代际名' not in header and not body:
+        return []
+    if '代际名' not in header or not body:
+        raise ValueError(f'{sheet.title} 缺少代际名或首列权益分类')
+    if errors:
+        r, c = min(errors)
+        raise ValueError(f'{sheet.title} {get_column_letter(c)}{r} 含错误值或公式缺少结果，请在 Excel 重算并保存')
+    group_rows = dict(body)
+    last_col = max(c for _, c in values)
+    for r in range(body[0][0], max(r for r, c in values)+1):
+        if r not in group_rows and values.get((r,2)) and any(
+                values.get((r,c), '') not in EMPTY for c in range(3, last_col+1)):
+            raise ValueError(f'{sheet.title} 第 {r} 行首列权益分类无法识别')
+
+    # A workbook with missing per-brand dates can still anchor a yearless
+    # filename to an explicit year on another column of the same sheet.
+    period_row = header.get('活动周期')
+    file_anchor = reference_date
+    hints = [filename, *dict.fromkeys(v for (r,c),v in values.items() if r == period_row and c > 2)]
+    for text in hints:
+        match = _match_period(text)
+        if match and (match['sy'] or match['ey']):
+            file_anchor = date.fromisoformat(_period(text, reference_date)[0])
+            break
+    result = []
+    for col in range(3, last_col+1):
+        entries = [(r, group, values[(r, col)]) for r,group in body
+                   if values.get((r, col), '') not in EMPTY]
+        if not entries:
+            continue
+        meta = {field:values.get((r, col), '') for field,r in header.items()}
+        location = f'{sheet.title} 第 {get_column_letter(col)} 列'
+        try:
+            model = _model(meta.get('品牌',''), meta.get('车型',''), meta['代际名'])
+            raw_period = meta.get('活动周期', '')
+            if raw_period not in EMPTY:
+                period = _period(raw_period, file_anchor)
+                if period is None:
+                    raise ValueError(f'活动周期无法识别：{raw_period}')
+            else:
+                period = _period(filename, file_anchor)
+            if period is None:
+                raise ValueError('表内与文件名均缺少有效的活动周期')
+        except ValueError as exc:
+            raise ValueError(f'{location}：{exc}') from exc
+        version = _version(meta.get('主激光雷达',''), meta.get('版本',''), meta['代际名'])
+        for r, category, details in entries:
+            item = values.get((r, 2), '')
+            coordinate = f'{sheet.title}!{get_column_letter(col)}{r}'
+            if item in EMPTY:
+                raise ValueError(f'{coordinate} 缺少第二列权益项目')
+            result.append((coordinate, dict(model=model, version=version, start=period[0], end=period[1],
+                                            category=category, item=item, details=details)))
+    return result
+
+
+def parse_onepage(content, *, filename, reference_date):
+    """Return dated benefit records. reference_date is the source file's date."""
+    batch = WorkbookBatch([{}])
+    book, cached = batch.open_selected(content, select_sheets=lambda names: names)
+    groups = defaultdict(list)
+    try:
+        for sheet in book.worksheets:
+            if sheet.sheet_state != 'visible':
+                continue
+            titles = {_compact(_text(row[0])) for row in sheet.iter_rows(
+                min_col=1, max_col=1, max_row=64, values_only=True)}
+            if '代际名' not in titles and not {'品牌','车型'} <= titles:
+                continue
+            for coordinate, row in _parse_sheet(sheet, cached[sheet.title], batch, filename, reference_date):
+                key = (row['model'], row['version'], row['category'], row['item'])
+                groups[key].append((coordinate, row))
+    finally:
+        book.close()
+        cached.close()
+    if not groups:
+        raise ValueError('权益一页纸中没有可导入的权益，请核对表头、权益分类和内容')
+    result = []
+    for entries in groups.values():
+        previous = None
+        entries.sort(key=lambda entry: (entry[1]['start'], entry[1]['end']))
+        for _, block in groupby(entries, key=lambda entry: (entry[1]['start'], entry[1]['end'])):
+            coordinate, row = next(block)
+            for other, duplicate in block:
+                if duplicate['details'] != row['details']:
+                    raise ValueError(f'{coordinate} 与 {other} 同一车型、版本、项目及周期的权益内容冲突')
+            if previous and row['start'] <= previous[1]['end']:
+                raise ValueError(f'{previous[0]} 与 {coordinate} 同一车型、版本及项目的活动周期重叠')
+            result.append(row)
+            previous = coordinate, row
+    return result

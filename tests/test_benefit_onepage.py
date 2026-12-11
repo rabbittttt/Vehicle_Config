@@ -1,0 +1,103 @@
+from datetime import date
+from io import BytesIO
+import unittest
+
+from openpyxl import Workbook
+
+from benefit_onepage import filename_period_key, parse_onepage
+
+
+class OnepageTests(unittest.TestCase):
+    def workbook(self):
+        book = Workbook()
+        book.active.title = '说明'
+        book.active['A1'] = '工作簿说明'
+        sheet = book.create_sheet('权益')
+        for row in [
+            ['品牌', None, '问界', None, '智界'],
+            ['车型', None, 'M9', None, 'R7'],
+            ['代际名', None, 'M9 2026款', None, 'R7 2027款'],
+            ['主激光雷达', None, 'D5M', 'D3P', None],
+            ['版本', None, 'ALL', 'Max', '全部版本'],
+            ['活动周期', None, '2026年12月1日00时—2027年1月4日24时'],
+            ['明补\n（VMALL）\n下单即体现', '选配金', '权益甲\n含适用条件', None, '/'],
+            [None, '尾款减免', 0, None, '无额外条件'],
+            ['暗补\n(HIMA助手)', '现车优惠（库存车）', '/', '权益乙'],
+            ['其他权益（不在订单里体现）', '金融权益', '权益丙'],
+        ]:
+            sheet.append(row)
+        for area in ('C1:D1', 'C2:D2', 'C3:D3', 'C6:E6', 'A7:A8', 'C7:D7', 'C10:E10'):
+            sheet.merge_cells(area)
+        return book, sheet
+
+    def parse(self, book, filename='样例权益一页纸.xlsx', reference_date=date(2030, 4, 30)):
+        data = BytesIO()
+        book.save(data)
+        book.close()
+        return parse_onepage(data.getvalue(), filename=filename, reference_date=reference_date)
+
+    def test_model_scopes_categories_and_merged_content(self):
+        book, _ = self.workbook()
+        rows = self.parse(book)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({r['category'] for r in rows}, {'明补','暗补','其他权益'})
+        self.assertEqual({(r['start'],r['end']) for r in rows}, {('2026-12-01','2027-01-04')})
+        selected = [r for r in rows if r['item'] == '选配金']
+        self.assertEqual({r['version'] for r in selected}, {'D5M','D3P · Max'})
+        self.assertEqual({r['model'] for r in selected}, {'问界 M9 2026款'})
+        self.assertEqual({r['details'] for r in selected}, {'权益甲\n含适用条件'})
+        self.assertEqual([r['details'] for r in rows if r['version']=='D5M' and r['item']=='尾款减免'], ['0'])
+        self.assertEqual({r['version'] for r in rows if r['model'] == '智界 R7 2027款'}, {''})
+
+    def test_date_precedence_and_filename_fallback(self):
+        book, sheet = self.workbook()
+        sheet.unmerge_cells('C6:E6')
+        rows = self.parse(book, '样例 权益一页纸12.1-1.4 修订2.xlsx', date(2030, 1, 1))
+        self.assertEqual({(r['start'],r['end']) for r in rows}, {('2026-12-01','2027-01-04')})
+        book, sheet = self.workbook()
+        sheet['C6'] = None
+        rows = self.parse(book, '样例 权益一页纸12.1-1.4 修订2.xlsx', date(2027, 1, 1))
+        self.assertEqual({(r['start'],r['end']) for r in rows}, {('2026-12-01','2027-01-04')})
+        book, sheet = self.workbook()
+        sheet.unmerge_cells('C6:E6')
+        sheet['D6'] = '2027-03-01 至 2027-04-03'
+        rows = self.parse(book, '样例权益一页纸12.1-1.4.xlsx')
+        self.assertEqual({(r['start'],r['end']) for r in rows if r['version']=='D3P · Max'},
+                         {('2027-03-01','2027-04-03')})
+        self.assertEqual(filename_period_key('权益一页纸12.1-1.4修订1.xlsx'),
+                         filename_period_key('新版权益一页纸 12月01日 至 1月04日.xlsx'))
+
+    def test_filename_year_determines_yearless_cell_when_copying_archive(self):
+        book, sheet = self.workbook()
+        sheet.unmerge_cells('C6:E6')
+        sheet['C6'] = '12月1日-1月4日'
+        sheet['D6'] = '2023年12月1日 至 2024年1月4日'
+        rows = self.parse(book, '权益一页纸 2024.12.1-2025.1.4.xlsx', date(2026,12,3))
+        self.assertEqual({(r['start'], r['end']) for r in rows if r['version'] != 'D3P · Max'},
+                         {('2024-12-01','2025-01-04')})
+        self.assertEqual({(r['start'], r['end']) for r in rows if r['version'] == 'D3P · Max'},
+                         {('2023-12-01','2024-01-04')})
+
+    def test_duplicate_identity_and_invalid_period(self):
+        book, sheet = self.workbook()
+        sheet['D4'], sheet['D5'] = 'D5M', 'ALL'
+        sheet['D8'] = '同一适用条件下的不同内容'
+        with self.assertRaisesRegex(ValueError, 'C8.*D8.*冲突'):
+            self.parse(book)
+        book, sheet = self.workbook()
+        sheet['C6'] = '2026年2月30日—2026年3月2日'
+        with self.assertRaisesRegex(ValueError, '活动周期日期无效'):
+            self.parse(book, '权益一页纸12.1-1.4.xlsx')
+
+    def test_no_undated_or_empty_import(self):
+        book, sheet = self.workbook()
+        sheet['C6'] = None
+        with self.assertRaisesRegex(ValueError, '缺少有效的活动周期'):
+            self.parse(book)
+        book, sheet = self.workbook()
+        for row in sheet.iter_rows(min_row=7, min_col=3):
+            for cell in row:
+                if cell.value is not None:
+                    cell.value = '/'
+        with self.assertRaisesRegex(ValueError, '没有可导入的权益'):
+            self.parse(book)
