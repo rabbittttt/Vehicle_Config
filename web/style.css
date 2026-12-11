@@ -941,3 +941,30 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
     ::-webkit-scrollbar-thumb:hover { background: var(--scrollbar-hover); }
   }
 }
+
+/* Give the work area the vertical space. The title bar keeps its height. */
+main { padding-block: 8px; }
+.view-toolbar { padding: 2px 12px; }
+.view-tabs { padding-block: 2px; }
+.view-tabs button { min-height: 34px; padding: 6px 12px; }
+#report-priority { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.results-summary { padding-block: 3px; }
+.pagination button { min-height: 28px; padding-block: 2px; }
+footer { padding-block: 6px; }
+@media (max-width: 700px) {
+  main { padding-block: 6px calc(6px + env(safe-area-inset-bottom)); }
+  .view-toolbar { padding: 2px 6px; }
+  .view-tabs button { min-height: 44px; padding: 6px 10px; }
+  .results-summary { padding-block: 0; }
+  .pagination button { min-height: 44px; }
+  footer {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center;
+    gap: 2px 8px; padding: 4px 12px max(6px, env(safe-area-inset-bottom));
+  }
+  footer > div:first-child { display: contents; }
+  #status { grid-area: 1 / 1 / 2 / -1; }
+  #notice, footer #error-notice { grid-area: 2 / 1 / 3 / -1; }
+  #error-detail { grid-area: 2 / 2; justify-self: end; min-height: 32px; }
+  .undo-actions { grid-area: 3 / 1; }
+  footer > .save-actions { grid-area: 3 / 2; width: auto; flex-wrap: nowrap; justify-content: flex-end; }
+}
