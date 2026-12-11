@@ -10,7 +10,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
-from stage_workbook import BACKFILLED, SUMMARY_FIELDS, apply_edits, empty_workbook, export_workbook
+from stage_workbook import (BACKFILLED, SUMMARY_FIELDS, apply_edits, empty_workbook)
+from tests.workbook_fixture import seed_saved_workbook, export_workbook
 
 
 def confirm(page):
@@ -82,22 +83,6 @@ def legacy_file(model):
     book.save(output)
     book.close()
     return output.getvalue()
-
-
-def legacy_preview(page):
-    page.locator('#data-tools').click()
-    with page.expect_file_chooser() as event:
-        page.get_by_role('button', name='导入小订首销旧表').click()
-    event.value.set_files({'name': '迁入验收.xlsx',
-                           'mimeType': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                           'buffer': legacy_file('替换车型')})
-    expect(page.get_by_role('heading', name='旧表导入预览')).to_be_visible()
-    expect(page.get_by_role('columnheader', name='导入后记录数')).to_be_visible()
-    expect(page.locator('#dialog-body tbody tr td:first-child')).to_have_text([
-        '阶段汇总', '小订进度', '小订期退订进度', '小转大进度', '直接大定进度', '首销期退订进度',
-    ])
-    expect(page.locator('#dialog-body')).to_contain_text('移出车型阶段')
-    expect(page.locator('#confirm')).to_have_text('替换草稿')
 
 
 def download(page):
@@ -327,27 +312,15 @@ def check_rule_context(page):
     page.locator('[data-rule-action=edit]').click()
     page.locator('[name=target]').fill('保留未保存的脚本编辑')
     confirm(page)
-    legacy_preview(page)
-    page.locator('#cancel').click()
-    expect(page.locator('#content')).to_contain_text('保留未保存的脚本编辑')
-    legacy_preview(page)
-    confirm(page)
-    expect(page.locator('#save')).to_be_enabled()
-    expect(page.locator('#content')).to_contain_text('保留未保存的脚本编辑')
     tab(page, 'schedule')
-    expect(page.locator('#content')).to_contain_text('替换车型')
-    page.locator('#data-tools').click()
-    page.get_by_role('button', name='撤销旧表导入').click()
-    confirm(page)
-    expect(page.locator('#content')).to_contain_text('历史车型')
     expect(page.locator('#content')).to_contain_text('验收新车型')
     action(page, 'stage').first.click()
     page.get_by_label('产品档位').fill('未保存的调整')
     confirm(page)
     tab(page, 'generation')
     page.locator('#data-tools').click()
-    page.get_by_role('button', name='导入小订首销旧表').click()
-    expect(page.locator('#error-notice')).to_contain_text('保存草稿')
+    expect(page.locator('#campaign-import')).to_have_count(0)
+    page.locator('#data-tools').click()
     tab(page, 'schedule')
     expect(page.locator('#save')).to_be_enabled()
     expect(page.locator('#content')).to_contain_text('未保存的调整')
@@ -385,7 +358,7 @@ def check_rule_context(page):
 
 def check(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
-        CampaignStore(store.root).import_legacy(0, legacy_file('历史车型'), '测试迁入')
+        seed_saved_workbook(CampaignStore(store.root), legacy_file('历史车型'))
         page = browser.new_page(viewport={'width': 1360, 'height': 880})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
@@ -563,18 +536,12 @@ def check_legacy_daily_stage_identity(browser):
     book.save(output)
     book.close()
 
-    with TemporaryDirectory() as directory, isolated_server(directory) as (url, *_):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        seed_saved_workbook(CampaignStore(store.root), output.getvalue())
         page = browser.new_page()
         page.goto(url)
         ready(page)
         fill_owner(page)
-        page.locator('#data-tools').click()
-        with page.expect_file_chooser() as chooser:
-            page.get_by_role('button',name='导入小订首销旧表').click()
-        chooser.value.set_files({'name':'车型阶段验收.xlsx','buffer':output.getvalue(),
-                                 'mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'})
-        expect(page.get_by_role('heading',name='旧表导入预览')).to_be_visible()
-        confirm(page)
         tab(page,'reporting')
         view(page,'dailyOrders')
         expect(page.locator('.report-matrix tbody tr[data-model]')).to_have_count(2)
@@ -617,7 +584,7 @@ def check_legacy_daily_stage_identity(browser):
 
 def check_readonly(browser):
     with TemporaryDirectory() as directory, isolated_server(directory, readonly=True) as (url, store, *_):
-        CampaignStore(store.root).import_legacy(0, legacy_file('只读车型'), '测试')
+        seed_saved_workbook(CampaignStore(store.root), legacy_file('只读车型'))
         page = browser.new_page()
         page.goto(url)
         ready(page)
@@ -906,7 +873,7 @@ def check_review_backfill(browser):
         published = campaign.published()['sheets']
         assert [s['name'] for s in published] == ['阶段汇总','小订进度','小订期退订进度','小转大进度','直接大定进度','首销期退订进度']
         assert published[0]['rows'][1][18:20] == [7,4]
-        campaign.import_legacy(campaign.get()['revision'], legacy_file(model), '迁入旧表', confirm_replace=True)
+        seed_saved_workbook(campaign, legacy_file(model))
         page.reload()
         ready(page)
         tab(page, 'reporting')
@@ -1136,7 +1103,7 @@ def check_concurrent_editors(browser):
 
 def check_running_previous_backend(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
-        CampaignStore(store.root).import_legacy(0, legacy_file('已导入车型'), '测试迁入')
+        seed_saved_workbook(CampaignStore(store.root), legacy_file('已导入车型'))
         page = browser.new_page()
         page.route('**/api/session', lambda route: route.fulfill(
             status=404, content_type='application/json', body='{"error":"unknown endpoint"}'))

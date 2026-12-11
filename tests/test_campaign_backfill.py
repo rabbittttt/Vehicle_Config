@@ -3,7 +3,8 @@ from io import BytesIO
 
 from openpyxl import load_workbook
 
-from stage_workbook import BACKFILLED, COMPUTED, DAILY, SUMMARY, apply_edits, backfill_totals, empty_workbook, export_workbook, import_workbook, review_daily_totals
+from stage_workbook import (BACKFILLED, COMPUTED, DAILY, SUMMARY, apply_edits, backfill_totals, empty_workbook, review_daily_totals)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 def header_edit(col, value, row=2):

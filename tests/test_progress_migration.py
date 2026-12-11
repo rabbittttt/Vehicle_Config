@@ -39,6 +39,7 @@ class ProgressMigrationTests(unittest.TestCase):
             for revision in (1, 2):
                 db.execute('INSERT INTO publications VALUES (?, ?, ?, ?)', (revision,raw,'甲',str(revision)))
             db.execute('UPDATE draft SET revision=7, published_revision=2, projected_revision=2, data=?',(raw,))
+            db.execute('CREATE TABLE import_backup (id INTEGER PRIMARY KEY, import_revision INTEGER, previous_data TEXT)')
             db.execute('INSERT INTO import_backup VALUES (1,7,?)',(raw,))
             remember_base(db, 6, self.old)
         self.store.snapshot.write_text(raw, encoding='utf-8')
@@ -50,7 +51,7 @@ class ProgressMigrationTests(unittest.TestCase):
             head, row = sheet['rows']
             self.assertEqual(dict(zip(head,row)), {PRIMARY:'车型甲',SECONDARY:'阶段甲','D1':3,'D2':0})
 
-    def test_migrates_editions_snapshot_draft_and_undo_without_losing_visible_values(self):
+    def test_migrates_editions_snapshot_draft_without_losing_visible_values(self):
         store = CampaignStore(self.root.name)
         with closing(store.connect()) as db:
             for rev, raw, actor, stamp in db.execute('SELECT * FROM publications WHERE revision>0'):
@@ -58,15 +59,13 @@ class ProgressMigrationTests(unittest.TestCase):
                 self.assert_clean(json.loads(raw))
             self.assertEqual(db.execute('SELECT COUNT(*) FROM edit_bases').fetchone()[0],0)
             self.assert_clean(json.loads(db.execute('SELECT data FROM draft').fetchone()[0]))
-            self.assert_clean(json.loads(db.execute('SELECT previous_data FROM import_backup').fetchone()[0]))
+            self.assertEqual(db.execute('SELECT previous_data FROM import_backup').fetchone()[0],encode(self.old))
         self.assert_clean(json.loads(store.snapshot.read_text(encoding='utf-8')))
         self.assertEqual(store.published()['revision'],2)
         with self.assertRaises(Conflict):
             store.save(7, [], '旧页面', merge=True)
         reopened = CampaignStore(self.root.name)
         self.assertEqual(reopened.get()['revision'],8)
-        self.assertTrue(reopened.get()['canUndoImport'])
-        self.assert_clean(reopened.undo_import(8,'甲'))
 
     def test_failure_rolls_back_all_editions_and_retries_on_restart(self):
         from stage_workbook import prune_progress_data

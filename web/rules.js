@@ -168,20 +168,12 @@ const orderRules = (() => {
     return `<button ${inline ? 'class="link"' : ''} data-rule-action="${action}" data-rule-id="${esc(id)}" ${disabled ? 'disabled' : ''}>${caption}</button>`;
   }
 
-  function sourceAlert() {
-    const warning = state.sync.error || (!state.source.available ? '脚本检查未通过：' + (state.source.error || '脚本不可用') :
-      state.source.external_modified ? '脚本已被其他程序修改' : '');
-    if (!warning) return '';
-    const reload = state.source.available && !readonly ? ' <button class="link" data-reload-rules>从脚本重新载入</button>' : '';
-    return `<div class="rule-source-status error" role="status">${esc(warning)}${reload}</div>`;
-  }
-
   function renderView(table, query) {
     $('#count').textContent = '';
     $('#actions').innerHTML = '';
     if (!ready() || !Array.isArray(draft[table])) {
       $('#pagination').innerHTML = '';
-      $('#content').innerHTML = '<div class="empty"><strong>脚本规则未载入</strong></div>';
+      $('#content').innerHTML = '<div class="empty"><strong>订单规则未载入</strong></div>';
       return;
     }
 
@@ -194,7 +186,7 @@ const orderRules = (() => {
     const range = paginator(rows.length);
     $('#count').textContent = rows.length ? `${rows.length} 条记录` : '';
     if (!rows.length) {
-      $('#content').innerHTML = sourceAlert() + `<div class="empty"><strong>${search || names ? '没有匹配的规则' : '暂无'+titles[table]}</strong>${search ? '<button data-clear>清空搜索</button>' : ''}</div>`;
+      $('#content').innerHTML = `<div class="empty"><strong>${search || names ? '没有匹配的规则' : '暂无'+titles[table]}</strong>${search ? '<button data-clear>清空搜索</button>' : ''}</div>`;
       return;
     }
 
@@ -210,7 +202,7 @@ const orderRules = (() => {
       const cells = fields[table].map(field => `<td>${esc(text(row[field]))}</td>`).join('');
       return `<tr>${battery ? `<td>${index + 1}</td>` : ''}${cells}${readonly?'':`<td class="operation"><div class="rule-actions">${controls.join('')}</div></td>`}</tr>`;
     }).join('');
-    $('#content').innerHTML = sourceAlert() + `<div class="scroll"><table class="rule-table"><thead><tr>${battery ? '<th>顺序</th>' : ''}${headings}${readonly?'':'<th>操作</th>'}</tr></thead><tbody>${body}</tbody></table></div>`;
+    $('#content').innerHTML = `<div class="scroll"><table class="rule-table"><thead><tr>${battery ? '<th>顺序</th>' : ''}${headings}${readonly?'':'<th>操作</th>'}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
   function diffHTML(changes) {
@@ -343,39 +335,6 @@ const orderRules = (() => {
     catch (error) { return '日程视图需要重新载入：'+error.message; }
   }
 
-  function syncFromScript() {
-    if (readonly || busy || !csrf) return;
-    return run(async () => {
-      const current = await api('rules/state');
-      if (!current.source.available) {
-        modal('脚本检查未通过', `<p class="error">${esc(current.source.error || '脚本不可用')}</p><p>本次未载入，规则草稿未更改。</p>`);
-        $('#cancel').textContent = '关闭';
-        return;
-      }
-      if (isDirty() && state.draft.revision !== current.draft.revision) {
-        throw Error('规则草稿已被其他人修改。请在规则表导出当前编辑，再重新载入草稿核对。');
-      }
-      const pending = current.sync.pending_token;
-      if(!pending && !isDirty() && current.sync.status==='synced'){
-        if (!state || state.draft.revision !== current.draft.revision || state.sync.status !== 'synced') accept(current);
-        notice('规则草稿已与脚本一致');
-        return;
-      }
-      const tables = Object.keys(fields).map(key => titles[key]).join('、');
-      const overwritten = [];
-      if (JSON.stringify(current.draft.data) !== JSON.stringify(current.published.data)) overwritten.push('已保存但尚未发布的规则');
-      if (isDirty()) overwritten.push('本地未保存的规则编辑');
-      const warning = overwritten.length ? `<p class="error">${overwritten.join('、')}会一并替换。</p>` : '';
-      const recovery = pending ? '<p>上次中断的发布将存入变更记录。</p>' : '';
-      writeModal('从脚本重新载入', `<p>用脚本规则替换规则草稿 r${current.draft.revision}，并更新规则的已发布版本。</p>
-        <dl><dt>替换范围</dt><dd>${esc(tables)}</dd><dt>来源脚本</dt><dd>${esc(current.source.path)}</dd></dl>${warning}${recovery}`, async () => {
-        const warning=await acceptPublishedRules(await writeApi('rules/reload', {revision: current.draft.revision, source_hash: current.source.hash, pending_token: pending}));
-        if (tab==='history') await renderHistory();
-        notice(warning || '已从脚本重新载入',Boolean(warning));
-      }, '替换规则并载入');
-    }, '正在核对脚本规则…');
-  }
-
   function handleClick(button, table) {
     const {ruleAction: action, ruleId: id} = button.dataset;
     if (busy || button.disabled || !action) return;
@@ -383,7 +342,7 @@ const orderRules = (() => {
       return run(async () => {
         const record = await api('rules/history/' + id);
         const changes = record.changes.filter(({table}) => Object.hasOwn(fields, table));
-        modal('脚本规则 #' + id, diffHTML(changes), readonly ? null : async () => {
+        modal('订单规则 #' + id, diffHTML(changes), readonly ? null : async () => {
           if (!ready()) await load();
           const restored = {...draft};
           for (const key of Object.keys(fields)) {
@@ -432,7 +391,7 @@ const orderRules = (() => {
 
   async function save() {
     accept(await writeApi('rules/save', {data: draft, revision: state.draft.revision}));
-    notice('脚本规则草稿已保存');
+    notice('订单规则草稿已保存');
   }
 
   async function preparePublish() {
@@ -457,12 +416,11 @@ const orderRules = (() => {
       return null;
     }
     const failure = result.errors.length ? `<p class="error">${esc(result.errors.join('\n'))}</p>` : '';
-    const scriptDiff = result.script_diff ? `<pre class="script-diff">${esc(result.script_diff)}</pre>` : '';
     return {
-      html: `<div>${esc(state.source.path)}</div>${failure}${diffHTML(result.changes)}${scriptDiff}`,
+      html: `${failure}${diffHTML(result.changes)}`,
       publish: result.errors.length ? null : async () => {
         publishAttempted = true;
-        return acceptPublishedRules(await writeApi('rules/publish', {data: snapshot, revision, source_hash: result.source_hash}));
+        return acceptPublishedRules(await writeApi('rules/publish', {data: snapshot, revision}));
       },
     };
   }
@@ -492,6 +450,6 @@ const orderRules = (() => {
 
   return {
     titles, modelNames, yearNames, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
-    handleClick, save, preparePublish, syncFromScript, undo, redo, openExport, template, importFiles,
+    handleClick, save, preparePublish, undo, redo, openExport, template, importFiles,
   };
 })();

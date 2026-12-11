@@ -8,8 +8,10 @@ from playwright.sync_api import expect, sync_playwright
 from browser_campaign import confirm, report_cell, report_row, tab, view
 from browser_rules_check import fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
+from shared_rules import empty_rules
 from product_profiles import save as save_profiles
-from stage_workbook import apply_edits, empty_workbook, export_workbook
+from stage_workbook import (apply_edits, empty_workbook)
+from tests.workbook_fixture import export_workbook
 
 
 ORIGINAL = '智界RX 2027款'
@@ -24,9 +26,7 @@ def seed_previous_edition(directory):
     edits = [dict(sheet='阶段汇总', row=2, col=col, value=value)
              for col, value in [(1, ORIGINAL), (2, STAGE), (9, '2026-11-01'), (10, '2026-11-03')]]
     edits.append(dict(sheet=METRIC, model=STANDARD, secondary=STAGE, day=1, value=7))
-    original = export_workbook(apply_edits(empty_workbook(), edits))
-    draft = campaign.import_legacy(0, original, '旧表迁入')
-    campaign.save(draft['revision'], [], '首次发布', publish=True)
+    campaign.save(0, edits, '首次发布', publish=True)
     benefits = [dict(id='prior-benefit', model=ORIGINAL, version='版本一', start='2026-01-01',
                      end='', details='发布时已登记的权益')]
     save_profiles(campaign.connect, {'benefits':benefits, 'rivals':[]}, 0, '首次发布', True)
@@ -62,10 +62,9 @@ def check_benefit_exports(page):
 
 def check(browser, directory):
     seed_previous_edition(directory)
-    script = directory / 'shared_config.py'
-    names = {ORIGINAL: STANDARD, ALIAS: STANDARD}
-    script.write_text(f'GEN_DISPLAY_NAME_MAP = {names!r}\n', encoding='utf-8')
-    with isolated_server(directory, source=script) as (url, *_):
+    data = empty_rules()
+    data['gen_names'] = [dict(id=key,source=key,target=STANDARD) for key in (ORIGINAL, ALIAS)]
+    with isolated_server(directory, data=data) as (url, *_):
         page = browser.new_page(viewport={'width':1440,'height':900})
         page.goto(url)
         ready(page)

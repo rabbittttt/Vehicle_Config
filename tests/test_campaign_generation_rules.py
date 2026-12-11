@@ -5,7 +5,8 @@ import unittest
 from campaign_store import CampaignStore
 from catalog import Conflict
 from shared_rules import RuleStore
-from stage_workbook import SUMMARY, export_workbook
+from stage_workbook import (SUMMARY)
+from tests.workbook_fixture import export_workbook
 
 
 RAW = '智界RX 2027款'
@@ -18,9 +19,7 @@ class CampaignGenerationRuleTests(unittest.TestCase):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        source = self.root / 'shared_config.py'
-        source.write_text('GEN_DISPLAY_NAME_MAP = {}\n', encoding='utf-8')
-        self.rules = RuleStore(self.root, source)
+        self.rules = RuleStore(self.root)
         self.addCleanup(self.rules.db.close)
         self.store = CampaignStore(self.root, self.rules.published_display_names)
 
@@ -29,7 +28,7 @@ class CampaignGenerationRuleTests(unittest.TestCase):
         rules['data']['gen_names'] = [dict(id='display',source=RAW,target=STANDARD)]
         saved = self.rules.save(rules['data'],rules['revision'],'甲')
         self.assertEqual(self.store.get()['generationDisplayNames'], {})
-        self.rules.publish(saved['draft']['data'],saved['draft']['revision'],saved['source']['hash'],'乙')
+        self.rules.publish(saved['draft']['data'],saved['draft']['revision'],'乙')
 
     def test_existing_publication_uses_new_display_name_only_after_republication(self):
         initial = self.store.save(0,[
@@ -56,15 +55,6 @@ class CampaignGenerationRuleTests(unittest.TestCase):
         self.assertFalse(self.store.get()['hasUnpublishedChanges'])
         self.assertEqual(CampaignStore(self.root,self.rules.published_display_names).get()['revision'],self.store.get()['revision'])
 
-    def test_rule_change_preserves_undo_of_last_import(self):
-        before = self.store.save(0,[dict(sheet=SUMMARY,row=2,col=1,value=RAW)],'甲')
-        incoming = self.store.preview(before['revision'],[dict(sheet=SUMMARY,row=2,col=1,value='另一车型')])
-        self.store.import_legacy(before['revision'],export_workbook(incoming),'乙',confirm_replace=True)
-        self.publish_rule()
-        changed = self.store.get()
-        self.assertTrue(changed['canUndoImport'])
-        restored = self.store.undo_import(changed['revision'],'甲')
-        self.assertEqual(restored['sheets'][0]['rows'][1][0],STANDARD)
 
     def test_cyclic_rule_cannot_be_published(self):
         rules = self.rules.get()['draft']
@@ -72,5 +62,5 @@ class CampaignGenerationRuleTests(unittest.TestCase):
         preview = self.rules.preview(rules['data'],rules['revision'])
         self.assertTrue(preview['errors'])
         with self.assertRaises(ValueError):
-            self.rules.publish(rules['data'],rules['revision'],preview['source_hash'],'甲')
+            self.rules.publish(rules['data'],rules['revision'],'甲')
         self.assertEqual(self.store.get()['generationDisplayNames'],{})

@@ -14,7 +14,7 @@ from openpyxl import load_workbook
 from campaign_store import CampaignStore, encode
 from campaign_merge import MergeConflict
 from catalog import Conflict
-from stage_workbook import export_workbook
+from tests.workbook_fixture import export_workbook
 
 
 def edit(column, value):
@@ -51,114 +51,8 @@ class CampaignStoreTests(unittest.TestCase):
                       edit(9, '2026-01-01'), edit(10, '2026-01-07'),
                       edit(11, '2026-01-08'), edit(12, '2026-01-31')]
 
-    def test_daily_export_reimport_ignores_total_column_but_detects_changed_observations(self):
-        book = load_workbook(BytesIO(export_workbook(self.store.preview(0, self.edits))))
-        daily = book['小订进度']
-        daily.delete_rows(1, daily.max_row)
-        daily.append(['代际名', '2026-01-01', '总计', '2026-01-02', '二级代际名'])
-        daily.append(['测试车型 2026款', 0, 999, 3])
-        legacy = BytesIO()
-        book.save(legacy)
-        book.close()
 
-        saved = self.store.import_legacy(0, legacy.getvalue(), '甲')
-        revision = saved['revision']
-        raw = self.store.export({}, source='draft')
-        check = self.store.preview_import(revision, raw)
-        self.assertTrue(check['identical'])
-        self.assertFalse(check['requiresConfirmation'])
-        self.assertFalse(any(t['changed'] for t in check['changes']['tables']))
-        self.assertEqual(self.store.import_legacy(revision, raw, '甲'), saved)
 
-        book = load_workbook(BytesIO(raw))
-        daily = book['小订进度']
-        self.assertEqual([cell.value for cell in daily[1]][-1], '二级代际名')
-        self.assertNotIn('合计', [cell.value for cell in daily[1]])
-        daily['B2'] = None  # Clearing a confirmed zero changes the observations.
-        changed = BytesIO()
-        book.save(changed)
-        book.close()
-        check = self.store.preview_import(revision, changed.getvalue())
-        self.assertFalse(check['identical'])
-        self.assertTrue(check['requiresConfirmation'])
-        self.assertTrue(next(t for t in check['changes']['tables'] if t['name'] == '小订进度')['changed'])
-        with self.assertRaisesRegex(ValueError, '确认替换'):
-            self.store.import_legacy(revision, changed.getvalue(), '乙')
-
-    def test_legacy_preview_and_import_never_open_unused_worksheets(self):
-        quantities = [dict(sheet=sheet, model='测试车型 2026款', day=1, value=count)
-                      for sheet, count in [('小转大进度', 3), ('直接大定进度', 4)]]
-        data = self.store.preview(0, self.edits + quantities)
-        workbook = load_workbook(BytesIO(export_workbook(data)))
-        workbook['阶段汇总'].title = '车型汇总'
-        workbook['小订进度'].title = '小订by天'
-        ignored_paths = set()
-        for title in ('大定进度', '总大定进度', '小订进度', '比武参考'):
-            sheet = workbook[title] if title in workbook.sheetnames else workbook.create_sheet(title)
-            sheet['A1'] = '#REF!'
-            ignored_paths.add(f'xl/worksheets/sheet{workbook.index(sheet) + 1}.xml')
-        stream = BytesIO()
-        workbook.save(stream)
-        workbook.close()
-        raw = stream.getvalue()
-        open_member = ZipFile.open
-
-        def check_member(archive, name, *args, **kwargs):
-            self.assertNotIn(getattr(name, 'filename', name), ignored_paths)
-            return open_member(archive, name, *args, **kwargs)
-
-        with patch.object(ZipFile, 'open', check_member):
-            preview = self.store.preview_import(0, raw)
-            self.assertFalse(preview['identical'])
-            result = self.store.import_legacy(0, raw, '测试')
-        self.assertEqual(result['sheets'][0]['rows'][1][0], '测试车型 2026款')
-        sheets = {sheet['name']:sheet['rows'] for sheet in result['sheets']}
-        self.assertNotIn('大定进度',sheets)
-        self.assertNotIn('总大定进度',sheets)
-        for name,expected in [('小转大进度',3),('直接大定进度',4)]:
-            self.assertEqual(sheets[name][1][sheets[name][0].index('D1')],expected)
-
-    def test_legacy_import_reads_daily_counts_and_skips_percentage_errors(self):
-        inputs = [('小订期退订进度', '小订结束日退订率', 0, 0), ('小转大进度', '小订转化率', 7, .5),
-                  ('直接大定进度', '直接大定占比', 3, .5), ('首销期退订进度', '退订率', 1, .05)]
-        data = self.store.preview(0, self.edits)
-        book = load_workbook(BytesIO(export_workbook(data)))
-        try:
-            for name, rate, count, _ in inputs:
-                sheet = book[name]
-                sheet.delete_rows(1, sheet.max_row)
-                sheet.append(['代际名', '二级代际名', 'D1', 'D2', rate])
-                sheet.append(['测试车型 2026款', None, count, None, '#REF!'])
-                sheet.append(['代际名', '二级代际名', '旧百分比列'])
-                sheet.append(['仅在百分比区', None, '=1/0'])
-            book['首销期退订进度']['C10001'] = '#DIV/0!'
-            stream = BytesIO()
-            book.save(stream)
-            book['小转大进度']['C2'] = '#REF!'
-            invalid = BytesIO()
-            book.save(invalid)
-        finally:
-            book.close()
-        raw = stream.getvalue()
-        self.assertFalse(self.store.preview_import(0, raw)['identical'])
-        result = self.store.import_legacy(0, raw, '测试')
-        sheets = {s['name']:s for s in result['sheets']}
-        for name, _, count, expected_rate in inputs:
-            with self.subTest(sheet=name):
-                rows = sheets[name]['rows']
-                quantity = dict(zip(*rows[:2]))
-                self.assertEqual(quantity['D1'], count)
-                self.assertIsNone(quantity.get('D2'))
-                self.assertNotIn('仅在百分比区', [row[0] for row in rows if row])
-                self.assertEqual(sheets[name]['headerRows'],[1])
-                self.assertEqual(len(rows),2)
-        revision = result['revision']
-        self.assertTrue(self.store.preview_import(revision, raw)['identical'])
-        with self.assertRaisesRegex(ValueError, '小转大进度.*C2.*#REF!'):
-            self.store.preview_import(revision, invalid.getvalue())
-        with self.assertRaisesRegex(ValueError, '小转大进度.*C2.*#REF!'):
-            self.store.import_legacy(revision, invalid.getvalue(), '测试', confirm_replace=True)
-        self.assertEqual(self.store.get(), result)
 
     def test_preview_draft_then_publish(self):
         initial = self.store.get()
@@ -312,12 +206,8 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(draft['sheets'][0]['rows'][1][16:18], [5, .25])
         self.assertEqual(store.preview(draft['revision'], [])['sheets'], draft['sheets'])
         for source, expected in [('published', None), ('draft', 5)]:
-            file = BytesIO(store.export({'sheets': ['阶段汇总']}, source))
-            book = load_workbook(file, read_only=True, data_only=True)
-            try:
-                self.assertEqual(book['阶段汇总']['Q2'].value, expected)
-            finally:
-                book.close()
+            row = store.export_data(source)['sheets'][0]['rows'][1]
+            self.assertEqual(row[16] if len(row) > 16 else None, expected)
         self.assertEqual(store.snapshot.read_bytes(), old_snapshot)
         state = store.save(draft['revision'], [], '乙', publish=True)
         self.assertEqual(state['publishedRevision'], 2)
@@ -343,54 +233,7 @@ class CampaignStoreTests(unittest.TestCase):
         CampaignStore(self.temp.name)
         self.assertEqual(json.loads(repaired.snapshot.read_text('utf-8')), repaired.published(2))
 
-    def test_preview_replace_import_and_undo_preserve_published_and_unpublished_changes(self):
-        published = self.store.save(0, self.edits, '甲', publish=True)
-        previous_edition = self.store.snapshot.read_bytes()
-        draft = self.store.save(published['revision'], [edit(12, '2026-02-10')], '乙')
-        revision = draft['revision']
-        replacement = self.store.preview(revision, [edit(1, '新车型'), edit(2, '纯电')])
-        incoming = export_workbook({'sheets': replacement['sheets']})
-        preview = self.store.preview_import(revision, incoming)
-        self.assertTrue(preview['requiresConfirmation'])
-        self.assertFalse(preview['identical'])
-        self.assertEqual(preview['changes']['addedStages'], [{'generation':'新车型','subgeneration':'纯电'}])
-        self.assertEqual(preview['changes']['removedStages'], [{'generation':'测试车型 2026款','subgeneration':''}])
-        self.assertEqual(preview['changes']['tables'][0], {'name':'阶段汇总','before':1,'after':1,'changed':True})
-        self.assertEqual(self.store.get(), draft)
-        for confirm in (False, 'false', 1):
-            with self.assertRaisesRegex(ValueError, '确认'):
-                self.store.import_legacy(revision, incoming, '甲', confirm_replace=confirm)
-        imported = self.store.import_legacy(revision, incoming, '甲', confirm_replace=True)
-        self.assertTrue(imported['canUndoImport'])
-        self.assertTrue(imported['canImportLegacy'])
-        self.assertTrue(imported['hasUnpublishedChanges'])
-        self.assertEqual(self.store.snapshot.read_bytes(), previous_edition)
-        with self.assertRaises(Conflict):
-            self.store.import_legacy(revision, incoming, '甲', confirm_replace=True)
-        check = self.store.preview_import(imported['revision'], incoming)
-        self.assertTrue(check['identical'])
-        self.assertFalse(check['requiresConfirmation'])
-        self.assertEqual(self.store.import_legacy(imported['revision'], incoming, '甲'), imported)
-        restored = CampaignStore(self.temp.name).undo_import(imported['revision'], '乙')
-        self.assertEqual(restored['sheets'], draft['sheets'])
-        self.assertEqual(self.store.snapshot.read_bytes(), previous_edition)
-        self.assertFalse(restored['canUndoImport'])
-        self.assertTrue(restored['hasUnpublishedChanges'])
 
-    def test_undo_cannot_erase_a_later_change(self):
-        initial = self.store.get()
-        data = export_workbook(self.store.preview(0, self.edits))
-        preview = self.store.preview_import(0, data)
-        self.assertFalse(preview['requiresConfirmation'])
-        self.assertEqual(self.store.get(), initial)
-        imported = self.store.import_legacy(0, data, '甲')
-        changed = self.store.save(imported['revision'], [edit(12, '2026-02-10')], '乙')
-        self.assertFalse(changed['canUndoImport'])
-        with self.assertRaises(Conflict):
-            self.store.undo_import(imported['revision'], '甲')
-        with self.assertRaisesRegex(ValueError, '没有可撤回'):
-            self.store.undo_import(changed['revision'], '甲')
-        self.assertEqual(self.store.get(), changed)
 
     def test_independent_clients_cannot_both_commit_one_revision(self):
         barrier = Barrier(2)

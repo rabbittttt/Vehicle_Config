@@ -3,7 +3,7 @@
 All input scripts, catalog data, and rules history belong to TemporaryDirectory.
 This check must never discover or update the workspace's real shared_config.py.
 """
-import ast
+import json
 import sys
 import tempfile
 import threading
@@ -21,58 +21,44 @@ from server import make_server
 from shared_rules import RuleStore
 
 
-SOURCE = '''# -*- coding: utf-8 -*-
-"""Synthetic browser fixture; no business data."""
-import re
-
-UNMANAGED = {"preserve": "原有内容"}
-
-GEN_DISPLAY_NAME_MAP = {"车型甲旧名": "车型甲 2026款"}
-VERSION_NAME_MAP = {"标准旧名": "标准版"}
-SKU_NAME_MAP = {"旧SKU甲": "SKU甲"}
-MERGE_GROUPS = {"车型甲&乙 2026款": ["车型甲 2026款", "车型乙 2026款"]}
-BATTERY_RULES = [
-    (["车型甲", "2026"], ["纯电", "长续航"], ["大电池"], "80度"),
-    (["车型甲", "2026"], ["纯电"], [], "60度"),
-]
-MERGE_OPTIONS = {"旧选配名称": "天窗"}
-OPTION_CONFIG = {
-    "车型甲 2026款": {
-        "舒适/功能选配": [
-            ("天窗", 3000, False, {"versions": ["长续航"], "match_versions": ["长续航版"], "seat": "五座"}),
-        ],
-    },
-}
-
-# Keep this comment and function intact when publishing managed assignments.
-def untouched(value):
-    return re.sub(r"\\s+", " ", value).strip()
-'''
-
-
-def assignments(path):
-    """Read literal fixture assignments without executing the Python source."""
-    result = {}
-    for node in ast.parse(path.read_text(encoding='utf-8')).body:
-        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            result[node.targets[0].id] = ast.literal_eval(node.value)
-    return result
+def sample_rules():
+    return {'gen_names': [{'id': 'gen_names1', 'source': '车型甲旧名', 'target': '车型甲 2026款'}],
+     'option_names': [{'id': 'option_names1', 'source': '旧选配名称', 'target': '天窗'}],
+     'merge_groups': [{'id': 'merge_groups1', 'name': '车型甲&乙 2026款', 'members': ['车型甲 2026款', '车型乙 2026款']}],
+     'battery_rules': [{'id': 'battery_rules1',
+                        'generation': ['车型甲', '2026'],
+                        'version': ['纯电', '长续航'],
+                        'sku': ['大电池'],
+                        'capacity': '80度'},
+                       {'id': 'battery_rules2',
+                        'generation': ['车型甲', '2026'],
+                        'version': ['纯电'],
+                        'sku': [],
+                        'capacity': '60度'}],
+     'option_prices': [{'id': 'option_prices1',
+                        'generation': '车型甲 2026款',
+                        'category': '舒适/功能选配',
+                        'name': '天窗',
+                        'price': 3000,
+                        'default': False,
+                        'versions': ['长续航'],
+                        'match_versions': ['长续航版'],
+                        'seat': '五座'}]}
 
 
 @contextmanager
-def isolated_server(directory, *, readonly=False, source=None):
+def isolated_server(directory, *, readonly=False, data=None):
     root = Path(directory)
-    source = source or root / 'source' / 'shared_config.py'
-    if not source.exists():
-        source.parent.mkdir(parents=True, exist_ok=True)
-        source.write_text(SOURCE, encoding='utf-8')
     store = SimpleNamespace(root=root / 'data')
-    rules = RuleStore(store.root, source)
+    rules = RuleStore(store.root)
+    if not rules.get()['history'] and rules.get()['draft']['revision'] == 0:
+        with rules.db:
+            rules.db.execute('UPDATE state SET data=?', (json.dumps(data if data is not None else sample_rules()),))
     server = make_server(store.root, port=0, readonly=readonly, rules=rules)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        yield f'http://127.0.0.1:{server.server_port}/vehicle-config/', store, rules, source
+        yield f'http://127.0.0.1:{server.server_port}/vehicle-config/', store, rules, None
     finally:
         server.shutdown()
         server.server_close()
@@ -111,9 +97,9 @@ def add_vehicle(page):
 
 def check_conditional_prices(browser):
     with tempfile.TemporaryDirectory() as tmp:
-        source = Path(tmp) / 'shared_config.py'
-        source.write_text(SOURCE.replace('"天窗", 3000', '"天窗", {"条件乙": 21, "条件甲": 12}'), encoding='utf-8')
-        with isolated_server(tmp, source=source) as (url, store, rules, _):
+        data = sample_rules()
+        data['option_prices'][0]['price'] = {'条件乙':21, '条件甲':12}
+        with isolated_server(tmp, data=data) as (url, store, rules, _):
             CampaignStore(store.root).save(0, [dict(sheet='阶段汇总', row=2, col=1, value='车型甲 2026款')], '测试', publish=True)
             page = browser.new_page()
             page.goto(url)
@@ -163,8 +149,6 @@ def check_conditional_prices(browser):
             ready(page)
             expected = [('条件乙', 21), ('条件甲', 12), ('default', 0), ('条件丙', 9)]
             assert list(rules.get()['published']['data']['option_prices'][0]['price'].items()) == expected
-            script_prices = assignments(source)['OPTION_CONFIG']['车型甲 2026款']['舒适/功能选配'][0][1]
-            assert list(script_prices.items()) == expected
             edit.click()
             form.locator('[data-price-row]').last.locator('[data-remove-price]').click()
             form.locator('[data-price-row]').last.locator('[data-remove-price]').click()
@@ -262,7 +246,7 @@ def main():
         expect(content).to_contain_text('旧选配名称')
         switch_view(page, 'history')
         expect(year).to_have_value('2028')
-        for actor, source_name in [('首发维护人', '日程与填报'), ('后续操作人', '脚本规则')]:
+        for actor, source_name in [('首发维护人', '日程与填报'), ('后续操作人', '订单规则')]:
             search.fill(actor)
             row = content.get_by_role('row').filter(has_text=actor).first
             expect(row.get_by_role('cell', name=source_name)).to_be_visible()
@@ -342,7 +326,7 @@ def main():
         page.locator('#save').click()
         ready(page)
         assert len(campaign.get()['sheets'][0]['rows']) == 2
-        assert assignments(source)['GEN_DISPLAY_NAME_MAP']['车型甲旧名'] == '车型甲 2026款'
+        assert rules.get()['published']['data']['gen_names'][0]['target'] == '车型甲 2026款'
         page.locator('[data-tab="schedule"]').click()
         page.locator('#save').click()
         ready(page)
@@ -367,18 +351,17 @@ def main():
         page.get_by_role('button', name='发布', exact=True).click()
         for group in ('车型与日程、小订首销填报', '代际规则、电池与选配'):
             expect(page.locator('#dialog-body')).to_contain_text(group)
-        expect(page.locator('.script-diff')).to_contain_text('4500')
+        expect(page.locator('#dialog-body')).to_contain_text('4500')
         ready(page)
         page.get_by_role('button', name='确认发布', exact=True).click()
         expect(page.locator('#dialog')).to_be_hidden()
         ready(page)
         expect(page.locator('#publish')).to_be_disabled()
         assert campaign.published()['sheets'][0]['rows'][2][0] == '未保存车型甲'
-        values = assignments(source)
-        assert values['GEN_DISPLAY_NAME_MAP']['车型甲旧名'] == '车型甲标准名'
-        assert values['BATTERY_RULES'][0][3] == '60度'
-        assert values['OPTION_CONFIG']['车型甲 2026款']['舒适/功能选配'][0][1] == 4500
-        assert values['VERSION_NAME_MAP'] == {'标准旧名': '标准版'}
+        values = rules.get()['published']['data']
+        assert values['gen_names'][0]['target'] == '车型甲标准名'
+        assert values['battery_rules'][0]['capacity'] == '60度'
+        assert values['option_prices'][0]['price'] == 4500
 
         switch_view(page, 'history')
         expect(content.get_by_role('button', name='查看差异').first).to_be_visible()
@@ -397,27 +380,15 @@ def main():
         expect(page.locator('#count')).to_have_text('1 条记录')
         historical_rule = content.get_by_role('row').filter(has_text='早期操作人')
         historical_rule.get_by_role('button', name='查看差异').click()
-        expect(page.locator('#dialog')).to_be_visible()
+        expect(page.locator('#dialog')).to_contain_text('没有变更')
         page.locator('#dialog').get_by_role('button', name='恢复到编辑区').click()
         expect(page.locator('#dialog')).to_be_hidden()
         expect(header.locator('[data-tab=generation]')).to_have_attribute('aria-current', 'page')
         expect(page.locator('#save')).to_be_enabled()
-        assert assignments(source) == values
+        assert rules.get()['published']['data'] == values
         page.locator('#undo').click()
         expect(page.locator('#save')).to_be_disabled()
         switch_view(page, 'options', 'option_prices')
-        source.write_text(source.read_text(encoding='utf-8') + '\n# external\n', encoding='utf-8')
-        content.get_by_role('button', name='编辑', exact=True).click()
-        page.locator('[name=price]').fill('5000')
-        page.locator('#confirm').click()
-        ready(page)
-        page.locator('#publish').click()
-        ready(page)
-        expect(page.locator('#dialog-body')).to_contain_text('源文件已被其他程序修改')
-        expect(page.locator('#confirm')).to_be_hidden()
-        assert assignments(source) == values
-        page.locator('#cancel').click()
-
         page.set_viewport_size({'width': 390, 'height': 844})
         expect(header.locator('[data-tab=options]')).to_have_attribute('aria-current', 'page')
         assert header.locator('nav').evaluate('el => el.scrollWidth > el.clientWidth')

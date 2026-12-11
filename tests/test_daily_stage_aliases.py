@@ -4,10 +4,8 @@ from unittest.mock import patch
 
 from openpyxl import Workbook, load_workbook
 
-from stage_workbook import (
-    DAILY, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook, export_workbook,
-    import_workbook, module_import_edits, normalize_daily_identities,
-)
+from stage_workbook import (DAILY, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook, module_import_edits, normalize_daily_identities)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 DATES = ['2026-05-01', '2026-05-02']

@@ -31,6 +31,7 @@ class StoredDailyIdentityTests(unittest.TestCase):
             db.execute('PRAGMA user_version=2')
             db.execute('INSERT INTO publications VALUES (1,?, ?, ?)',(raw,'甲','原发布时间'))
             db.execute('UPDATE draft SET data=?,revision=4,published_revision=1 WHERE id=1',(raw,))
+            db.execute('CREATE TABLE import_backup (id INTEGER PRIMARY KEY, import_revision INTEGER, previous_data TEXT)')
             db.execute('INSERT INTO import_backup VALUES (1,4,?)',(raw,))
             remember_base(db,3,self.old)
 
@@ -56,14 +57,13 @@ class StoredDailyIdentityTests(unittest.TestCase):
         self.assert_correct(current)
         self.assertEqual((current['revision'],current['publishedRevision']),(5,1))
         self.assertTrue(current['hasUnpublishedChanges'])
-        self.assertTrue(current['canUndoImport'])
         self.assertEqual(store.published(1)['sheets'], self.old['sheets'])
         self.assert_correct(store.published(1,editor=True))
         self.assert_correct(store.export_data('published'))
         with self.assertRaises(Conflict):
             store.save(4, [], '旧页面', merge=True)
         with closing(store.connect()) as db:
-            self.assert_correct(json.loads(db.execute('SELECT previous_data FROM import_backup').fetchone()[0]))
+            self.assertEqual(db.execute('SELECT previous_data FROM import_backup').fetchone()[0],encode(self.old))
         self.assertEqual(CampaignStore(self.root).get()['revision'],5)
         self.assertIn(DAILY,[change['name'] for change in store.publish_preview(5,[])['changes']])
         published = store.save(5,[],'乙',publish=True)
@@ -71,7 +71,7 @@ class StoredDailyIdentityTests(unittest.TestCase):
         self.assert_correct(store.published(2))
         self.assertFalse(published['hasUnpublishedChanges'])
 
-    def test_conflicting_existing_counts_survive_upgrade_and_undo(self):
+    def test_conflicting_existing_counts_survive_upgrade(self):
         self.old['sheets'][1]['rows'][2][1] = 9
         self.seed()
         store = CampaignStore(self.root)
@@ -79,5 +79,3 @@ class StoredDailyIdentityTests(unittest.TestCase):
         expected = [['车型甲',0,7,'焕新'], ['车型甲',9,None,'焕新']]
         self.assertEqual(current['sheets'][1]['rows'][1:],expected)
         self.assertEqual(current['revision'],5)
-        restored = store.undo_import(5,'乙')
-        self.assertEqual(restored['sheets'][1]['rows'][1:],expected)

@@ -13,7 +13,7 @@ import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, prune_progress_data, daily_export_sheet, empty_workbook, export_workbook, import_workbook,
+    apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook,
     anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
 
@@ -138,42 +138,6 @@ def _edited_workbook(draft, edits, *, observe=None, display_names=None):
             while row and row[-1] is None:
                 row.pop()
     return data
-
-
-def _data_rows(sheet):
-    headers = set(sheet['headerRows'])
-    return (row for i, row in enumerate(sheet['rows'], 1)
-            if i not in headers and any(v is not None and v != '' for v in row)
-            and (sheet['name']!=DAILY or row[0] not in (None,'合计','总计')))
-
-
-def _stages(summary):
-    return {(str(row[0]), str(row[1] or '') if len(row) > 1 else '')
-            for row in _data_rows(summary) if row and row[0]}
-
-
-def _stage_list(keys):
-    return [{'generation': name, 'subgeneration': subgroup} for name, subgroup in sorted(keys)]
-
-
-def _import_view(data):
-    """Compare daily observations independently of the old calculated total columns."""
-    return {**data, 'sheets': [
-        {**sheet, **daily_export_sheet(sheet)} if sheet['name'] == DAILY else sheet
-        for sheet in data['sheets']
-    ]}
-
-
-def import_comparison(current, incoming):
-    before = {s['name']: s for s in current['sheets']}
-    after = {s['name']: s for s in incoming['sheets']}
-    tables = [{'name': name, 'before': sum(1 for _ in _data_rows(before[name])) if name in before else 0,
-               'after': sum(1 for _ in _data_rows(after[name])) if name in after else 0,
-               'changed': before.get(name) != after.get(name)} for name in dict.fromkeys([*after,*before])]
-    previous = _stages(before[SUMMARY])
-    imported = _stages(after[SUMMARY])
-    return {'tables': tables, 'addedStages': _stage_list(imported - previous),
-            'removedStages': _stage_list(previous - imported)}
 
 
 def _publication_rows(sheet):
@@ -321,10 +285,6 @@ class CampaignStore:
                     revision INTEGER PRIMARY KEY, action TEXT NOT NULL,
                     actor TEXT NOT NULL, created_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS import_backup (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    import_revision INTEGER NOT NULL, previous_data TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS edit_bases (
                     token TEXT PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL,
                     data BLOB, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -353,8 +313,7 @@ class CampaignStore:
 
     @staticmethod
     def _migrate_sheet_names(db):
-        for table, key, column in (('publications','revision','data'), ('draft','id','data'),
-                                   ('import_backup','id','previous_data')):
+        for table, key, column in (('publications','revision','data'), ('draft','id','data')):
             for identity, payload in db.execute(f'SELECT {key},{column} FROM {table}'):
                 before = json.loads(payload)
                 after = _rename_stored_sheets(before)
@@ -371,16 +330,9 @@ class CampaignStore:
 
         draft = db.execute('SELECT revision,data FROM draft WHERE id=1').fetchone()
         repaired = repair(draft['data'])
-        backup = db.execute('SELECT previous_data FROM import_backup WHERE id=1').fetchone()
-        if backup:
-            previous = repair(backup['previous_data'])
-            if previous is not None:
-                db.execute('UPDATE import_backup SET previous_data=? WHERE id=1',(previous,))
         if repaired is not None:
             # Merging daily rows can invalidate physical coordinates held by open editors.
             db.execute('UPDATE draft SET revision=revision+1,data=? WHERE id=1',(repaired,))
-            db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
-                       (draft['revision'],))
             db.execute('DELETE FROM edit_bases')
         db.execute('PRAGMA user_version=3')
 
@@ -420,16 +372,9 @@ class CampaignStore:
 
         draft = db.execute('SELECT revision, data FROM draft WHERE id=1').fetchone()
         payload = cleaned(draft['data'])
-        backup = db.execute('SELECT previous_data FROM import_backup WHERE id=1').fetchone()
-        if backup:
-            previous = cleaned(backup['previous_data'])
-            if previous is not None:
-                db.execute('UPDATE import_backup SET previous_data=? WHERE id=1', (previous,))
         if payload is not None:
             # Browsers may still hold physical coordinates from the old column layout.
             db.execute('UPDATE draft SET revision=revision+1, data=? WHERE id=1', (payload,))
-            db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
-                       (draft['revision'],))
         if version == 0 or payload is not None:
             db.execute('DELETE FROM edit_bases')
         db.execute('PRAGMA user_version=2')
@@ -448,9 +393,8 @@ class CampaignStore:
     @staticmethod
     def _current(db):
         return db.execute("""
-            SELECT d.*, p.data AS published_data, b.import_revision AS undo_revision FROM draft d
+            SELECT d.*, p.data AS published_data FROM draft d
             JOIN publications p ON p.revision = d.published_revision
-            LEFT JOIN import_backup b ON b.id = 1 AND b.import_revision = d.revision
             WHERE d.id = 1
         """).fetchone()
 
@@ -467,8 +411,6 @@ class CampaignStore:
                     # A stale editor may hold row coordinates or an as-yet-unsaved alias.
                     # Old merge baselines cannot be replayed against a different lookup.
                     db.execute('UPDATE draft SET revision=revision+1 WHERE id=1')
-                    db.execute('UPDATE import_backup SET import_revision=import_revision+1 WHERE import_revision=?',
-                               (row['revision'],))
                     db.execute('DELETE FROM edit_bases')
                     row = dict(self._current(db))
         row['display_names'] = names
@@ -528,8 +470,6 @@ class CampaignStore:
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
             'hasUnpublishedChanges': (data if shared is None else shared) != decode_workbook(row['published_data']),
-            'canImportLegacy': True,
-            'canUndoImport': row['undo_revision'] is not None,
             'projectionPending': bool(error),
             'projectionError': error,
             'edits': [],
@@ -630,7 +570,6 @@ class CampaignStore:
         revision = row['revision'] + 1
         edition = row['published_revision']
         timestamp = now()
-        db.execute('DELETE FROM import_backup')
         if action == '发布':
             edition += 1
             db.execute('INSERT INTO publications VALUES (?, ?, ?, ?)', (edition, _report_payload(data), actor, timestamp))
@@ -680,47 +619,6 @@ class CampaignStore:
                     raise ValueError('没有需要发布的车型日程与填报变更')
             if publish or data != draft:
                 self._update(db, row, encode(data), '发布' if publish else '草稿', actor)
-        return self.get()
-
-    def preview_import(self, revision, path):
-        with self._write() as db:
-            row = self._editing_row(db)
-        self._check(row, revision)
-        current = backfill_totals(self._draft(row))
-        incoming = import_workbook(path, display_names=row['display_names'])
-        before, after = _import_view(current), _import_view(incoming)
-        changes = import_comparison(before, after)
-        identical = before == after
-        return {'revision': revision, 'identical': identical,
-                'requiresConfirmation': not identical and current != empty_workbook(),
-                'changes': changes}
-
-    def import_legacy(self, revision, path, actor, confirm_replace=False):
-        with self._write() as db:
-            row = self._editing_row(db)
-            self._check(row, revision)
-        incoming = import_workbook(path, display_names=row['display_names'])
-        imported_view = _import_view(incoming)
-        with self._write() as db:
-            row = self._editing_row(db)
-            self._check(row, revision)
-            current = backfill_totals(self._draft(row))
-            if _import_view(current) != imported_view:
-                if current != empty_workbook() and confirm_replace is not True:
-                    raise ValueError('请预览差异并确认替换现有草稿')
-                self._update(db, row, encode(incoming), '迁入草稿', actor)
-                db.execute('INSERT INTO import_backup VALUES (1, ?, ?)', (revision + 1, row['data']))
-        return self.get()
-
-    def undo_import(self, revision, actor):
-        with self._write() as db:
-            row = self._editing_row(db)
-            self._check(row, revision)
-            backup = db.execute('SELECT previous_data FROM import_backup WHERE import_revision=?',
-                                (revision,)).fetchone()
-            if backup is None:
-                raise ValueError('当前草稿没有可撤回的导入')
-            self._update(db, row, backup['previous_data'], '撤回导入', actor)
         return self.get()
 
     def export(self, selection, source='published'):

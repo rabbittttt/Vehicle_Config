@@ -8,7 +8,8 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import ROOT, isolated_server, ready
 from campaign_store import CampaignStore
-from stage_workbook import empty_workbook, export_workbook
+from stage_workbook import (empty_workbook)
+from tests.workbook_fixture import seed_saved_workbook, export_workbook
 
 
 MODELS = 32
@@ -32,7 +33,7 @@ def seed_orders(store):
         quantities = [None] * CALENDAR_DAYS
         quantities[start:start + DAYS] = range(index + 1, index + 1 + DAYS)
         daily['rows'].append([model, *quantities])
-    CampaignStore(store.root).import_legacy(0, export_workbook(book), '合成数据')
+    seed_saved_workbook(CampaignStore(store.root), export_workbook(book))
 
 
 # Measure from input through the visible result and next frame, including deferred rendering.

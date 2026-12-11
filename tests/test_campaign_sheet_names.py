@@ -12,7 +12,7 @@ from stage_workbook import DAILY, LEGACY_DAILY, LEGACY_SUMMARY, PRIMARY, SECONDA
 
 
 class CampaignSheetNamesTests(unittest.TestCase):
-    def test_upgrade_preserves_history_draft_undo_cached_edits_and_snapshot(self):
+    def test_upgrade_preserves_history_draft_cached_edits_and_snapshot(self):
         with TemporaryDirectory() as root:
             store = CampaignStore(root)
             data = empty_workbook()
@@ -30,13 +30,13 @@ class CampaignSheetNamesTests(unittest.TestCase):
                 db.execute('PRAGMA user_version=3')
                 db.execute('INSERT INTO publications VALUES(8,?,?,?)',(encode(edition),'甲','历史时间'))
                 db.execute('UPDATE draft SET revision=11,published_revision=8,projected_revision=8,data=?',(base,))
+                db.execute('CREATE TABLE import_backup (id INTEGER PRIMARY KEY, import_revision INTEGER, previous_data TEXT)')
                 db.execute('INSERT INTO import_backup VALUES (1,11,?)',(base,))
                 token = remember_base(db,10,data,private=True)
             store.snapshot.write_text(encode(edition),encoding='utf-8')
             migrated = CampaignStore(root)
             current = migrated.get()
             self.assertEqual((current['revision'],current['publishedRevision']),(11,8))
-            self.assertTrue(current['canUndoImport'])
             self.assertEqual(current['sheets'][1]['rows'],daily['rows'])
             published = migrated.published(8)
             self.assertEqual([s['name'] for s in published['sheets'][:2]],[SUMMARY,DAILY])
@@ -45,7 +45,7 @@ class CampaignSheetNamesTests(unittest.TestCase):
             expected = deepcopy(data)
             expected['sheets'][0]['name'],expected['sheets'][1]['name'] = SUMMARY,DAILY
             with closing(migrated.connect()) as db, db:
-                self.assertEqual(json.loads(db.execute('SELECT previous_data FROM import_backup').fetchone()[0]),expected)
+                self.assertEqual(db.execute('SELECT previous_data FROM import_backup').fetchone()[0],base)
                 cached = db.execute('SELECT data FROM edit_bases WHERE token=?',(token,)).fetchone()[0]
                 self.assertEqual(json.loads(zlib.decompress(cached)),expected)
                 db.execute('UPDATE edit_bases SET data=NULL WHERE token=?',(token,))
@@ -59,8 +59,6 @@ class CampaignSheetNamesTests(unittest.TestCase):
             with self.assertRaises(Conflict):
                 migrated.preview(10,[edit],merge=True,view_token=token,base_sheets=tampered)
             self.assertEqual(CampaignStore(root).published(8),published)
-            restored = migrated.undo_import(11,'甲')
-            self.assertEqual(restored['sheets'][1],expected['sheets'][1])
 
     def test_ambiguous_summary_names_roll_back_the_whole_upgrade(self):
         with TemporaryDirectory() as root:

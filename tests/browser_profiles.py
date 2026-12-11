@@ -9,17 +9,16 @@ from openpyxl import Workbook, load_workbook
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_rules_check import SOURCE, fill_owner, isolated_server, ready
+from browser_rules_check import sample_rules, fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
 from product_profiles import LOCK_WORKBOOK, read, save
 
 
 def rule_fixture(directory):
-    source=Path(directory) / 'shared_config.py'
-    rules=SOURCE.replace('["纯电", "长续航"]','["纯电", "Ultra"]')
-    rules=rules.replace('GEN_DISPLAY_NAME_MAP = {', 'GEN_DISPLAY_NAME_MAP = {"车型预告": "尊界 V800 2030款", ')
-    source.write_text(rules,encoding='utf-8')
-    return source
+    rules = sample_rules()
+    rules['battery_rules'][0]['version'] = ['纯电', 'Ultra']
+    rules['gen_names'].append(dict(id='future', source='车型预告', target='尊界 V800 2030款'))
+    return rules
 
 
 def lock_fixture(directory, first_version):
@@ -36,7 +35,7 @@ def lock_fixture(directory, first_version):
 
 
 def check(browser):
-    with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory,source=rule_fixture(directory)) as (url, store, _, _):
+    with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory,data=rule_fixture(directory)) as (url, store, _, _):
         lock_fixture(directory, '长续航版')
         campaign = CampaignStore(store.root)
         combined='尚界 Z7&Z7T 2026款'

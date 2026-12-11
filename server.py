@@ -101,7 +101,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
     def order_proof(revision,edit):
         fields=[revision,{k:v for k,v in sorted(edit.items()) if k!='orderProof'}]
         return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
-    rules=rules or RuleStore(root,None)
+    rules=rules or RuleStore(root)
     campaigns=CampaignStore(root,display_names=rules.published_display_names)
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,obj,kind='application/json; charset=utf-8'):
@@ -144,7 +144,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                                            'user':identity.get('account'), **identity, 'canReviewTotals':self.can_review_totals(identity),
                                            'canWrite':not readonly and (not proxy_secret or bool(identity))})
                 if path=='/api/runtime':
-                    return self.send(200,runtime_info(root,rules.source_path,path_sources or {}))
+                    return self.send(200,runtime_info(root,path_sources or {}))
                 if path=='/api/profiles/state':return self.send(200,product_profiles.read(campaigns.connect))
                 if path=='/api/profiles/benefit-versions':
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
@@ -220,7 +220,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
                 # A preview can include both a full editor snapshot and encoded workbooks.
-                limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/import','/api/campaign/import-preview','/api/campaign/module-import-preview') else 8
+                limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
                             '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview',
@@ -296,15 +296,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         base=campaigns.preview(body['revision'],body.get('edits',[]),**merge_args)
                         edits=module_import_edits(base,content,body.get('scope'),display_names=base['generationDisplayNames'])
                         return self.send(200,{'revision':base['revision'],'edits':edits})
-                    if path in ('/api/campaign/import','/api/campaign/import-preview'):
-                        _,content=WorkbookBatch([body]).decode({'name':'历史数据.xlsx','content':body.get('content')})
-                        if path.endswith('/import-preview'):
-                            return self.send(200,campaigns.preview_import(body['revision'],content))
-                        result=campaigns.import_legacy(body['revision'],content,operation_owner(frame_user, body),
-                                                       confirm_replace=body.get('confirmReplace') is True)
-                        return self.send(200,result)
-                    if path=='/api/campaign/undo-import':
-                        return self.send(200,campaigns.undo_import(body['revision'],operation_owner(frame_user, body)))
+
                     if path in ('/api/campaign/save','/api/campaign/publish'):
                         return self.send(200,campaigns.save(body['revision'],body['edits'],operation_owner(frame_user, body),
                                               publish=path.endswith('/publish'),resolutions=body.get('resolutions'),**merge_args))
@@ -315,6 +307,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,campaigns.publish_preview(body['revision'],body['edits']))
                     if path=='/api/campaign/export':
                         selection={key:body[key] for key in ('scope','sheets','models','dateFrom','dateTo') if key in body}
+                        if selection.get('scope') not in ('schedule','reporting'):
+                            raise ValueError('请选择导出模块')
                         result=campaigns.export(selection,source=body.get('source','published'))
                         return self.send(200,result,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     return self.send(404,{'error':'未找到'})
@@ -325,8 +319,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     if action=='export':return self.send(200,rules_excel(body['data'],scope=body.get('scope')),'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
                     if action=='save':return self.send(200,rules.save(body['data'],body['revision'],operation_owner(frame_user, body)))
                     if action=='preview':return self.send(200,rules.preview(body['data'],body['revision']))
-                    if action=='publish':return self.send(200,rules.publish(body['data'],body['revision'],body['source_hash'],operation_owner(frame_user, body)))
-                    if action=='reload':return self.send(200,rules.reload(body['revision'],body['source_hash'],operation_owner(frame_user, body),body.get('pending_token')))
+                    if action=='publish':return self.send(200,rules.publish(body['data'],body['revision'],operation_owner(frame_user, body)))
                     if action=='import':
                         state=rules.get()['draft']
                         preview=lambda data,files: preview_rules_import(data,files,scope=body.get('scope'))
@@ -345,9 +338,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
             rules.db.close()
     return Server((host,port),Handler)
 
-def runtime_info(directory,source,sources):
+def runtime_info(directory,sources):
     root=Path(directory).resolve()
-    script=Path(source).resolve() if source else None
     manifest=ROOT.parent/'app-release.json'
     release={}
     if ROOT.name=='payload' and manifest.is_file():
@@ -357,21 +349,19 @@ def runtime_info(directory,source,sources):
                 release={k:candidate.get(k) for k in ('version','gitCommit','sourceDirty','sourceRevision')}
         except (ValueError,OSError):pass
     return {'release':release,'data_dir':str(root),
-            'rules_db':str(root/'rules'/'rules.sqlite3'),'campaign_db':str(root/'campaigns'/'campaigns.sqlite3'),'shared_config':str(script) if script else '',
-            'script_exists':bool(script and script.is_file()),'sources':sources,'excel':'浏览器下载目录'}
+            'rules_db':str(root/'rules'/'rules.sqlite3'),'campaign_db':str(root/'campaigns'/'campaigns.sqlite3'),
+            'sources':sources,'excel':'浏览器下载目录'}
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8790);p.add_argument('--public-prefix',default='/vehicle-config/');p.add_argument('--data-dir');p.add_argument('--shared-config');p.add_argument('--public-origin',action='append',default=[]);p.add_argument('--read-only',action='store_true');p.add_argument('--require-proxy-identity',action='store_true');p.add_argument('--show-paths',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8790);p.add_argument('--public-prefix',default='/vehicle-config/');p.add_argument('--data-dir');p.add_argument('--public-origin',action='append',default=[]);p.add_argument('--read-only',action='store_true');p.add_argument('--require-proxy-identity',action='store_true');p.add_argument('--show-paths',action='store_true');a=p.parse_args()
     if a.host not in ['127.0.0.1','::1']:p.error('仅允许回环监听，通过部门门户代理访问')
     if not a.public_prefix.startswith('/') or not a.public_prefix.endswith('/') or '..' in a.public_prefix:p.error('公共前缀格式无效')
     workspace=next((x for x in ROOT.parents if x.name=='Project'),None)
     data_root=(ROOT / os.environ['PLANHUB_DATA_ROOT']).resolve() if os.environ.get('PLANHUB_DATA_ROOT') else ROOT.parent/'工作台数据'
     directory=a.data_dir or str(data_root/'database'/'vehicle-config')
-    source=a.shared_config or os.environ.get('VEHICLE_CONFIG_SHARED_CONFIG') or (workspace/'订单分析'/'scripts'/'config'/'shared_config.py' if workspace else None)
-    sources={'data_dir':'--data-dir' if a.data_dir else 'PLANHUB_DATA_ROOT' if os.environ.get('PLANHUB_DATA_ROOT') else '工作区默认',
-             'shared_config':'--shared-config' if a.shared_config else 'VEHICLE_CONFIG_SHARED_CONFIG' if os.environ.get('VEHICLE_CONFIG_SHARED_CONFIG') else '工作区默认' if workspace else '未配置'}
+    sources={'data_dir':'--data-dir' if a.data_dir else 'PLANHUB_DATA_ROOT' if os.environ.get('PLANHUB_DATA_ROOT') else '工作区默认'}
     if a.show_paths:
-        print(json.dumps(runtime_info(directory,source,sources),ensure_ascii=False,indent=2))
+        print(json.dumps(runtime_info(directory,sources),ensure_ascii=False,indent=2))
         return
     legacy=(workspace/'共享数据'/'车型配置') if workspace else None
     if legacy and Path(directory).resolve()==(data_root/'database'/'vehicle-config').resolve():
@@ -391,7 +381,7 @@ def main():
     else:
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    rules=RuleStore(root,source);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
+    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
     try:
         print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
         server.serve_forever()

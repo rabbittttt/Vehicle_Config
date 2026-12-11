@@ -5,10 +5,8 @@ import unittest
 
 from openpyxl import load_workbook
 
-from stage_workbook import (
-    DAILY, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook, export_workbook,
-    import_workbook, module_import_edits, module_template, validate_publication,
-)
+from stage_workbook import (DAILY, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook, module_import_edits, module_template, validate_publication)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 DAYS = ['2026-05-01', '2026-05-02']
@@ -142,7 +140,7 @@ class DailyLayoutTests(unittest.TestCase):
                 self.assertEqual(set(records),set(models))
                 for model, counts in {'零单': (None, 0), '未填': (None, None), '已填': (3, 2)}.items():
                     self.assertEqual(tuple(records[model].get(key) for key in DAYS), counts)
-                with self.assertRaisesRegex(ValueError, '导入小订首销旧表'):
+                with self.assertRaisesRegex(ValueError, '小订进度请按 D1'):
                     module_import_edits(current, legacy_workbook(rows, daily_only=True), 'reporting')
 
     def test_full_export_omits_legacy_totals_and_preserves_observed_daily_facts(self):

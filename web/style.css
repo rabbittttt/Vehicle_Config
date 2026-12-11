@@ -239,9 +239,7 @@ nav a{display:inline-flex;align-items:center;text-decoration:none}
 .price-row label { min-width:0; }
 .price-row:has(input[type="hidden"]) label { grid-column:span 2; }
 .rule-actions { display: flex; flex-wrap: wrap; gap: 4px; min-width: 132px; }
-.rule-source-status { margin: 0; padding: 10px 18px; border-bottom: 1px solid var(--border); }
 #dialog-body pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--type-table); }
-.script-diff { max-height: 40vh; overflow: auto; background: var(--bg); border-radius: 8px; padding: 14px; }
 .product-title{display:flex;align-items:center;gap:8px;font-weight:700;line-height:1.15;letter-spacing:normal}
 .title-icon{display:block;width:28px;height:28px;flex-shrink:0;color:var(--blue)}
 .planhub-embedded .product-title > .title-icon { display: none; }

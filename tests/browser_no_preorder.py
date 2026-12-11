@@ -8,7 +8,8 @@ from playwright.sync_api import expect, sync_playwright
 from browser_campaign import action, confirm, report_row, tab, view
 from browser_rules_check import fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
-from stage_workbook import DAILY, SUMMARY, empty_workbook, export_workbook
+from stage_workbook import (DAILY, SUMMARY, empty_workbook)
+from tests.workbook_fixture import seed_saved_workbook, export_workbook
 
 
 def legacy_workbook():
@@ -34,7 +35,7 @@ def legacy_workbook():
 def check(browser):
     with TemporaryDirectory() as tmp, isolated_server(tmp) as (url, catalog, *_):
         store = CampaignStore(catalog.root)
-        store.import_legacy(0, legacy_workbook(), '浏览器测试')
+        seed_saved_workbook(store, legacy_workbook())
         page = browser.new_page()
         page.goto(url)
         ready(page)

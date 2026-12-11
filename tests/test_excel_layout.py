@@ -6,7 +6,8 @@ from openpyxl import load_workbook
 
 from profile_excel import category_workbook
 from rules_excel import FIELDS, rules_excel
-from stage_workbook import DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, module_template
+from stage_workbook import (DAILY, SUMMARY, apply_edits, empty_workbook, module_template)
+from tests.workbook_fixture import export_workbook
 
 
 class ExcelLayoutTests(TestCase):

@@ -177,7 +177,7 @@ class CampaignApiTests(unittest.TestCase):
         self.assertEqual([(event['id'], event['source']) for event in events],
                          [(index, source) for index in range(23, 0, -1) for source in ('campaign', 'rules')])
         self.assertEqual(history(q='OPERATOR')['total'], 46)
-        self.assertEqual(history(q='脚本')['total'], 23)
+        self.assertEqual(history(q='订单规则')['total'], 23)
         self.assertEqual(history(q='#23')['history'], events[:2])
         self.assertEqual(history(page=2, q='无匹配'), {'history': [], 'total': 0, 'page': 1})
         with self.assertRaises(HTTPError) as error:
@@ -339,7 +339,7 @@ class CampaignApiTests(unittest.TestCase):
             self.assertNotIn('大定进度', sheets)
             direct = sheets['直接大定进度']['rows']
             self.assertEqual(direct[1][direct[0].index('D1')], 4)
-        with self.post('export', {'sheets':['小订进度'],'models':['测试车型'],
+        with self.post('export', {'scope':'reporting','sheets':['小订进度'],'models':['测试车型'],
                                   'dateFrom':'2026-11-25','dateTo':'2026-11-25'}) as response:
             book = load_workbook(BytesIO(response.read()), data_only=True)
         try:
@@ -479,8 +479,19 @@ class CampaignApiTests(unittest.TestCase):
         self.assertIsInstance(datetime.fromisoformat(entry['time']), datetime)
         self.assertEqual(history('?q=does-not-match')['total'], 0)
 
+    def test_retired_routes_leave_the_database_unchanged(self):
+        for path, expected in [('campaign/import',404), ('campaign/import-preview',404),
+                               ('campaign/undo-import',404), ('rules/reload',404), ('campaign/export',400)]:
+            with self.subTest(path=path):
+                request = Request(self.base + path, data=b'{}', headers={'X-CSRF-Token':self.token})
+                with self.assertRaises(HTTPError) as failed:
+                    urlopen(request)
+                self.assertEqual(failed.exception.code, expected)
+                failed.exception.close()
+        self.assertEqual(self.draft()['revision'], 0)
+
     def test_invalid_upload_and_missing_csrf_leave_empty_draft(self):
-        for body, token, status in (({'revision':0,'content':'bad'}, None, 400),
+        for body, token, status in (({'revision':0,'content':'bad'}, None, 404),
                                     ({'revision':0,'content':'anything'}, 'invalid', 403)):
             with self.assertRaises(HTTPError) as failed:
                 self.post('import', body, token)

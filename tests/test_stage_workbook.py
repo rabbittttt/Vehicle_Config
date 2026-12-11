@@ -6,8 +6,8 @@ from xml.etree import ElementTree as ET
 
 from openpyxl import load_workbook
 
-from stage_workbook import (DAILY, SUMMARY, SUMMARY_FIELDS, apply_edits, empty_workbook, export_workbook,
-                            import_workbook, module_import_edits, validate_publication)
+from stage_workbook import (DAILY, SUMMARY, SUMMARY_FIELDS, apply_edits, empty_workbook, module_import_edits, validate_publication)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 def summary(row, **columns):
@@ -547,7 +547,7 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertIn('D1',next(book['直接大定进度'].values))
         book.close()
         with self.assertRaisesRegex(ValueError,'结束日期早于'):
-            export_workbook(data,{**options,'dateFrom':'2026-04-01'})
+            export_workbook(data,{**options,'scope':'reporting','dateFrom':'2026-04-01'})
 
     def test_daily_counts_drive_progress_rates_and_keep_unknown_distinct(self):
         def observation(sheet, day, value, section=1):

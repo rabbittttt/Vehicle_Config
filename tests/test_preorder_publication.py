@@ -8,37 +8,22 @@ from urllib.request import urlopen
 from openpyxl import load_workbook
 
 from campaign_store import CampaignStore
-from stage_workbook import SUMMARY, empty_workbook, export_workbook
-
-
-def legacy_source():
-    book = load_workbook(BytesIO(export_workbook(empty_workbook())))
-    try:
-        ws = book[SUMMARY]
-        ws['A2'], ws['I2'], ws['J2'], ws['K2'] = '直接首销', 'NA', 'NA', '2026-11-01'
-        ws['A3'] = '待定车型'
-        ws['A4'], ws['I4'] = '已开小订', '2026-10-01'
-        progress = book['直接大定进度']
-        progress.delete_rows(1,progress.max_row)
-        progress.append(['代际名','小订开始日期','小订结束日期','D1'])
-        progress.append(['直接首销','NA','NA',5])
-        out = BytesIO()
-        book.save(out)
-        return out.getvalue()
-    finally:
-        book.close()
+from stage_workbook import (SUMMARY, empty_workbook)
+from tests.workbook_fixture import export_workbook
 
 
 class PreorderPublicationTests(unittest.TestCase):
     def test_history_database_snapshot_and_excel_agree_after_restart(self):
         with TemporaryDirectory() as root:
             store = CampaignStore(root)
-            raw = legacy_source()
-            draft = store.import_legacy(0, raw, '测试')
+            edits = [dict(sheet=SUMMARY,row=row,col=col,value=value)
+                     for row,col,value in [(2,1,'直接首销'), (2,9,'NA'), (2,11,'2026-11-01'),
+                                           (3,1,'待定车型'), (4,1,'已开小订'), (4,9,'2026-10-01')]]
+            edits.append(dict(sheet='直接大定进度',model='直接首销',day=1,value=5))
+            draft = store.save(0, edits, '测试')
             published = store.save(draft['revision'], [], '测试', publish=True)
             self.assertFalse(published['hasUnpublishedChanges'])
             self.assertEqual(store.published(1, editor=True)['sheets'], draft['sheets'])
-            self.assertTrue(store.preview_import(published['revision'],raw)['identical'])
 
             with closing(store.connect()) as db:
                 payload = json.loads(db.execute('SELECT data FROM publications WHERE revision=1').fetchone()[0])
@@ -67,7 +52,7 @@ class PreorderPublicationTests(unittest.TestCase):
             self.assertEqual(latest['sheets'], reopened.published(2, editor=True)['sheets'])
             with self.assertRaisesRegex(ValueError,'没有需要发布'):
                 reopened.save(latest['revision'], [], '测试', publish=True)
-            book = load_workbook(BytesIO(reopened.export({}, source='published')))
+            book = load_workbook(BytesIO(reopened.export({'scope':'schedule'}, source='published')))
             try:
                 self.assertEqual((book[SUMMARY]['I2'].value, book[SUMMARY]['J2'].value), ('NA','NA'))
                 self.assertNotIn('有小订', [c.value for c in book[SUMMARY][1]])

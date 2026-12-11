@@ -3,11 +3,8 @@ from io import BytesIO
 import unittest
 from openpyxl import Workbook, load_workbook
 
-from stage_workbook import (
-    DAILY, PRIMARY, PROGRESS_SHEETS, SECONDARY, SUMMARY, apply_edits, empty_workbook,
-    export_workbook, generation_display_names, import_workbook, module_import_edits,
-    normalize_generation_names, validate_publication,
-)
+from stage_workbook import (DAILY, PRIMARY, PROGRESS_SHEETS, SECONDARY, SUMMARY, apply_edits, empty_workbook, generation_display_names, module_import_edits, normalize_generation_names, validate_publication)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 RAW, STD = '智界RX 2027款', '智界 RX 2027款'
 RULE = {RAW: STD}

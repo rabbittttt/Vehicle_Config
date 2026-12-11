@@ -111,9 +111,6 @@ function flags() {
   $('#import').disabled=history || readonly || !excelReady;
   $('#export').disabled=$('#template').disabled=history || !excelReady;
   $('#clear-filters').disabled=!searchValue();
-  $('#campaign-import').hidden=$('#reload-rules').hidden=readonly;
-  $('#campaign-import').disabled=$('#reload-rules').disabled=readonly || !csrf;
-  $('#campaign-undo-import').hidden=readonly || !campaignEditor.canUndoImport();
   $('#undo').disabled=readonly || history || !editor.canUndo();
   $('#redo').disabled=readonly || history || !editor.canRedo();
   updateDraftStatus();
@@ -342,7 +339,7 @@ async function renderHistory(search=searchValue(),notifyRefresh=false) {
       const action=rules?`data-rule-action="history" data-rule-id="${esc(record.id)}"`:
         `data-history-source="${esc(record.source)}" data-history-id="${esc(record.id)}"`;
       const link=`<button class="link" ${action}>查看差异</button>`;
-      return `<tr><td>${rules?'脚本规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
+      return `<tr><td>${rules?'订单规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
     });
     const empty=search?'<strong>没有匹配的变更记录</strong><button data-clear>清空搜索</button>':'<strong>暂无变更记录</strong>';
     content.innerHTML=rows.length?`<div class="scroll"><table><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
@@ -517,14 +514,11 @@ document.addEventListener('click',e=>{
     showDataTools(false);
     toolsButton.focus({preventScroll:true});
   }
-  if(b.id==='reload-rules' || b.hasAttribute('data-reload-rules'))return orderRules.syncFromScript();
-  if(b.id==='campaign-import')return campaignEditor.selectLegacy();
-  if(b.id==='campaign-undo-import')return campaignEditor.undoImport();
   if(b.hasAttribute('data-runtime'))return run(async()=>{
     const info=await api('runtime');
     const rows=[['数据目录',info.data_dir,info.sources.data_dir],
-      ['规则数据库',info.rules_db],['小订与首销数据库',info.campaign_db],['规则脚本',info.shared_config||'未配置',info.sources.shared_config],
-      ['脚本状态',info.script_exists?'文件存在':'文件未找到'],['Excel 导出',info.excel]];
+      ['规则数据库',info.rules_db],['小订与首销数据库',info.campaign_db],
+      ['Excel 导出',info.excel]];
     if(info.release.version)rows.push(['运行包版本',info.release.version],['构建提交',info.release.gitCommit||'旧包未记录',info.release.sourceDirty?'含未提交修改':'']);
     modal('运行路径','<dl>'+rows.map(([label,value,source])=>`<dt>${esc(label)}</dt><dd>${esc(value)} ${source?'（'+esc(source)+'）':''}</dd>`).join('')+'</dl>');
   });
@@ -598,10 +592,6 @@ $('#import').onclick=()=>{
 $('#file').onchange=e=>{
   const files=[...e.target.files];e.target.value='';
   if(files.length)run(()=>excelTools(tab).importFiles(files),'正在预览导入…');
-};
-$('#campaign-file').onchange=event=>{
-  const files=[...event.target.files];event.target.value='';
-  if(files.length) run(()=>campaignEditor.importFiles(files),'正在比对旧表与草稿…');
 };
 window.addEventListener('keydown',event=>{
   if(event.defaultPrevented||event.altKey||event.isComposing||!(event.ctrlKey||event.metaKey))return;

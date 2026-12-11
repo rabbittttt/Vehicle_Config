@@ -60,7 +60,12 @@ def test_editor(browser):
         expect(add).to_be_focused()
         expect(page.locator("#save")).to_be_disabled()
 
-        add_vehicle(page)
+        add.click()
+        name.fill("未保存车型甲")
+        page.get_by_label("小订开始日期", exact=True).fill("2026-11-01")
+        page.get_by_label("小订结束日期", exact=True).fill("2026-11-03")
+        page.locator("#confirm").click()
+        ready(page)
         expect(page.locator("#content")).to_contain_text("未保存车型甲")
         page.keyboard.press("Control+z")
         expect(page.locator("#content")).not_to_contain_text("未保存车型甲")
@@ -85,11 +90,6 @@ def test_editor(browser):
         expect(page.locator("#import")).to_have_attribute("title", "导入代际规则（Excel）")
         expect(page.locator("#export")).to_have_accessible_name("导出代际规则（Excel）")
         expect(page.locator("#publish")).to_be_enabled()
-        page.locator("#data-tools").click()
-        page.locator("#reload-rules").click()
-        ready(page)
-        expect(page.locator("#dialog")).to_be_hidden()
-        expect(page.locator("#notice")).to_contain_text("已与脚本一致")
         page.locator('[data-rule-action="edit"]').click()
         target = page.locator('[name="target"]')
         original = target.input_value()
@@ -170,14 +170,13 @@ def test_reload_drafts(browser):
             return dialog
 
         switch_view(page, "schedule", "benefits")
-        dialog = prompt("购车权益与竞品车型")
+        dialog = prompt("车型资料")
         dialog.get_by_role("button", name="取消", exact=True).click()
         switch_view(page, "schedule", "rivals")
         expect(rival).to_have_value("待定竞品")
         for tab, view, group in [
-            ("schedule", "benefits", "购车权益与竞品车型"),
+            ("schedule", "benefits", "车型资料"),
             ("options", "battery_rules", "代际规则、电池与选配"),
-            ("reporting", "dailyOrders", "车型与日程、小订首销填报"),
         ]:
             switch_view(page, tab, view)
             expect(page.locator("#save")).to_be_enabled()
@@ -221,108 +220,6 @@ def test_reload_drafts(browser):
         page.close()
 
 
-def test_global_tools(browser):
-    with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, source):
-        original = rules.get()["draft"]
-        source.write_text(source.read_text(encoding="utf-8").replace("80度", "90度"), encoding="utf-8")
-        script = source.read_bytes()
-        page = browser.new_page(viewport={"width": 1440, "height": 900})
-        page.goto(url)
-        ready(page)
-        fill_owner(page)
-        tools = page.locator("#data-tools")
-        panel = page.locator("#data-tools-panel")
-        reload_rules = panel.locator("#reload-rules")
-        # Start with an unsaved, filtered schedule. The rule editor has not been opened.
-        add_vehicle(page)
-        page.locator("#search").fill("未保存车型甲")
-        invalid_script = script.replace(b', 3000, False', b', "TBD", False')
-        assert invalid_script != script
-        source.write_bytes(invalid_script)
-        requests = []
-        page.on("request", lambda req: requests.append((req.method, req.url.split("/api/")[-1]))
-                if "/api/" in req.url else None)
-        tools.click()
-        reload_rules.click()
-        dialog = page.locator("#dialog")
-        expect(dialog).to_be_visible()
-        for detail in ("脚本检查未通过", "本次未载入", "OPTION_CONFIG 第", "车型甲 2026款",
-                       "舒适/功能选配", "天窗", "TBD", str(source.resolve())):
-            expect(dialog).to_contain_text(detail)
-        assert requests == [("GET", "rules/state")]
-        expect(page.locator("#confirm")).to_be_hidden()
-        page.locator("#cancel").click()
-        expect(page.locator("#save")).to_be_enabled()
-        assert rules.get()["draft"] == original
-        assert source.read_bytes() == invalid_script
-
-        # Retry the same action once the file on disk has a valid price.
-        source.write_bytes(script)
-        tools.click()
-        expect(reload_rules).to_have_text("从脚本重新载入")
-        reload_rules.click()
-        expect(dialog).to_be_visible()
-        for label in ("shared_config.py", "代际显示名称", "代际合并", "电池包规则", "选配名称合并", "选配金"):
-            expect(dialog).to_contain_text(label)
-        page.locator("#cancel").click()
-        expect(dialog).to_be_hidden()
-        expect(tools).to_be_focused()
-        assert rules.get()["draft"] == original
-
-        tools.click()
-        reload_rules.click()
-        page.get_by_role("button", name="替换规则并载入").click()
-        expect(dialog).to_be_hidden()
-        ready(page)
-        expect(page.locator("[data-tab=schedule]")).to_have_attribute("aria-current", "page")
-        expect(page.locator("#search")).to_have_value("未保存车型甲")
-        expect(page.locator("#content")).to_contain_text("未保存车型甲")
-        expect(page.locator("#save")).to_be_enabled()
-        expect(page.locator("#undo")).to_be_enabled()
-        assert len(CampaignStore(store.root).get()["sheets"][0]["rows"]) == 1
-        assert rules.get()["draft"]["data"]["battery_rules"][0]["capacity"] == "90度"
-        assert script == source.read_bytes()
-
-        # An in-browser rule edit also needs confirmation when the script itself is unchanged.
-        switch_view(page, "generation", "gen_names")
-        page.locator('[data-rule-action="edit"]').click()
-        page.locator('[name="target"]').fill("尚未保存的规则")
-        page.locator("#confirm").click()
-        ready(page)
-        page.locator("[data-tab=schedule]").click()
-        tools.click()
-        reload_rules.click()
-        expect(dialog).to_be_visible()
-        page.locator("#cancel").click()
-        switch_view(page, "generation", "gen_names")
-        expect(page.locator("#content")).to_contain_text("尚未保存的规则")
-        expect(page.locator("#save")).to_be_enabled()
-
-        for tab in ("schedule", "generation", "options", "reporting", "history"):
-            page.locator(f"[data-tab={tab}]").click()
-            check_header_actions(page, tab)
-            tools.focus()
-            tools.press("Enter")
-            expect(tools).to_have_attribute("aria-expanded", "true")
-            expect(reload_rules).to_be_visible()
-            expect(panel.get_by_role("button", name="运行路径")).to_be_visible()
-            page.keyboard.press("Tab")
-            assert panel.evaluate("el => el.contains(document.activeElement)")
-            page.keyboard.press("Escape")
-            expect(panel).to_be_hidden()
-            expect(tools).to_be_focused()
-
-        page.set_viewport_size({"width": 390, "height": 844})
-        page.locator("[data-tab=reporting]").click()
-        check_header_actions(page, "reporting")
-        tools.click()
-        expect(reload_rules).to_be_in_viewport(ratio=1)
-        expect(panel.get_by_role("button", name="运行路径")).to_be_in_viewport(ratio=1)
-        page.locator("h1").click()
-        expect(panel).to_be_hidden()
-        page.close()
-
-
 def test_readonly(browser):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory, readonly=True) as (url, store, rules, _):
         CampaignStore(store.root).save(0, [dict(sheet="阶段汇总", row=2, col=1, value="已发布车型")], "验收", publish=True)
@@ -338,7 +235,7 @@ def test_readonly(browser):
         page.locator("#data-tools").click()
         expect(page.locator("#reload-rules")).to_be_hidden()
         page.get_by_role("button", name="运行路径").click()
-        expect(page.locator("#dialog")).to_contain_text("shared_config.py")
+        expect(page.locator("#dialog")).to_contain_text("rules.sqlite3")
         page.locator("#cancel").click()
         expect(page.locator("#content")).to_contain_text("已发布车型")
         expect(page.locator('[data-campaign-action="add-stage"]')).to_have_count(0)
@@ -351,9 +248,9 @@ def test_readonly(browser):
         expect(page.locator("[data-rule-action]")).to_have_count(0)
         expect(page.locator("#export")).to_be_enabled()
         switch_view(page, "history")
-        for source_name in ("日程与填报", "脚本规则"):
+        for source_name in ("日程与填报", "订单规则"):
             expect(page.get_by_role("cell", name=source_name)).to_be_visible()
-        rules_record = page.get_by_role("row").filter(has=page.get_by_role("cell", name="脚本规则"))
+        rules_record = page.get_by_role("row").filter(has=page.get_by_role("cell", name="订单规则"))
         rules_record.get_by_role("button", name="查看差异").click()
         expect(page.locator("#dialog")).to_contain_text("历史名称")
         expect(page.get_by_role("button", name="恢复到编辑区")).to_have_count(0)
@@ -423,15 +320,6 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
         assert campaign.published()["revision"] == 0
         assert rules.get()["published"]["data"]["gen_names"][0]["target"] != "待发布代际"
 
-        original_source = source.read_bytes()
-        source.write_bytes(original_source + b"\n# changed outside the workbench\n")
-        publish.click()
-        expect(dialog).to_contain_text("源文件已被其他程序修改")
-        expect(confirm).to_be_hidden()
-        page.locator("#cancel").click()
-        assert publications == []
-        assert campaign.published()["revision"] == 0
-        source.write_bytes(original_source)
 
         publish.click()
         owner = dialog.get_by_label("本次维护人")
@@ -458,7 +346,7 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
         dialog.get_by_role("button", name="重新核对", exact=True).click()
         expect(dialog.get_by_role("heading", level=3)).to_have_text(["代际规则、电池与选配"])
         expected_rule = "其他人保存的新代际" if concurrent_rule_save else "待发布代际"
-        expect(dialog.locator(".script-diff")).to_contain_text(expected_rule)
+        expect(dialog.locator(".diff")).to_contain_text(expected_rule)
         confirm.click()
         expect(dialog).to_be_hidden()
         expect(publish).to_be_disabled()
@@ -474,7 +362,7 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
         page.locator("header #search").fill("统一发布维护人")
         records = page.locator("#content tbody tr")
         expect(records).to_have_count(2)
-        for source_name in ("日程与填报", "脚本规则"):
+        for source_name in ("日程与填报", "订单规则"):
             expect(records.filter(has_text=source_name)).to_contain_text("统一发布维护人")
         page.close()
 
@@ -484,10 +372,9 @@ if __name__ == "__main__":
         browser = pw.chromium.launch(channel="msedge")
         test_editor(browser)
         test_reload_drafts(browser)
-        test_global_tools(browser)
         test_publication_retry(browser)
         test_publication_retry(browser, concurrent_rule_save=True)
         test_publication_retry(browser, lose_campaign_response=True)
         test_readonly(browser)
         browser.close()
-    print("Workflow UX passed: editor workflows, global rule reload scope, keyboard and mobile access, and readonly tools.")
+    print("Workflow UX passed: editor workflows, draft reload, keyboard and mobile access, and readonly tools.")

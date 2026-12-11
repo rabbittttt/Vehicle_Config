@@ -1,4 +1,4 @@
-"""Structured XLSX interchange for the managed shared_config rule constants."""
+"""Structured XLSX interchange for vehicle configuration rules."""
 import copy
 import io
 import json

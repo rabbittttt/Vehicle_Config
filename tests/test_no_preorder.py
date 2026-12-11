@@ -4,9 +4,8 @@ import unittest
 
 from openpyxl import load_workbook
 
-from stage_workbook import (DAILY, DIRECT, SUMMARY, apply_edits, empty_workbook,
-                            export_workbook, import_workbook, module_import_edits,
-                            validate_publication)
+from stage_workbook import (DAILY, DIRECT, SUMMARY, apply_edits, empty_workbook, module_import_edits, validate_publication)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 def legacy_dates(start, end, with_counts=False, duration='=J2-I2+1'):

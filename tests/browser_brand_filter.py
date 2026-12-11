@@ -51,23 +51,46 @@ def check_shared_header(page):
     page.set_viewport_size({"width":1440, "height":900})
 
 
-SOURCE = """
-GEN_DISPLAY_NAME_MAP = {"首发甲": "问界 M7 2026款", "首发乙": "智界 S7 2026款", "预告车型": "尚界 Z7 2029款"}
-MERGE_GROUPS = {}
-BATTERY_RULES = [(["M7","2026"], [], [], "61度"), (["S7","2026"], [], [], "85度")]
-MERGE_OPTIONS = {"通用别名": "通用选配"}
-OPTION_CONFIG = {"问界 M7 2026款": {"外观": [("珍珠白", 0, False, {})]},
-                 "智界 S7 2026款": {"外观": [("曜石黑", 0, False, {})]}}
-"""
+RULES = {'gen_names': [{'id': 'gen_names1', 'source': '首发甲', 'target': '问界 M7 2026款'},
+               {'id': 'gen_names2', 'source': '首发乙', 'target': '智界 S7 2026款'},
+               {'id': 'gen_names3', 'source': '预告车型', 'target': '尚界 Z7 2029款'}],
+ 'option_names': [{'id': 'option_names1', 'source': '通用别名', 'target': '通用选配'}],
+ 'merge_groups': [],
+ 'battery_rules': [{'id': 'battery_rules1',
+                    'generation': ['M7', '2026'],
+                    'version': [],
+                    'sku': [],
+                    'capacity': '61度'},
+                   {'id': 'battery_rules2',
+                    'generation': ['S7', '2026'],
+                    'version': [],
+                    'sku': [],
+                    'capacity': '85度'}],
+ 'option_prices': [{'id': 'option_prices1',
+                    'generation': '问界 M7 2026款',
+                    'category': '外观',
+                    'name': '珍珠白',
+                    'price': 0,
+                    'default': False,
+                    'versions': [],
+                    'match_versions': [],
+                    'seat': ''},
+                   {'id': 'option_prices2',
+                    'generation': '智界 S7 2026款',
+                    'category': '外观',
+                    'name': '曜石黑',
+                    'price': 0,
+                    'default': False,
+                    'versions': [],
+                    'match_versions': [],
+                    'seat': ''}]}
 
 
 def check(browser):
     m7, m9, s7, other = "问界 M7 2026款", "问界 M9 2027款", "智界 S7 2026款", "示例车型 2025款"
     m9_ultra = "问界 M9 Ultra 2026款"
     with tempfile.TemporaryDirectory() as directory:
-        source = Path(directory) / "shared_config.py"
-        source.write_text(SOURCE, encoding="utf-8")
-        with isolated_server(directory, source=source) as (url, store, _, _):
+        with isolated_server(directory, data=RULES) as (url, store, _, _):
             campaign = CampaignStore(store.root)
             campaign.save(0, [{"sheet":"阶段汇总", "row":i, "col":1, "value":name}
                               for i, name in enumerate((m7, m9, m9_ultra, s7, other), 2)], "验收", publish=True)

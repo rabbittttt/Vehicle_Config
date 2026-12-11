@@ -26,7 +26,6 @@ const campaignEditor = (() => {
   const ready = () => Boolean(current?.available);
   const isDirty = () => edits.length > 0;
   const hasPendingProjection = () => Boolean(saved?.projectionPending);
-  const canUndoImport = () => Boolean(saved?.canUndoImport && !isDirty());
   const sheet = name => current?.sheets.find(item => item.name === name);
   const reportingSheets = () => current.sheets.filter(info=>Object.values(reportMetrics).includes(info.name));
   async function draftRequest(path,changes,extra={},request=api) {
@@ -1125,53 +1124,10 @@ const campaignEditor = (() => {
       changes.length ? ()=>apply(changes) : null,'应用');
     if (!changes.length) $('#cancel').textContent='关闭';
   }
-  const saveBeforeImport = '车型日程或填报数据有未保存修改。请先保存草稿，再导入旧表。';
-  function selectLegacy() {
-    if (readonly || busy) return;
-    if (isDirty()) {notice(saveBeforeImport,true);return;}
-    $('#campaign-file').click();
-  }
-  function stageList(label, stages) {
-    if (!stages.length) return '';
-    const list = stages.map(s=>`<li>${esc([s.generation,s.subgeneration].filter(Boolean).join(' · '))}</li>`).join('');
-    return `<details><summary>${label} · ${stages.length} 项</summary><ul>${list}</ul></details>`;
-  }
-  async function importFiles(files) {
-    if (readonly) return;
-    if (isDirty()) throw Error(saveBeforeImport);
-    if (files.length!==1) throw Error('请选择一份旧工作簿');
-    const file=files[0];
-    if(file.size>8*1024*1024) throw Error('旧表不能超过 8 MB');
-    // Use the current server revision. Other editors keep their own local input and undo stacks.
-    const latest=await api('campaign/state');
-    const content=await fileBase64(file);
-    const result=await api('campaign/import-preview',{revision:latest.revision,content});
-    const changes=result.changes;
-    const rows=changes.tables.filter(isConfigSheet).map(t=>`<tr><td>${esc(t.name)}</td><td>${esc(t.before)}</td><td>${esc(t.after)}</td><td>${t.changed?'有变更':'相同'}</td></tr>`).join('');
-    const comparison=table(['工作表','导入前记录数','导入后记录数','内容'],rows);
-    const description=result.identical?'旧表与当前草稿相同。':result.requiresConfirmation
-      ? `确认后，整份${draftName}将替换为旧表内容。核对后可另行发布。`
-      : `旧表将导入为${draftName}。`;
-    writeModal('旧表导入预览',`<div class="file-list"><span>${esc(file.name)}</span></div><p>${description}</p>${comparison}
-      <div class="campaign-import-stages">${stageList('新增车型阶段',changes.addedStages)}${stageList('移出车型阶段',changes.removedStages)}</div>`,
-      result.identical ? null : async()=>{
-        const imported=await writeApi('campaign/import',{revision:result.revision,content,confirmReplace:true});
-        accept(imported); notice(`旧表已导入${draftName}`);
-      }, result.requiresConfirmation?'替换草稿':'导入草稿');
-    if(result.identical)$('#cancel').textContent='关闭';
-  }
-  function undoImport() {
-    if (readonly || busy || !canUndoImport()) return;
-    const revision=saved.revision;
-    writeModal('撤销旧表导入',`<p>恢复导入前的${draftName}。</p>`,async()=>{
-      accept(await writeApi('campaign/undo-import',{revision}));
-      notice('已恢复导入前的草稿');
-    },'恢复草稿');
-  }
-  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,canUndoImport,selectLegacy,undoImport,hasPendingPublish,
+  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),
     categoryRequest:(path,extra,request)=>draftRequest(path,edits,extra,request),
-    render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,downloadTemplate,importFiles,importModule};
+    render:renderView,load,hasPendingProjection,handle,save,preparePublish,openExport,downloadTemplate,importModule};
 })();

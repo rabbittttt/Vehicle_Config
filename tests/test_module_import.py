@@ -4,9 +4,8 @@ import unittest
 
 from openpyxl import Workbook, load_workbook
 
-from stage_workbook import (
-    DAILY, SUMMARY, apply_edits, empty_workbook, export_workbook, import_workbook, module_import_edits, module_template,
-)
+from stage_workbook import (DAILY, SUMMARY, apply_edits, empty_workbook, module_import_edits, module_template)
+from tests.workbook_fixture import export_workbook, import_workbook
 
 
 def summary_cell(row, col, value):

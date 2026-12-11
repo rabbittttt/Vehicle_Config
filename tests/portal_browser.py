@@ -6,8 +6,8 @@ from urllib.parse import unquote
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_campaign import legacy_file
-from stage_workbook import apply_edits, empty_workbook, export_workbook
+from stage_workbook import (apply_edits, empty_workbook)
+from tests.workbook_fixture import export_workbook
 
 
 def check(browser, url):
@@ -99,17 +99,6 @@ def check_imports(page, app, account, model):
     expect(app.get_by_role('heading', name='导入预览')).to_be_visible()
     app.locator('#cancel').click()
     expect(app.locator('#content')).not_to_contain_text(model)
-
-    app.locator('#data-tools').click()
-    submit(app.get_by_role('button', name='导入小订首销旧表'), '旧表.xlsx', legacy_file(model), 'import-preview')
-    expect(app.get_by_role('heading', name='旧表导入预览')).to_be_visible()
-    expect(app.get_by_label('本次维护人', exact=True)).to_have_value(account)
-    with page.expect_response(lambda response: response.url.endswith('/api/campaign/import')) as reply:
-        app.locator('#confirm').click()
-    check_identity(reply.value)
-    expect(app.locator('#dialog')).to_be_hidden()
-    expect(app.locator('#content')).to_contain_text(model)
-
 
 def check_account_change(browser, url, *, legacy_portal=False):
     page = browser.new_page(viewport={'width': 1440, 'height': 1000})

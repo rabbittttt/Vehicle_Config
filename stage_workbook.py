@@ -10,7 +10,7 @@ import re
 from zipfile import BadZipFile
 
 from openpyxl import Workbook
-from openpyxl.utils import column_index_from_string, get_column_letter
+from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
 
 from excel_style import style_header
@@ -553,9 +553,6 @@ def _sheet_sources(names, scope):
         if canonical in sources:
             raise ValueError(f'{sources[canonical]} 与 {raw} 同时对应 {canonical}，请核对工作表')
         sources[canonical] = raw
-    missing = [name for name in IMPORT_SHEETS if name not in sources] if scope is None else []
-    if missing:
-        raise ValueError('缺少工作表：'+'、'.join(missing))
     return sources
 
 
@@ -608,142 +605,35 @@ def _cached(cell, cache_cell, sheet, numeric):
     return cache_cell
 
 
-def _summary_formula(formula, col, n, mapping):
-    """Recognize only equations over the mapped input columns on this row."""
-    if not isinstance(formula,str):
-        return None
-    formula = re.sub(r'\$(?=[A-Z0-9])','',formula.strip().upper())
-    formula = re.sub(r'\s*([=/(),+*-])\s*', r'\1', formula)
-    refs = {idx+1:get_column_letter(source+1)+str(n) for source,idx in mapping.items()}
-    try:
-        if col in RATIOS:
-            a,b = RATIOS[col]
-            division = f'{refs[a]}/{refs[b]}'
-            if formula == '='+division:
-                return 'derived'
-            for fallback,kind in (('0','zero'),('""','blank')):
-                if formula in (f'=IFERROR({division},{fallback})',
-                               f'=IF({refs[b]}=0,{fallback},{division})'):
-                    return kind
-        elif col in (13,14):
-            a,b = SUMMARY_INPUTS[col]
-            if any(formula == f'={refs[b]}-{get_column_letter(j+1)}{n}+1'
-                   for j,idx in mapping.items() if idx == a-1):
-                return 'derived'
-    except KeyError:
-        pass  # An input column is absent from this workbook.
-    return None
-
-
-def _legacy_ratio_value(formula, cells, caches, n, source_column, division_error):
-    """Read a historical same-row division using its own operands."""
-    if not isinstance(formula,str):
-        return NotImplemented
-    ref = rf'\$?([A-Z]{{1,3}})\$?{n}'
-    match = re.fullmatch(rf'=\s*{ref}\s*/\s*{ref}\s*',formula,re.IGNORECASE)
-    if not match:
-        return NotImplemented
-    a,b = (column_index_from_string(column)-1 for column in match.groups())
-    if source_column in (a,b) or max(a,b)>=len(cells):
-        return NotImplemented
-    if division_error:
-        return None  # Excel has already determined that this rate is undefined.
-    numerator,denominator = caches[a].value,caches[b].value
-    if cells[b].value is None or (type(denominator) in (int,float) and denominator==0):
-        return None
-    if type(denominator) not in (int,float):
-        return NotImplemented
-    if cells[a].value is None:
-        return None
-    if type(numerator) not in (int,float):
-        return NotImplemented
-    return _num(numerator/denominator)
-
-
-def _summary_row(cells, caches, mapping, ignored, n, epoch, source, full_import=True):
+def _module_summary_row(cells, caches, mapping, n, epoch, source):
     row = [None] * len(SUMMARY_FIELDS)
-    override = set()
-    zero_fallback = set()
-    pending = {}
-    template_only = True
     na_dates = _na_date_columns(cells,caches,(j for j,idx in mapping.items() if idx in (8,9) and j < len(cells)))
-    for j,cell in enumerate(cells):
-        if cell.value is None or j in ignored:
+    for j, idx in mapping.items():
+        if j >= len(cells) or cells[j].value is None:
             continue
-        if j not in mapping:
-            if not full_import:
-                continue
-            raise ValueError(f'{source} {cell.coordinate} 所在列有数据但缺少表头，请核对')
-        idx = mapping[j]
-        col = idx+1
+        cell = cells[j]
         field = SUMMARY_FIELDS[idx]
-        if na_dates and field=='小订天数':
-            continue  # No duration applies, including stale Excel formula results.
-        cache = caches[j]
-        kind = _summary_formula(cell.value,col,n,mapping) if cell.data_type=='f' and col in COMPUTED else None
-        division_error = col in RATIOS and cache.data_type=='e' and cache.value=='#DIV/0!'
-        if kind=='zero' and col in RATIOS:
-            zero_fallback.add(col)
-        missing_result = cache.value is None or division_error or (cache.data_type=='str' and cache.value=='')
-        if not kind and cell.data_type=='f' and field in RATE_FIELDS and missing_result:
-            value = _legacy_ratio_value(cell.value,cells,caches,n,j,division_error)
-            if value is not NotImplemented:
-                row[idx] = value
-                override.add(col)
-                if value not in (None,0):
-                    template_only = False
-                continue
-        # Subtracting two empty dates and adding one gives 1 on a template row.
-        empty_days = col in (13,14) and cache.value==1
-        if not kind or (cache.value not in (None,'',0) and not division_error and not empty_days):
-            template_only = False
-        if kind and missing_result:
-            pending[col] = kind
-            continue
-        resolved = None if j in na_dates else _cached(cell,cache,source,field in DATE_FIELDS or idx>=12)
         try:
-            value = NO_PREORDER if resolved is None else _import_scalar(resolved,field,epoch)
-            if field in (PRIMARY,SECONDARY) and value is not None:
-                value = _text(value)
-            if idx>=12 and value is not None:
-                if field in RATE_FIELDS and isinstance(value,str) and value.strip().endswith('%'):
-                    value = _num(value.strip()[:-1])/100
-                else:
-                    value = _num(value,integer=field not in RATE_FIELDS)
+            if j in na_dates:
+                value = NO_PREORDER
+            else:
+                resolved = _cached(cell,caches[j],source,field in DATE_FIELDS or idx >= 12)
+                value = _import_scalar(resolved,field,epoch)
+                if field in (PRIMARY, SECONDARY) and value is not None:
+                    value = _text(value)
+                if idx >= 12 and value is not None:
+                    value = _num(value,integer=True)
             if field == '小订开始日期':
-                if value in (None, ''):
+                if value in (None,''):
                     continue
                 if row[idx] is not None and value != row[idx]:
                     raise ValueError('与同一行的另一列小订开始日期不一致')
             row[idx] = value
-        except (TypeError,ValueError,OverflowError) as exc:
+        except (TypeError, ValueError, OverflowError) as exc:
             raise ValueError(f'{source} {cell.coordinate}「{field}」：{exc}') from exc
-        if col in COMPUTED and cell.data_type=='f':
-            if not kind:
-                override.add(col)
-        elif col==30:
-            override.add(col)
-    if template_only:
-        return [],[],[]
     if na_dates:
         _mark_no_preorder(row,(8,9),f'{source}第 {n} 行')
-    for col,kind in sorted(pending.items()):
-        row[col-1] = _calculated_summary_value(row,col,zero_fallback=kind=='zero')
-    for col,(a,b) in RATIOS.items():
-        value,numerator,denominator = (row[i-1] for i in (col,a,b))
-        if col in zero_fallback and denominator==0 and value==0:
-            continue
-        if value is not None and (not denominator or numerator is None or
-                                 not math.isclose(value,numerator/denominator,rel_tol=1e-9,abs_tol=1e-12)):
-            override.add(col)
-    for a,b,col in ((9,10,13),(11,12,14)):
-        expected = _days(row[a-1],row[b-1])
-        if full_import and col-1 not in mapping.values():
-            row[col-1] = expected
-        elif row[col-1] is not None and row[col-1]!=expected:
-            override.add(col)
-    return (_trim(row),[f'{n}:{col}' for col in sorted(override)],
-            [f'{n}:{col}' for col in sorted(zero_fallback - override)])
+    return _trim(row)
 
 
 def _detail_head(name,cells,epoch,scope=None):
@@ -872,22 +762,13 @@ def _read_summary(row_pairs, epoch, scope, other_sources, source):
                 continue
             if mapping is None:
                 mapping, ignored = _summary_layout(head,scope,source)
-        row,special,zeros = _summary_row(cells,caches,mapping,ignored,n,epoch,source,full_import=scope is None)
-        result['rows'].append(row)
-        if scope is None:
-            for col in BACKFILLED:
-                value = _get(row,col-1)
-                if _whole_count(value):
-                    result.setdefault('importedTotals', {})[f'{n}:{col}'] = value
-        result['literalCells'].extend(special)
-        if zeros:
-            result.setdefault('zeroFallbackCells',[]).extend(zeros)
+        result['rows'].append(_module_summary_row(cells,caches,mapping,n,epoch,source))
     while not result['rows'][-1]:
         result['rows'].pop()
     return result
 
 
-DAILY_DATE_IMPORT_HINT = '小订进度请按 D1、D2 等日序列填报；完整旧表请使用「数据工具 → 导入小订首销旧表」'
+DAILY_DATE_IMPORT_HINT = '小订进度请按 D1、D2 等日序列填报'
 REFERENCE_DATE = '只读日期 '
 
 
@@ -985,21 +866,22 @@ def _report_entries(name, head, row_pairs, first_number, *, mixed_daily=False):
     return entries
 
 
-def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
-    names = display_names or {}
+def _read_workbook_sheets(path_or_bytes, scope):
+    if scope not in ('schedule','reporting'):
+        raise ValueError('未知的导入模块')
     if isinstance(path_or_bytes, bytes):
         raw = path_or_bytes
     else:
         path = Path(path_or_bytes)
         if path.stat().st_size > MAX_BYTES:
-            raise ValueError('历史文件超过 8MB')
+            raise ValueError('工作簿超过 8MB')
         raw = path.read_bytes()
     included = (SUMMARY,) if scope == 'schedule' else IMPORT_SHEETS
     try:
         batch = WorkbookBatch([{}])
         book, cached = batch.open_selected(raw, select_sheets=lambda names: _selected_sheet_names(names,scope,included))
     except (BadZipFile, KeyError, SyntaxError, OSError) as exc:
-        raise ValueError('无法读取历史 XLSX 工作簿') from exc
+        raise ValueError('无法读取 XLSX 工作簿') from exc
     try:
         sources = _sheet_sources(book.sheetnames,scope)
         if scope == 'schedule' and not sources:
@@ -1007,8 +889,6 @@ def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
         if scope == 'reporting' and not sources:
             raise ValueError('请选择包含可填写数量的工作表')
         result = []
-        stages_by_model = {}
-        daily_stages = None
         for name in included:
             if name not in sources:
                 continue
@@ -1021,40 +901,32 @@ def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
             row_pairs = batch.worksheet_value_rows(ws, cached_ws, MAX_ROWS, MAX_COLUMNS, MAX_CELLS, section_headers)
             if name == SUMMARY:
                 result.append(_read_summary(row_pairs,book.epoch,scope,len(sources)>1,ws.title))
-                if scope is None:
-                    for row in result[-1]['rows'][1:]:
-                        model, stage = (names.get(v,v) for v in _key(row,1))
-                        if model:
-                            stages_by_model.setdefault(model,set()).add(stage)
-                    daily_stages = _DailyStages((model,stage) for model,stages in stages_by_model.items() for stage in stages)
                 continue
-            if scope == 'reporting':
-                prefix = []
-                for first in row_pairs:
-                    prefix.append(first)
-                    if any(c.value is not None for c in first[0]) and not (
-                        name==DAILY and _daily_note(first[0],first[0][0].value,[])
-                    ):
-                        break
-                head = prefix[-1][0] if prefix else ()
-                # Alias headers such as 车型 are also valid model names in data rows.
-                # Only the reserved canonical identity can delimit a block by itself.
-                if head and head[0].value==PRIMARY:
-                    section_headers.intersection_update({PRIMARY})
-                else:
-                    section_headers.clear()
-                entries = _report_entries(name, head, row_pairs, len(prefix),mixed_daily=mixed_daily)
-                if entries is not None:
-                    result.append({'name':name, 'entries':entries,
-                                   'singlePrimary':name == DAILY and all(_summary_title(c) != SECONDARY for c in head)})
-                    continue
-                row_pairs = chain(prefix,row_pairs)
+            prefix = []
+            for first in row_pairs:
+                prefix.append(first)
+                if any(c.value is not None for c in first[0]) and not (
+                    name==DAILY and _daily_note(first[0],first[0][0].value,[])
+                ):
+                    break
+            head = prefix[-1][0] if prefix else ()
+            # Alias headers such as 车型 are also valid model names in data rows.
+            # Only the reserved canonical identity can delimit a block by itself.
+            if head and head[0].value==PRIMARY:
+                section_headers.intersection_update({PRIMARY})
+            else:
+                section_headers.clear()
+            entries = _report_entries(name, head, row_pairs, len(prefix),mixed_daily=mixed_daily)
+            if entries is not None:
+                result.append({'name':name, 'entries':entries,
+                               'singlePrimary':name == DAILY and all(_summary_title(c) != SECONDARY for c in head)})
+                continue
+            row_pairs = chain(prefix,row_pairs)
             rows, headers = [], []
             source_headers = []
             quantity_axes = None
             quantity_columns = None
             note_columns = set()
-            implicit_stage = False
             stage_as_first = False
             for n,(cells, cache_cells) in enumerate(row_pairs, 1):
                 raw_label = cells[0].value if cells else None
@@ -1062,7 +934,7 @@ def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
                 is_head = label in (PRIMARY,*HEADER_ALIASES[PRIMARY]) or (label=='小订' and name==DAILY)
                 if name == DAILY and cells and _summary_title(cells[0]) == SECONDARY:
                     is_head = any(isinstance(c.value,date) or re.match(r'^\d{4}[-/.年]\d',str(c.value)) for c in cells[1:])
-                if is_head and headers and name==DAILY and scope=='reporting' and label not in (PRIMARY,'小订'):
+                if is_head and headers and name==DAILY and label not in (PRIMARY,'小订'):
                     is_head = any(isinstance(c.value,date) or re.match(r'^\d{4}[-/.年]\d',str(c.value))
                                   for c in cells[1:])
                 if ((name==DAILY and _daily_note(cells,label,source_headers)) or
@@ -1070,45 +942,29 @@ def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
                     continue
                 try:
                     if is_head:
-                        if mixed_daily and scope is None and any(re.fullmatch(r'[Dd][1-9]\d*',str(c.value).strip()) for c in cells[1:]):
-                            raise ValueError('整表迁入需要「小订by天」或使用自然日期列的「小订进度」，请核对工作表')
                         headers = _detail_head(name,cells,book.epoch,scope)
                         stage_as_first = name == DAILY and _summary_title(cells[0]) == SECONDARY
-                        implicit_stage = scope is None and not any(_summary_title(cell) == SECONDARY for cell in cells)
                         width = max((j+1 for j,c in enumerate(cells) if c.value is not None),default=0)
                         source_headers = headers[:width]
                         if name == DAILY:
                             note_columns = {j for j,title in enumerate(headers) if title == '备注'}
-                        if scope=='reporting':
-                            quantity_axes = [j for j,title in enumerate(source_headers) if _quantity_axis(name,title)]
-                            quantity_columns = [0,headers.index(SECONDARY),*quantity_axes]
-                        elif progress:
-                            quantity_columns = [j for j,field in enumerate(source_headers) if field is not None]
+                        quantity_axes = [j for j,title in enumerate(source_headers) if _quantity_axis(name,title)]
+                        quantity_columns = [0,headers.index(SECONDARY),*quantity_axes]
                         rows.append(_without_note_columns(headers,note_columns))
                     elif not headers:
                         raise ValueError('第一行须包含代际名或车型表头')
                     else:
                         if quantity_axes is not None and not any(j < len(cells) and cells[j].value not in (None,'') for j in quantity_axes):
                             row = []
-                        elif name==DAILY and scope=='reporting':
+                        elif name==DAILY:
                             raise ValueError(DAILY_DATE_IMPORT_HINT)
                         else:
                             row = _read_detail(name,cells,cache_cells,source_headers,book.epoch,quantity_columns,
                                                mixed_daily=mixed_daily)
                         model = _get(row,0)
-                        known = stages_by_model.get(names.get(model,model),())
-                        if name == DAILY and daily_stages and implicit_stage and model:
-                            daily_stages.resolve((names.get(model,model),''), single_primary=True)
                         if stage_as_first and model:
                             row[0] = None
                             _put(row,headers.index(SECONDARY),model)
-                        elif known and not _get(row,headers.index(SECONDARY)):
-                            if len(known) == 1:
-                                stage = next(iter(known))
-                                if stage and name != DAILY:
-                                    _put(row,headers.index(SECONDARY),stage)
-                            elif implicit_stage or '' not in known:
-                                raise ValueError(f'「{model}」对应多个阶段，请补齐二级代际名')
                         if name == DAILY and not any(_key(row,headers.index(SECONDARY))) and any(v is not None for v in row):
                             raise ValueError('每日数量尚未填写车型')
                         rows.append(_without_note_columns(row,note_columns))
@@ -1129,19 +985,6 @@ def _read_workbook_sheets(path_or_bytes, scope=None, display_names=None):
     finally:
         book.close()
         cached.close()
-
-
-def import_workbook(path_or_bytes, *, display_names=None):
-    """Explicit migration of a complete workbook."""
-    data = {'sheets':_read_workbook_sheets(path_or_bytes,display_names=display_names)}
-    result = (normalize_generation_names(data,display_names,strict=True) if display_names else
-              normalize_daily_identities(data,strict=True))['sheets']
-    keys = {_key(row,1) for row in result[0]['rows'][1:]}
-    for sheet in result[1:]:
-        historic = {_key(row,idx) for _,row,_,idx in _detail_rows(sheet)} - keys
-        if historic:
-            sheet['historicalIdentities'] = [list(key) for key in sorted(historic)]
-    return backfill_totals({'sheets': result})
 
 
 def _days(start, end):
@@ -1358,7 +1201,7 @@ def module_import_edits(data, raw_bytes, scope, *, display_names=None):
         key = _key(row,1)
         stages.setdefault(key,[]).append(row)
     fixed, additions = [], []
-    for source in _read_workbook_sheets(raw_bytes, scope, display_names):
+    for source in _read_workbook_sheets(raw_bytes, scope):
         name = source['name']
         if name == SUMMARY and display_names:
             source = normalize_generation_names({'sheets':[source]},display_names,strict=True)['sheets'][0]
@@ -1772,29 +1615,6 @@ def _selected_rows(sheet, models):
     return selected or [(1,rows[0])]
 
 
-def daily_export_sheet(sheet, start_date=None, end_date=None):
-    """Project each daily block using its own header, omitting legacy row totals."""
-    rows, projected = sheet['rows'], []
-    filter_dates = bool(start_date or end_date)
-    for i,start in enumerate(sheet['headerRows']):
-        end = sheet['headerRows'][i+1]-1 if i+1<len(sheet['headerRows']) else len(rows)
-        head = rows[start-1]
-        if filter_dates:
-            dates = [j for j,v in enumerate(head) if _is_date(v) and
-                     (not start_date or start_date <= v) and (not end_date or v <= end_date)]
-            if not dates:
-                continue
-            columns = [0, *dates, head.index(SECONDARY)]
-        else:
-            columns = [j for j,v in enumerate(head) if v not in ('合计','总计')]
-        projected.append(_trim([head[j] for j in columns]))
-        for row in rows[start:end]:
-            if _get(row,0) in (None,'','合计','总计'):
-                continue
-            projected.append(_trim([_get(row,j) for j in columns]) if row else [])
-    return _sheet(DAILY,projected or [[PRIMARY,SECONDARY]])
-
-
 def module_template(scope, data=None):
     if scope == 'schedule':
         return export_workbook(empty_workbook(), {'scope':'schedule','template':True})
@@ -1904,7 +1724,7 @@ def reporting_workbook(data, selection, template=False):
     return stream.getvalue()
 
 
-def export_workbook(data, selection=None):
+def export_workbook(data, selection):
     if isinstance(selection,dict) and selection.get('scope')=='reporting':
         return reporting_workbook(data,selection)
     book = build_export_workbook(data, selection)
@@ -1914,63 +1734,49 @@ def export_workbook(data, selection=None):
     return stream.getvalue()
 
 
-def build_export_workbook(data, selection=None):
-    selection = {} if selection is None else selection
-    if not isinstance(selection,dict):
-        raise ValueError('导出条件无效')
-    scope = selection.get('scope', 'full')
-    if scope not in ('full', 'schedule'):
-        raise ValueError('未知的导出范围')
-    available = [sheet['name'] for sheet in data['sheets']]
-    sheets = [SUMMARY] if scope == 'schedule' else _export_sheets(selection,available)
+def _append_excel_sheet(book, sheet, models):
+    ws = book.create_sheet(sheet['name'])
+    for target,(n,row) in enumerate(_selected_rows(sheet,set(models)),1):
+        head = _header(sheet,n)
+        is_head = n in sheet['headerRows']
+        for j,v in enumerate(row,1):
+            if v is None:
+                continue
+            cell = ws.cell(target,j)
+            title = _get(head,j-1)
+            if _is_date(v) and (title in DATE_FIELDS or (is_head and sheet['name']==DAILY)):
+                cell.value = date.fromisoformat(v)
+                cell.number_format = 'yyyy-mm-dd'
+            else:
+                cell.value = v
+                if isinstance(v,str):
+                    cell.data_type = 's'
+                elif title in RATE_FIELDS:
+                    cell.number_format = '0.00%'
+            if is_head:
+                style_header(cell)
+    ws.column_dimensions['A'].width = 34
+    for j,title in enumerate(sheet['rows'][0][1:],2):
+        ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
+        if title in DATE_FIELDS or title=='留资日期':
+            ws.column_dimensions[get_column_letter(j)].number_format = 'yyyy-mm-dd'
+    ws.freeze_panes = 'B2'
+
+
+def build_export_workbook(data, selection):
+    if not isinstance(selection, dict) or selection.get('scope') != 'schedule':
+        raise ValueError('请选择导出模块')
     models = selection.get('models', [])
     if not isinstance(models,list) or any(not isinstance(v,str) or not v for v in models):
         raise ValueError('导出车型条件无效')
-    start = end = None
-    if DAILY in sheets:
-        start = _date(selection['dateFrom']) if selection.get('dateFrom') else None
-        end = _date(selection['dateTo']) if selection.get('dateTo') else None
-        if start and end and start > end:
-            raise ValueError('导出结束日期早于开始日期')
+    sheet = next(s for s in data['sheets'] if s['name'] == SUMMARY)
+    if selection.get('template'):
+        columns = (0,1,2,3,4,7,5,8,9,6,10,11)
+        header = ['留资日期' if i==7 else SUMMARY_FIELDS[i] for i in columns]
+        sheet = {**sheet, 'rows':[header], 'headerRows':[1]}
+    else:
+        sheet = {**sheet, 'rows':[row[:14] for row in sheet['rows']]}
     book = Workbook()
     book.remove(book.active)
-    for sheet in data['sheets']:
-        if sheet['name'] not in sheets:
-            continue
-        if scope == 'schedule':
-            if selection.get('template'):
-                # Same groups as the schedule editor: identity, release, preorder, launch.
-                columns = (0,1,2,3,4,7,5,8,9,6,10,11)
-                header = ['留资日期' if i==7 else SUMMARY_FIELDS[i] for i in columns]
-                sheet = {**sheet,'rows':[header],'headerRows':[1]}
-            else:
-                sheet = {**sheet, 'rows': [row[:14] for row in sheet['rows']]}
-        if sheet['name'] == DAILY:
-            sheet = daily_export_sheet(sheet,start,end)
-        ws = book.create_sheet(sheet['name'])
-        for target,(n,row) in enumerate(_selected_rows(sheet,set(models)),1):
-            head = _header(sheet,n)
-            is_head = n in sheet['headerRows']
-            for j,v in enumerate(row,1):
-                if v is None:
-                    continue
-                cell = ws.cell(target,j)
-                title = _get(head,j-1)
-                if _is_date(v) and (title in DATE_FIELDS or (is_head and sheet['name']==DAILY)):
-                    cell.value = date.fromisoformat(v)
-                    cell.number_format = 'yyyy-mm-dd'
-                else:
-                    cell.value = v
-                    if isinstance(v,str):
-                        cell.data_type = 's'
-                    elif title in RATE_FIELDS:
-                        cell.number_format = '0.00%'
-                if is_head:
-                    style_header(cell)
-        ws.column_dimensions['A'].width = 34
-        for j,title in enumerate(sheet['rows'][0][1:],2):
-            ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
-            if title in DATE_FIELDS or title=='留资日期':
-                ws.column_dimensions[get_column_letter(j)].number_format = 'yyyy-mm-dd'
-        ws.freeze_panes = 'B2'
+    _append_excel_sheet(book, sheet, models)
     return book

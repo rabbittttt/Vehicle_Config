@@ -11,8 +11,6 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),porta
 const app=(await loadAppIntegrations(portal))['vehicle-config'];
 await mkdir(path.join(root,'artifacts'),{recursive:true});
 const directory=await mkdtemp(path.join(root,'artifacts/portal-smoke-'));
-const script=path.join(directory,'shared_config.py');
-await writeFile(script, 'GEN_DISPLAY_NAME_MAP = {"old": "standard"}\n', 'utf8');
 // Exercise the registered launcher without reusing the running workbench service.
 const probe=createPortProbe();
 await new Promise(resolve=>probe.listen(0,'127.0.0.1',resolve));
@@ -21,7 +19,7 @@ await new Promise(resolve=>probe.close(resolve));
 app.target='http://127.0.0.1:'+port;
 app.start.env={...app.start.env,VEHICLE_CONFIG_PROXY_SECRET:'portal-test-secret'};
 app.headersForRequest=()=>({'X-Config-Proxy-Key':'portal-test-secret','X-Config-User':'gateway-test'});
-app.start.args.push('--port',port,'--data-dir',directory,'--shared-config',script);
+app.start.args.push('--port',port,'--data-dir',directory);
 const apps={'vehicle-config':app},stop=await startAppServices(apps,{root,logRoot:path.join(directory,'logs')});
 if(stop.failures.length){stop();throw Error(stop.failures.join('\n'));}
 const server=createServer({root:portal,applications:apps,localPreview:true});
