@@ -311,6 +311,10 @@ def main():
         expect(content).not_to_contain_text('车型甲旧名')
         header.locator('#search').fill('车型甲旧名')
         expect(content).to_contain_text('车型甲旧名')
+        delete_style = content.locator('[data-rule-action="delete"]').first.evaluate(
+            'el => ({bg: getComputedStyle(el).backgroundColor, color: getComputedStyle(el).color})'
+        )
+        assert delete_style['bg'] == 'rgba(0, 0, 0, 0)' and delete_style['color'] != delete_style['bg'], delete_style
         content.get_by_role('button', name='编辑', exact=True).click()
         page.locator('[name=target]').fill('车型甲标准名')
         page.locator('#confirm').click()

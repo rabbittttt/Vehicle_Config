@@ -83,8 +83,8 @@ button{min-height:42px;padding:8px 16px;border:1px solid var(--border);border-ra
 button:disabled{opacity:.45;cursor:not-allowed}
 .primary{background:var(--blue);border-color:var(--blue);color:var(--on-primary)}
 @media (hover:hover){.primary:hover:not(:disabled){background:var(--primary-hover)}}
-button.danger{background:var(--red);border-color:var(--red);color:var(--on-primary)}
-@media (hover:hover){button.danger:hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}}
+button.danger:not(.link){background:var(--red);border-color:var(--red);color:var(--on-primary)}
+@media (hover:hover){button.danger:not(.link):hover:not(:disabled){background:var(--danger-hover);border-color:var(--danger-hover)}}
 nav button,nav a{border:0;border-radius:10px;background:transparent;color:var(--muted);padding:10px 14px;min-width:max-content}
 nav .active{background:var(--selected);color:var(--blue);}
 nav button:hover,nav a:hover{background:var(--bg);color:var(--blue)}
@@ -119,8 +119,9 @@ dialog::backdrop{background:var(--scrim)}
 .members input{min-height:20px}
 .error{color:var(--red);white-space:pre-wrap}
 .link{color:var(--blue);border:0;background:none;padding:4px 0;min-height:32px}
-.link.danger{color:var(--red)}
+.link.danger{color:var(--red);background:none;border:0}
 @media (hover:hover){.link.danger:hover:not(:disabled){background:var(--error-bg);color:var(--red)}}
+.link.danger:active:not(:disabled){background:var(--error-bg);color:var(--red)}
 .diff td{white-space:normal;word-break:break-word;min-width:120px}
 :focus-visible{outline:3px solid var(--focus);outline-offset:3px}
 @media(max-width:700px){header{padding:18px 14px 0}
@@ -453,7 +454,7 @@ button:where(:not(:disabled)):active { background-color: var(--selected); }
   color: var(--on-primary);
   background-color: var(--primary-hover);
 }
-button.danger:active:not(:disabled) {
+button.danger:not(.link):active:not(:disabled) {
   color: var(--on-primary);
   background-color: var(--danger-hover);
   border-color: var(--danger-hover);
