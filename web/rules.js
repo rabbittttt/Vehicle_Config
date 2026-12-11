@@ -3,6 +3,7 @@
 const orderRules = (() => {
   const titles = {
     gen_names: '代际显示名称',
+    version_names: '版本显示名称',
     merge_groups: '代际合并',
     battery_rules: '电池包规则',
     option_names: '选配名称合并',
@@ -10,6 +11,7 @@ const orderRules = (() => {
   };
   const fields = {
     gen_names: ['source', 'target'],
+    version_names: ['source', 'target'],
     merge_groups: ['name', 'members'],
     battery_rules: ['generation', 'version', 'sku', 'capacity'],
     option_names: ['source', 'target'],
@@ -41,7 +43,11 @@ const orderRules = (() => {
     }
     return value;
   }
-  const label = (table, field) => table === 'battery_rules' && field === 'generation' ? '代际关键词' : labels[field];
+  function label(table, field) {
+    if (table === 'version_names' && field === 'source') return '版本中文名称';
+    if (table === 'battery_rules' && field === 'generation') return '代际关键词';
+    return labels[field];
+  }
 
   function modelNames() {
     if (!draft) return [];
@@ -176,14 +182,14 @@ const orderRules = (() => {
   function renderView(table, query) {
     $('#count').textContent = '';
     $('#actions').innerHTML = '';
-    if (!ready()) {
+    if (!ready() || !Array.isArray(draft[table])) {
       $('#pagination').innerHTML = '';
       $('#content').innerHTML = '<div class="empty"><strong>脚本规则未载入</strong></div>';
       return;
     }
 
     const search = query.toLocaleLowerCase();
-    const names = table==='option_names' ? null : filteredModelNames();
+    const names = ['version_names', 'option_names'].includes(table) ? null : filteredModelNames();
     const rows = draft[table]
       .map((row, index) => ({row, index}))
       .filter(({row}) => matchesModel(table,row,names) && Object.values(row).map(text).join(' ').toLocaleLowerCase().includes(search));
@@ -212,10 +218,10 @@ const orderRules = (() => {
 
   function diffHTML(changes) {
     if (!changes.length) return '<div class="empty">没有变更</div>';
-    const describe = value => value == null ? '—' : Array.isArray(value) ? text(value) :
-      Object.entries(value).filter(([key]) => key !== 'id').map(([key, item]) => `${labels[key] || key}：${text(item)}`).join('\n');
+    const describe = (table, value) => value == null ? '—' : Array.isArray(value) ? text(value) :
+      Object.entries(value).filter(([key]) => key !== 'id').map(([key, item]) => `${label(table, key) || key}：${text(item)}`).join('\n');
     return `<div class="scroll"><table class="diff"><thead><tr><th>规则 / 字段</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${changes.map(change => `
-      <tr><td>${esc(titles[change.table])}<small>${esc(change.field)}</small></td><td>${esc(describe(change.before))}</td><td>${esc(describe(change.after))}</td></tr>`
+      <tr><td>${esc(titles[change.table])}<small>${esc(change.field)}</small></td><td>${esc(describe(change.table, change.before))}</td><td>${esc(describe(change.table, change.after))}</td></tr>`
     ).join('')}</tbody></table></div>`;
   }
 
@@ -364,7 +370,7 @@ const orderRules = (() => {
       if (isDirty()) overwritten.push('本地未保存的规则编辑');
       const warning = overwritten.length ? `<p class="error">${overwritten.join('、')}会一并替换。</p>` : '';
       const recovery = pending ? '<p>上次中断的发布将存入变更记录。</p>' : '';
-      writeModal('从脚本重新载入', `<p>用脚本中的五类规则替换规则草稿 r${current.draft.revision}，并更新规则的已发布版本。</p>
+      writeModal('从脚本重新载入', `<p>用脚本规则替换规则草稿 r${current.draft.revision}，并更新规则的已发布版本。</p>
         <dl><dt>替换范围</dt><dd>${esc(tables)}</dd><dt>来源脚本</dt><dd>${esc(current.source.path)}</dd></dl>${warning}${recovery}`, async () => {
         const warning=await acceptPublishedRules(await writeApi('rules/reload', {revision: current.draft.revision, source_hash: current.source.hash, pending_token: pending}));
         if (tab==='history') await renderHistory();
@@ -381,9 +387,10 @@ const orderRules = (() => {
         const record = await api('rules/history/' + id);
         modal('脚本规则 #' + id, diffHTML(record.changes), readonly ? null : async () => {
           if (!ready()) await load();
-          const table = Object.keys(fields).find(key => JSON.stringify(draft[key]) !== JSON.stringify(record.data[key]))
+          const restored = {...draft, ...record.data};
+          const table = Object.keys(fields).find(key => JSON.stringify(draft[key]) !== JSON.stringify(restored[key]))
             || record.changes[0]?.table || 'gen_names';
-          change(record.data, false);
+          change(restored, false);
           switchView(sections.generation.includes(table) ? 'generation' : 'options', table);
           notice('规则已恢复到编辑区，尚未保存');
         }, '恢复到编辑区');

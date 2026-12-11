@@ -1,4 +1,4 @@
-"""Safely maintain five literal shared configuration constants without importing code."""
+"""Maintain literal shared configuration constants without importing business code."""
 import ast
 import base64
 import copy
@@ -24,15 +24,17 @@ from generation_names import generation_display_names
 
 TABLES = {
     'gen_names':['id','source','target'],
+    'version_names':['id','source','target'],
     'option_names':['id','source','target'],
     'merge_groups':['id','name','members'],
     'battery_rules':['id','generation','version','sku','capacity'],
     'option_prices':['id','generation','category','name','price','default','versions','match_versions','seat'],
 }
 FIELDS = TABLES
-CONSTANTS = {'gen_names':'GEN_DISPLAY_NAME_MAP','option_names':'MERGE_OPTIONS','merge_groups':'MERGE_GROUPS',
+CONSTANTS = {'gen_names':'GEN_DISPLAY_NAME_MAP','version_names':'VERSION_DISPLAY_NAME_MAP','option_names':'MERGE_OPTIONS','merge_groups':'MERGE_GROUPS',
              'battery_rules':'BATTERY_RULES','option_prices':'OPTION_CONFIG'}
 ARRAY_FIELDS = {'merge_groups':{'members'},'battery_rules':{'generation','version','sku'},'option_prices':{'versions','match_versions'}}
+NAME_MAPS = {'gen_names','version_names','option_names'}
 
 
 def empty_rules(): return {key:[] for key in TABLES}
@@ -98,7 +100,7 @@ def same_price(left, right):
 
 def validate(data, *, price_lines=()):
     errors=[]
-    if not isinstance(data,dict) or set(data)!=set(TABLES):return ['规则表结构必须包含全部五张表']
+    if not isinstance(data,dict) or set(data)!=set(TABLES):return ['规则表不完整，请刷新页面后重试']
     for table,fields in TABLES.items():
         if not isinstance(data[table],list):return [table+' 必须为列表']
         if len(data[table])>10000:return [table+' 超过 10000 行']
@@ -120,11 +122,13 @@ def validate(data, *, price_lines=()):
             ident=row['id']
             if not ident.strip() or ident in ids:errors.append(table+' 编号缺失或重复')
             ids.add(ident)
-            required={'gen_names':['source','target'],'option_names':['source','target'],'merge_groups':['name'],
-                      'battery_rules':['capacity'],'option_prices':['generation','category','name']}[table]
+            required=('source','target') if table in NAME_MAPS else {
+                'merge_groups':['name'],'battery_rules':['capacity'],'option_prices':['generation','category','name']}[table]
             for field in required:
                 if not row[field].strip():errors.append(table+' / '+ident+' / '+field+' 不能为空')
-            if table in ['gen_names','option_names']:key=row['source']
+            if table=='version_names' and any(row[field]!=row[field].strip() for field in required):
+                errors.append('版本显示名称的原名称和标准名称不能有首尾空白')
+            if table in NAME_MAPS:key=row['source']
             elif table=='merge_groups':
                 key=row['name']
                 if not row['members']:errors.append('汇总组 '+row['name']+' 至少选择一个成员')
@@ -173,12 +177,16 @@ def _strings(value):
 
 def decode_constant(table,value):
     result=[]
-    if table in ['gen_names','option_names','merge_groups']:
+    if table in NAME_MAPS or table=='merge_groups':
         if not isinstance(value,dict):raise ValueError(CONSTANTS[table]+' 必须为字典')
         for key,val in value.items():
             _text(key)
             if table=='merge_groups':result.append({'id':stable_id(table,key),'name':key,'members':_strings(val)})
-            else:result.append({'id':stable_id(table,key),'source':key,'target':_text(val)})
+            else:
+                target = _text(val)
+                if table=='version_names':
+                    key, target = key.strip(), target.strip()
+                result.append({'id':stable_id(table,key),'source':key,'target':target})
     elif table=='battery_rules':
         if not isinstance(value,list):raise ValueError('BATTERY_RULES 必须为列表')
         counts={}
@@ -212,7 +220,7 @@ def option_key(generation,category,name,restrictions):
 
 
 def encode_constant(table,rows,original=None,published_rows=()):
-    if table in ['gen_names','option_names']:return {r['source']:r['target'] for r in rows}
+    if table in NAME_MAPS:return {r['source']:r['target'] for r in rows}
     if table=='merge_groups':return {r['name']:r['members'] for r in rows}
     if table=='battery_rules':return [(r['generation'],r['version'],r['sku'],r['capacity']) for r in rows]
     original=original or {}
@@ -359,11 +367,26 @@ class RuleStore:
                 self.db.executemany('INSERT INTO state VALUES(?,?,?)',[(1,0,dump(data)),(2,0,dump(data))])
                 self._set_meta('source_hash',source['hash'] if source['available'] else '')
         self._recover()
+        self._upgrade_version_names()
+    def _upgrade_version_names(self):
+        if not self.db.execute("SELECT 1 FROM state WHERE json_type(data, '$.version_names') IS NULL").fetchone():
+            return
+        source=self._source()
+        if self._pending() or not source['available'] or source['hash']!=self._meta('source_hash'):
+            return
+        # Adopt a previously unmanaged constant only from the script that these
+        # revisions were based on. Keep their draft edits, revision and history.
+        with self.db:
+            self.db.execute("""UPDATE state SET data=json_set(data, '$.version_names', json(?))
+                WHERE json_type(data, '$.version_names') IS NULL""",(dump(source['parsed']['data']['version_names']),))
     def _set_meta(self,key,value):self.db.execute('INSERT OR REPLACE INTO meta VALUES(?,?)',(key,value))
     def _meta(self,key):
         row=self.db.execute('SELECT value FROM meta WHERE key=?',(key,)).fetchone();return row[0] if row else ''
     def _state(self,ident):
-        revision,data=self.db.execute('SELECT revision,data FROM state WHERE id=?',(ident,)).fetchone();return {'revision':revision,'data':json.loads(data)}
+        revision,raw=self.db.execute('SELECT revision,data FROM state WHERE id=?',(ident,)).fetchone()
+        data=json.loads(raw)
+        data.setdefault('version_names',[])
+        return {'revision':revision,'data':data}
     def published_display_names(self):
         with self.lock:
             raw, = self.db.execute("SELECT json_extract(data, '$.gen_names') FROM state WHERE id=2").fetchone()

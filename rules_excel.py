@@ -1,4 +1,4 @@
-"""Structured XLSX interchange for the five shared_config rule constants."""
+"""Structured XLSX interchange for the managed shared_config rule constants."""
 import copy
 import io
 import json
@@ -18,13 +18,14 @@ from shared_rules import validate, diff_rules, option_price_error, same_price
 
 FIELDS = {
     'gen_names': ['id', 'source', 'target'],
+    'version_names': ['id', 'source', 'target'],
     'merge_groups': ['id', 'name', 'members'],
     'battery_rules': ['id', 'priority', 'generation', 'version', 'sku', 'capacity'],
     'option_names': ['id', 'source', 'target'],
     'option_prices': ['id', 'generation', 'category', 'name', 'price', 'default', 'versions', 'match_versions', 'seat'],
 }
-SHEETS = {'gen_names':'代际显示名称', 'merge_groups':'代际合并', 'battery_rules':'电池包规则', 'option_names':'选配名称合并', 'option_prices':'选配金'}
-SCOPE_TABLES = {'generation': ('gen_names', 'merge_groups'),
+SHEETS = {'gen_names':'代际显示名称', 'version_names':'版本显示名称', 'merge_groups':'代际合并', 'battery_rules':'电池包规则', 'option_names':'选配名称合并', 'option_prices':'选配金'}
+SCOPE_TABLES = {'generation': ('gen_names', 'version_names', 'merge_groups'),
                 'options': ('battery_rules', 'option_names', 'option_prices')}
 LABELS = {'id':'编号', 'source':'原名称', 'target':'标准名称', 'name':'名称', 'members':'源代际（每行一项）',
           'priority':'优先级', 'generation':'代际', 'version':'动力和版本关键词（每行一项）', 'sku':'SKU关键词（每行一项）',
@@ -39,6 +40,8 @@ def is_list(table, field):
 
 
 def label(table, field):
+    if table == 'version_names' and field == 'source':
+        return '版本中文名称'
     return '代际关键词（每行一项）' if table == 'battery_rules' and field == 'generation' else LABELS[field]
 
 
@@ -158,7 +161,7 @@ def _value(table, field, value):
 
 
 def _key(table, row):
-    fields = {'gen_names':['source'], 'option_names':['source'], 'merge_groups':['name'],
+    fields = {'gen_names':['source'], 'version_names':['source'], 'option_names':['source'], 'merge_groups':['name'],
               'battery_rules':['generation','version','sku'],
               'option_prices':['generation','category','name','versions','match_versions','seat']}[table]
     return json.dumps([row.get(f, [] if is_list(table, f) else '') for f in fields], ensure_ascii=False)

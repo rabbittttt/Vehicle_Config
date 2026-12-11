@@ -59,11 +59,11 @@ class RuleTests(unittest.TestCase):
         p=preview_rules_import(data,[{'raw':rules_excel(data)},{'raw':rules_excel(other)}]);self.assertTrue(any('冲突' in x for x in p['errors']))
         p=preview_rules_import(data,[{'raw':rules_excel(data,True)}]);self.assertEqual(p['data'],data)
 
-    def test_all_five_rule_templates_accept_rows_without_ids_or_ranks(self):
+    def test_all_rule_templates_accept_rows_without_ids_or_ranks(self):
         base = {name:[] for name in self.changed()}
         book = load_workbook(BytesIO(rules_excel(base, template=True)))
         for name,values in {
-            '代际显示名称':['原车型','车型甲'], '代际合并':['合并组','车型甲\n车型乙'],
+            '代际显示名称':['原车型','车型甲'], '版本显示名称':['旧版名','标准版名'], '代际合并':['合并组','车型甲\n车型乙'],
             '电池包规则':['车型甲','纯电','大电池','80度'], '选配名称合并':['音响旧名','音响'],
             '选配金':['车型甲','音响','升级音响',0,'否','Max',None,'六座'],
         }.items():
@@ -73,7 +73,7 @@ class RuleTests(unittest.TestCase):
         book.close()
         result = preview_rules_import(base,[{'raw':out.getvalue()}])
         self.assertEqual(result['issues'],[])
-        self.assertEqual(result['summary']['added'],5)
+        self.assertEqual(result['summary']['added'],6)
         second = preview_rules_import(result['data'],[{'raw':out.getvalue()}])
         self.assertEqual(second['issues'],[])
         self.assertEqual(second['changes'],[])
@@ -99,7 +99,7 @@ class RuleTests(unittest.TestCase):
         edited['option_prices'][0]['price'] = 300
         old_export = {'raw':rules_excel(edited)}
         for scope, titles, changed_table in (
-            ('generation',['代际显示名称','代际合并'],'gen_names'),
+            ('generation',['代际显示名称','版本显示名称','代际合并'],'gen_names'),
             ('options',['电池包规则','选配名称合并','选配金'],'option_prices')
         ):
             with self.subTest(scope=scope):
@@ -345,13 +345,15 @@ class RuleTests(unittest.TestCase):
             with self.subTest(groups=groups):
                 raw = ('MERGE_GROUPS = ' + repr(groups)).encode()
                 parsed = parse_source(raw)
+                self.path.write_bytes(raw)
+                state = self.store.get()
+                self.store.reload(state['draft']['revision'], state['source']['hash'], 'tester')
                 if groups == valid:
-                    self.path.write_bytes(render_source(parsed, parsed['data']))
-                    self.assertEqual(load_merge_rules(self.path)['groups'], valid)
+                    self.assertEqual(parse_source(render_source(parsed, parsed['data']))['values']['MERGE_GROUPS'], valid)
+                    self.assertEqual(load_merge_rules(self.store.path)['groups'], valid)
                 else:
-                    self.path.write_bytes(raw)
                     with self.assertRaises(MergeRuleError):
-                        load_merge_rules(self.path)
+                        load_merge_rules(self.store.path)
                     with self.assertRaises(ValueError):
                         render_source(parsed, parsed['data'])
 
