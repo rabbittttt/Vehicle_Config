@@ -11,7 +11,7 @@ import product_profiles
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
-from stage_workbook import ORDER_CANCEL_TOTAL, RENAMED_SHEETS, SUMMARY, module_import_edits, module_template
+from stage_workbook import BACKFILLED, ORDER_CANCEL_TOTAL, RENAMED_SHEETS, SUMMARY, module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
 
@@ -141,7 +141,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 identity = self.request_identity(required=path.startswith('/api/') and path != '/api/session')
                 if path=='/api/session':
                     return self.send(200, {'csrf':token, 'readonly':readonly, 'mode':'gateway' if proxy_secret else 'console',
-                                           'user':identity.get('account'), **identity,
+                                           'user':identity.get('account'), **identity, 'canReviewTotals':self.can_review_totals(identity),
                                            'canWrite':not readonly and (not proxy_secret or bool(identity))})
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(root,rules.source_path,path_sources or {}))
@@ -200,6 +200,14 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
             except (ValueError,KeyError) as e:self.send(400,{'error':str(e)})
             except Exception as e:
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'读取失败，请检查服务日志'})
+        def can_review_totals(self, identity):
+            if not proxy_secret or readonly or not identity:
+                return False
+            actors = self.headers.get_all('X-Config-User', [])
+            def account(value):
+                return value.rsplit('\\',1)[-1].split('@',1)[0].casefold()
+            return len(actors)==1 and account(actors[0])==account(identity['account'])=='z00523094'
+
         def do_POST(self):
             try:
                 self.check_host()
@@ -224,7 +232,13 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 body=json.loads(raw)
                 if isinstance(body,dict) and isinstance(body.get('edits'),list):
                     for edit in body['edits']:
-                        if is_cancel_total(edit):
+                        if isinstance(edit,dict) and 'adminTotal' in edit:
+                            if not self.can_review_totals(frame_user):
+                                raise PermissionError('仅授权账号可核定阶段汇总')
+                            if (edit['adminTotal'] is not True or edit.get('sheet')!=SUMMARY
+                                    or edit.get('col') not in BACKFILLED | {ORDER_CANCEL_TOTAL}):
+                                raise ValueError('核定字段无效')
+                        elif is_cancel_total(edit):
                             proof=edit.get('orderProof')
                             if not isinstance(proof,str) or not proof.isascii() or not secrets.compare_digest(proof,order_proof(body.get('revision'),edit)):
                                 raise ValueError('小订及首销期退订总数只读，请从订单分析取数')

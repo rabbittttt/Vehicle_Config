@@ -182,7 +182,7 @@ def _publication_rows(sheet):
     if sheet is None:
         return indexed
     marks = defaultdict(dict)
-    for tag in ('reportedTotals', 'literalCells', 'derivedCells', 'zeroFallbackCells'):
+    for tag in ('reportedTotals', 'adminTotals', 'literalCells', 'derivedCells', 'zeroFallbackCells'):
         for address in sheet.get(tag, []):
             row, col = map(int, address.split(':'))
             marks[row].setdefault(col-1, []).append(tag)
@@ -253,7 +253,7 @@ def publication_changes(published, candidate):
 def _history_value(value):
     if isinstance(value, tuple):
         value, tags = value
-        labels = {'reportedTotals':'上报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
+        labels = {'reportedTotals':'上报值','adminTotals':'管理员核定','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
         return f"{value if value is not None else '—'}（{'、'.join(labels.get(t,t) for t in tags)}）"
     return value
 

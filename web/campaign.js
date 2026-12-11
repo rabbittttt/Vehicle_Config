@@ -241,7 +241,7 @@ const campaignEditor = (() => {
     return derived.has(coord) || (info.computed.includes(col) && !literal.has(coord));
   }
   function reviewHeading(label,index,noteId='') {
-    const manual = !readOnlyTotalColumns.includes(index);
+    const manual = canReviewTotals || !readOnlyTotalColumns.includes(index);
     const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'只读'}</span>`;
     return `<span class="review-heading">${esc(label)}${note}</span>`;
   }
@@ -298,8 +298,9 @@ const campaignEditor = (() => {
       notes.push({short,detail:`${detail}，${short}`});
     };
     const col=index+1, observed=current.reviewDailyTotals?.[row]?.[col];
-    const reported=index===21 ? record[index] : info.importedTotals?.[row+':'+col];
-    const source=index===21?'填报总计':'原填总计';
+    const override=info.adminTotals?.includes(row+':'+col);
+    const reported=index===21 || override ? record[index] : info.importedTotals?.[row+':'+col];
+    const source=override?'核定总计':index===21?'填报总计':'原填总计';
     compare('逐日差额',reported,observed,`${source} ${numericText(reported)}，逐日合计 ${numericText(observed)}`);
     if (current.reviewDailyTotals && !Number.isFinite(observed) && (used(reported) || used(record[index]))) {
       notes.push({detail:'缺少可核对的完整逐日明细'});
@@ -352,7 +353,7 @@ const campaignEditor = (() => {
     const historical=new Set(info.literalCells || []);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
     for (const index of readOnlyTotalColumns) {
-      const control=form.querySelector(`output[aria-describedby="review-mode-${index}"]`);
+      const control=form.querySelector(`[aria-describedby="review-mode-${index}"]`);
       if (!control) continue;
       const notes=totalChecks(info,row,index);
       if (!notes.length) continue;
@@ -705,7 +706,8 @@ const campaignEditor = (() => {
     const changes = [];
     function control(i) {
       const field = labels[i]==='小订发布时间' ? '小订发布时段' : String(fieldLabel(labels[i]));
-      const computed = isComputed(info,row,i+1);
+      const adminTotal = canReviewTotals && info.name===summaryName && readOnlyTotalColumns.includes(i);
+      const computed = !adminTotal && isComputed(info,row,i+1);
       const date = dateField(field);
       const number = !date && field!=='二级代际名' && ((info.name===summaryName && i>=12) || (info.name!==summaryName && i>0));
       const percent = /率|占比/.test(field);
@@ -722,7 +724,7 @@ const campaignEditor = (() => {
       if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${description}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
       const type = date?'date':number?'number':'text';
       const opts = number?'min="0" step="any"':'maxlength="256"';
-      changes.push({i,number,percent,original:String(val)});
+      changes.push({i,number,percent,adminTotal,original:String(val)});
       const accessibleLabel = noteId ? ` aria-label="${esc(label)}"${description}` : '';
       const list = i===0 ? 'required list="campaign-models"' : field==='小订发布时段' ? 'list="small-order-periods"' : '';
       return `<label>${heading}<input name="f${i}" type="${type}"${accessibleLabel} ${opts} value="${esc(date && val==='NA' ? '' : val)}" ${list}></label>`;
@@ -746,12 +748,12 @@ const campaignEditor = (() => {
     }
     modal(title,`<form class="form campaign-form">${controls}${suggestions}${periods}${remove}</form>`, readOnly?null:async values=>{
       const pending = [];
-      for (const {i,number,percent,original} of changes) {
+      for (const {i,number,percent,adminTotal,original} of changes) {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
         if (noOrders && (i===5 || i===12)) continue;
         const raw = noOrders && (i===8 || i===9) ? 'NA' : String(values.get('f'+i)).trim();
         if (raw===original) continue;
-        pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null});
+        pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null,...(adminTotal?{adminTotal:true}:{})});
       }
       const rosterChange=groups===scheduleGroups && pending.some(edit=>edit.col===1 || edit.col===2);
       await apply(pending,rosterChange?scheduleExcel.nextStep(true):undefined);

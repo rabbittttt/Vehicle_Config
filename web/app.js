@@ -16,6 +16,7 @@ const viewLabels = {
 };
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
 let sessionUser = '';
+let canReviewTotals = false;
 let readonlyStatus = '维护中 · 只读';
 let page=1, brand='', model='', year='';
 let scheduleToolsAvailable=false;
@@ -641,6 +642,7 @@ async function start() {
     if (frameAccount && (!frameAccount.current || session.user !== frameAccount.current.account))
       throw Error('门户账号与服务端会话不一致。');
     sessionUser=typeof session.user==='string'?session.user.trim():'';
+    canReviewTotals=session.canReviewTotals===true;
     if (session.mode==='gateway' && !sessionUser) throw Error('请从计划工作台打开「车型配置」，以当前门户账号进入。');
     const owner=$('#owner');
     owner.readOnly=Boolean(sessionUser);

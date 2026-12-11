@@ -31,6 +31,18 @@ def review(data,col):
 
 
 class BackfillTests(unittest.TestCase):
+    def test_admin_totals_survive_refresh_and_keep_daily_evidence(self):
+        initial = apply_edits(empty_workbook(), schedule()+[
+            observation('小转大进度',1,2), observation('小转大进度',2,3)])
+        cols = [16,17,19,20,22]
+        fixed = apply_edits(initial,[dict(header_edit(col,v),adminTotal=True) for col,v in zip(cols,[10,4,7,3,2])])
+        refreshed = backfill_totals(fixed)
+        self.assertEqual([review(refreshed,col) for col in cols],[10,4,7,3,2])
+        self.assertEqual(review(refreshed,18),0.4)
+        self.assertEqual(review_daily_totals(refreshed)[2][17],5)
+        resumed = apply_edits(refreshed,[dict(header_edit(17,None),adminTotal=True)])
+        self.assertEqual(review(resumed,17),5)
+
     def test_refund_review_sums_cumulative_launch_d1_and_subsequent_daily_counts(self):
         small, launch = '小订期退订进度', '首销期退订进度'
         data = apply_edits(empty_workbook(), schedule()+[header_edit(11,'2026-01-02'), header_edit(12,'2026-01-03'),

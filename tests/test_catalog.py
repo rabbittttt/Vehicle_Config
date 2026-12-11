@@ -86,6 +86,23 @@ class ServiceTests(unittest.TestCase):
             with get('/api/session', headers) as response:
                 session = json.load(response)
             self.assertTrue(session['canWrite'])
+            admin_identity = encoded({**identity,'account':'z00523094'})
+            for actor, permitted in [('DOMAIN\\other',False),('DOMAIN\\Z00523094',True),('z00523094@example.test',True)]:
+                actor_headers = {**headers,'X-Config-User':actor,'Sop-Frame-Identity':admin_identity}
+                with get('/api/session',actor_headers) as response:
+                    self.assertEqual(json.load(response)['canReviewTotals'],permitted)
+                body = {'revision':0,'edits':[dict(sheet='阶段汇总',row=2,col=1,value='测试车型'),
+                    dict(sheet='阶段汇总',row=2,col=16,value=3,adminTotal=True)]}
+                request = urllib.request.Request(base+'/api/campaign/preview',data=json.dumps(body).encode(),
+                    headers={**actor_headers,'X-CSRF-Token':session['csrf']})
+                if permitted:
+                    with urllib.request.urlopen(request) as response:
+                        self.assertEqual(json.load(response)['sheets'][0]['rows'][1][15],3)
+                else:
+                    with self.assertRaises(urllib.error.HTTPError) as denied:
+                        urllib.request.urlopen(request)
+                    self.assertEqual(denied.exception.code,403)
+                    denied.exception.close()
             self.assertEqual((session['user'], session['roleCode'], session['roleName']), ('测试员工','0','计划员'))
             req = urllib.request.Request(base+'/api/campaign/publish',
                 data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0,'owner':'旧账号'}).encode(),

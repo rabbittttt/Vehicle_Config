@@ -136,7 +136,7 @@ class Records:
         self.sheets = {s['name']:s for s in data['sheets']}
         self.records = defaultdict(list)
         self.new_rows = {}
-        self.manual = set(self.sheets[SUMMARY].get('reportedTotals', []))
+        self.manual = set(self.sheets[SUMMARY].get('adminTotals', []))
         for sheet in data['sheets']:
             name = sheet['name']
             headers = {id(sheet['rows'][n-1]):{field:i for i,field in enumerate(sheet['rows'][n-1])}
@@ -167,15 +167,17 @@ class Records:
         return value
 
     def patch(self, cell, value):
+        extra = {}
         if isinstance(value,dict):
+            extra['adminTotal'] = True
             value = value['value'] if value['manual'] else None
         entry = self.row(cell)
         if entry and cell.field in entry[2]:
-            return dict(sheet=cell.sheet,row=entry[0],col=entry[2][cell.field]+1,value=value)
+            return dict(sheet=cell.sheet,row=entry[0],col=entry[2][cell.field]+1,value=value,**extra)
         if cell.sheet==SUMMARY:
             sheet = self.sheets[SUMMARY]
             n = self.new_rows.setdefault(cell.record,len(sheet['rows'])+len(self.new_rows)+1)
-            return dict(sheet=SUMMARY,row=n,col=sheet['rows'][0].index(cell.field)+1,value=value)
+            return dict(sheet=SUMMARY,row=n,col=sheet['rows'][0].index(cell.field)+1,value=value,**extra)
         if cell.sheet==DAILY and _is_date(cell.field):
             axis = {'date':cell.field}
         elif re.fullmatch(r'D[1-9]\d*',cell.field):

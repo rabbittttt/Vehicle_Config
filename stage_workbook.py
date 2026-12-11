@@ -1455,6 +1455,7 @@ def _reconcile_totals(sheets, previous=None):
     summary = sheets[SUMMARY]
     current = _observed_totals(sheets)
     historical_reports = set(summary.get('reportedTotals', ()))
+    overrides = set(summary.get('adminTotals', ()))
     after_edit = previous is not None
     previous = previous or {}
     for n in previous.keys() | current.keys():
@@ -1463,6 +1464,8 @@ def _reconcile_totals(sheets, previous=None):
         before,after = previous.get(n,{}),current.get(n,{})
         for col in before.keys() | after.keys():
             historical_reports.discard(f'{n}:{col}')
+            if f'{n}:{col}' in overrides:
+                continue
             value = _get(row,col-1)
             # Old drafts may still have an independent total when the final missing day is filled.
             if col not in before and col in after and _whole_count(value) and (after_edit or value != after[col]):
@@ -1599,7 +1602,7 @@ def _delete_model(sheets, name, previous):
                 sheet['importedTotals'] = totals
             else:
                 del sheet['importedTotals']
-        for field in ('literalCells','reportedTotals','derivedCells','zeroFallbackCells'):
+        for field in ('literalCells','reportedTotals','adminTotals','derivedCells','zeroFallbackCells'):
             if field in sheet:
                 coords = (value.split(':') for value in sheet[field])
                 sheet[field] = [f'{positions[int(n)]}:{col}' for n,col in coords if int(n) in positions]
@@ -1662,7 +1665,8 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
         header = _header(sheet,n)
         if not 1 <= col <= len(header) or header[col-1] is None:
             raise ValueError('请选择有字段名的数据列')
-        if col in sheet['computed'] or (sheet['name']==SUMMARY and col in BACKFILLED) or (sheet['name']==DAILY and header[col-1]=='合计'):
+        admin_total = edit.get('adminTotal') is True and sheet['name']==SUMMARY and col in BACKFILLED | {ORDER_CANCEL_TOTAL}
+        if col in sheet['computed'] or (sheet['name']==SUMMARY and col in BACKFILLED and not admin_total) or (sheet['name']==DAILY and header[col-1]=='合计'):
             raise ValueError('此项由系统计算')
         if n == len(rows)+1:
             rows.append([])
@@ -1678,6 +1682,24 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
         before = list(rows[n-1]) if sheet['name']==SUMMARY and col in (1,2) else []
         row = rows[n-1]
         value = _normalize_input(sheet,n,col,edit['value'])
+        if admin_total:
+            if col in PREORDER_TOTAL_COLUMNS and NO_PREORDER in row[8:10]:
+                raise ValueError('无小订阶段不能核定小订指标')
+            if value is not None and not _whole_count(value):
+                raise ValueError('核定总数须为非负整数')
+            recalculate = {f'{n}:{rate}' for rate,inputs in RATIOS.items() if col in inputs}
+            sheet['literalCells'] = [cell for cell in sheet['literalCells'] if cell not in recalculate]
+            if col in BACKFILLED:
+                address = f'{n}:{col}'
+                overrides = set(sheet.get('adminTotals', ()))
+                if value is None:
+                    overrides.discard(address)
+                else:
+                    overrides.add(address)
+                if overrides:
+                    sheet['adminTotals'] = sorted(overrides)
+                else:
+                    sheet.pop('adminTotals',None)
         if header[col-1] in PREORDER_DATES:
             # The two cells describe one period. Reopening it with just a start
             # date leaves the end unknown; opting out clears its duration.
