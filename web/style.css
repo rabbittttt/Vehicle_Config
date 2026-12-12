@@ -30,7 +30,7 @@
   --scrollbar: #c3cbd6;
   --scrollbar-hover: #a7b2c1;
   --panel-radius: 18px;
-  --control-radius: 8px;
+  --control-radius: 12px;
   --control-height: 36px;
   --motion-press: 80ms;
   --motion-state: 120ms;
@@ -72,6 +72,7 @@
   }
 }
 *{box-sizing:border-box}
+:where(table){--control-radius:8px}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif}
 header{background:var(--surface);padding:22px 28px 0;border-bottom:1px solid var(--border)}
 .heading{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
