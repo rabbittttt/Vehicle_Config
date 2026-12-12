@@ -8,7 +8,9 @@
   --text: #0b0d17;
   --muted: #606775;
   --border: #e5e7ed;
-  --field-border: #8490a2;
+  --field-border: #d8dee8;
+  --field-hover: #b7c4d8;
+  --field-contrast: #8490a2;
   --blue: #2859f5;
   --on-primary: white;
   --primary-hover: #2049d4;
@@ -73,6 +75,17 @@
 }
 *{box-sizing:border-box}
 :where(table){--control-radius:8px}
+@media (prefers-color-scheme: light) {
+  :where(table) { --field-border: var(--field-contrast); }
+  @media (prefers-contrast: more) {
+    :root { --field-border: var(--field-contrast); --field-hover: var(--blue); }
+  }
+  @media (hover: hover) {
+    :where(button,input,select,textarea):hover:where(:not(:disabled, :focus-visible, table *)) {
+      --field-border: var(--field-hover);
+    }
+  }
+}
 body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 'Segoe UI','Microsoft YaHei',sans-serif}
 header{background:var(--surface);padding:22px 28px 0;border-bottom:1px solid var(--border)}
 .heading{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
