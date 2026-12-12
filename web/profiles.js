@@ -132,13 +132,9 @@ const productProfiles = (() => {
   }
   async function load() { accept(await api('profiles/state')); }
   async function refreshBenefits() {
+    if (dirty()) return;
     const latest=await api('profiles/state');
-    if (!state || (!dirty() && latest.revision!==state.revision)) {
-      accept(latest);
-    } else if (!same(latest.benefitImportErrors,state.benefitImportErrors)) {
-      state={...state,benefitImportErrors:latest.benefitImportErrors};
-      renderKeepingScroll();
-    }
+    if (!state || latest.revision!==state.revision) accept(latest);
   }
   function change(key, rows) {
     replace({...draft,[key]:rows});
@@ -438,7 +434,6 @@ const productProfiles = (() => {
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
     const groups=[];
-    const errors=(state.benefitImportErrors || []).map(msg=>`<p class="error" role="alert">${esc(msg)}</p>`).join('');
     const nameMatches=campaignEditor.identitySearch(query);
     for (const [name,records] of benefitGroups()) {
       if (!active(name)) continue;
@@ -451,7 +446,7 @@ const productProfiles = (() => {
     }
     if (!groups.length) {
       const filtered=Boolean(query || brand || model || year);
-      $('#content').innerHTML=errors+`<div class="empty"><strong>暂无符合条件的车型</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
+      $('#content').innerHTML=`<div class="empty"><strong>暂无符合条件的车型</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
       return;
     }
     const [start,end]=paginator(groups.length);
@@ -472,7 +467,7 @@ const productProfiles = (() => {
           (readonly?'':'<td class="operation">'+controls+(i===0?add:'')+'</td>')+'</tr>';
       }).join('');
     });
-    $('#content').innerHTML=errors+'<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
+    $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
   }
   function handle(b) {
     if (!ready() || readonly || busy) return;

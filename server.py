@@ -8,7 +8,7 @@ from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
 import profile_excel
 import product_profiles
-from benefit_sync import BenefitSync
+from benefit_sync import import_onepage
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
@@ -108,7 +108,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
         return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
     rules=rules or RuleStore(root)
     campaigns=CampaignStore(root,display_names=rules.published_display_names)
-    benefits=BenefitSync(benefit_directory,campaigns.connect) if benefit_directory is not None and not readonly else None
+    if benefit_directory is None:
+        benefit_directory=shared_directory(Path(root))/'权益'
     class Handler(BaseHTTPRequestHandler):
         def send(self,status,obj,kind='application/json; charset=utf-8'):
             raw=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
@@ -152,8 +153,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(root,path_sources or {}))
                 if path=='/api/profiles/state':
-                    errors=benefits.scan() if benefits else []
-                    return self.send(200,{**product_profiles.read(campaigns.connect),'benefitImportErrors':errors})
+                    return self.send(200,product_profiles.read(campaigns.connect))
                 if path=='/api/profiles/benefit-versions':
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
                     source = lock_workbook_path(root)
@@ -227,6 +227,16 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 path=self.route()
                 if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
+                if path=='/api/profiles/benefit-onepage':
+                    if self.headers.get_content_type()!='application/octet-stream':
+                        raise ValueError('请上传权益一页纸 Excel 文件')
+                    owner=unquote(self.headers.get('X-Benefit-Owner',''),errors='strict')
+                    result=import_onepage(benefit_directory,campaigns.connect,self.rfile,
+                        filename=unquote(self.headers.get('X-Benefit-Filename',''),errors='strict'),size=size,
+                        modified_ms=int(self.headers.get('X-Benefit-Modified','')),
+                        actor=operation_owner(frame_user,{'owner':owner}),
+                        revision=int(self.headers.get('X-Benefit-Revision','-1')))
+                    return self.send(200,result)
                 # A preview can include both a full editor snapshot and encoded workbooks.
                 limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/module-import-preview') else 8
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
@@ -342,14 +352,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'保存或读取失败，请检查服务日志并核对当前数据状态'})
     class Server(ThreadingHTTPServer):
         def server_close(self):
-            if benefits:
-                benefits.close()
             super().server_close()
             rules.db.close()
-    server=Server((host,port),Handler)
-    if benefits:
-        benefits.start()
-    return server
+    return Server((host,port),Handler)
 
 def runtime_info(directory,sources):
     root=Path(directory).resolve()
@@ -394,8 +399,7 @@ def main():
     else:
         import fcntl
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources,
-                                           benefit_directory=shared_directory(root)/'权益')
+    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
     try:
         print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
         server.serve_forever()

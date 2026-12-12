@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from openpyxl import Workbook
 
-from benefit_sync import BenefitSync
+from benefit_sync import import_onepage
 from campaign_store import CampaignStore
+from catalog import Conflict
 from product_profiles import read, save
 
 
@@ -18,13 +20,13 @@ class BenefitSyncTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()
         self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name)/'本地选取'
+        self.source.mkdir()
         self.directory = Path(temp.name)/'shared'/'权益'
-        self.directory.mkdir(parents=True)
         self.connect = CampaignStore(Path(temp.name)/'database'/'vehicle-config').connect
-        self.sync = BenefitSync(self.directory,self.connect)
 
     def file(self, name, details, *, year=2026, month=12, day=1, item='选配金'):
-        path = self.directory/name
+        path = self.source/name
         book = Workbook()
         sheet = book.active
         for row in [('车型',None,'M9'), ('品牌',None,'问界'), ('代际名',None,'M9 2026款'),
@@ -39,19 +41,31 @@ class BenefitSyncTests(unittest.TestCase):
     def state(self):
         return read(self.connect)
 
+    def upload(self, path, **kwargs):
+        stat = path.stat()
+        params = dict(filename=path.name, size=stat.st_size, modified_ms=stat.st_mtime_ns//1_000_000,
+                      actor='权益维护人', revision=self.state()['revision'])
+        with path.open('rb') as stream:
+            return import_onepage(self.directory, self.connect, stream, **{**params, **kwargs})
+
+    def snapshot(self):
+        # A failed upload must leave both the source baselines and the archive intact.
+        files = {p.name:p.read_bytes() if p.is_file() else None for p in self.directory.iterdir()}
+        with closing(self.connect()) as db:
+            data = {table:[tuple(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY rowid')]
+                    for table in ('benefit_import_files','benefit_import_periods','profile_versions')}
+        return files, data
+
     def test_confirmed_model_is_reused_without_changing_source_ids_or_published_data(self):
         name = '权益一页纸 12.1-1.4.xlsx'
-        self.file(name, '初版')
-        self.assertEqual(self.sync.scan(), [])
-        state = self.state()
+        state = self.upload(self.file(name, '初版'))['state']
         row, = state['draft']['benefits']
         source, target = row['model'], '日程车型'
         matches = {source:target, target:'另一个日程车型'}
         confirmed = dict(benefits=[dict(row, model=target)], rivals=[], benefitModelMatches=matches)
         save(self.connect, confirmed, state['revision'], '甲', True)
-        self.file(name, '修订', day=2)
-        self.file('权益一页纸 1.5-2.3.xlsx', '新周期', year=2027, month=1, day=2)
-        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
+        self.upload(self.file(name, '修订', day=2))
+        self.upload(self.file('权益一页纸 1.5-2.3.xlsx', '新周期', year=2027, month=1, day=2))
         current = self.state()
         first, second = current['draft']['benefits']
         self.assertEqual(first, dict(row, model=target, details='修订'))
@@ -62,14 +76,13 @@ class BenefitSyncTests(unittest.TestCase):
             raw, = db.execute('SELECT data FROM benefit_import_periods ORDER BY start LIMIT 1').fetchone()
         self.assertEqual(json.loads(raw), [dict(row, details='修订')])
         # Replacing an imported item removes the old ID without a spurious manual-edit conflict.
-        self.file(name, '新项目', day=3, item='限时活动')
-        self.assertEqual(self.sync.scan(), [])
+        path = self.file(name, '新项目', day=3, item='限时活动')
+        self.upload(path)
         current = self.state()
         self.assertEqual({(r['model'],r['details']) for r in current['draft']['benefits']},
                          {(target,'新周期'), (target,'新项目')})
         self.assertEqual(current['published'], confirmed)
-        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
-        self.assertEqual(self.state(), current)
+        self.assertEqual(self.upload(path)['state'], current)
 
     def test_large_workbook_imports_once_even_with_large_embedded_parts(self):
         path = self.file('权益一页纸 2026.12.1-2027.1.4.xlsx', '跨年购车礼')
@@ -86,61 +99,111 @@ class BenefitSyncTests(unittest.TestCase):
                         output.write(block)
                     output.write(b'</data>')
         self.assertGreater(path.stat().st_size, 8 * 1024 * 1024)
-        self.assertEqual(self.sync.scan(), [])
-        state = self.state()
+        result = self.upload(path)
+        self.assertEqual(result['count'], 1)
+        self.assertEqual((self.directory/result['filename']).stat().st_size, path.stat().st_size)
+        state = result['state']
         row, = state['draft']['benefits']
         self.assertEqual((row['details'], row['start'], row['end']), ('跨年购车礼','2026-12-01','2027-01-04'))
-        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
+        self.assertEqual(self.upload(path)['filename'], result['filename'])
         self.assertEqual(self.state(), state)
 
-    def test_renewal_preserves_earlier_period_manual_data_and_publication(self):
+    def test_only_selected_file_updates_draft_and_last_upload_wins_even_with_older_mtime(self):
         original = dict(id='manual',model='问界',version='',start='2026-01-01',end='',details='手工录入')
         published = {'benefits':[original],'rivals':[]}
         save(self.connect,published,0,'维护人',True)
-        self.file('权益一页纸 12.1-1.4.xlsx','期一')
-        self.file('权益一页纸 1.5-2.3.xlsx','期二',year=2027,month=1,day=2)
-        self.file('~$权益一页纸 2.4-3.1.xlsx','临时')
-        self.file('其他资料.xlsx','其他')
-        self.assertEqual(self.sync.scan(),[])
-        state = self.state()
+        unselected = self.file('权益一页纸 2.4-3.1.xlsx','未选取',year=2027,month=2)
+        self.directory.mkdir(parents=True)
+        (self.directory/unselected.name).write_bytes(unselected.read_bytes())
+        self.upload(self.file('权益一页纸 12.1-1.4.xlsx','期一',day=8))
+        state = self.upload(self.file('权益一页纸 1.5-2.3.xlsx','期二',year=2027,month=1,day=2))['state']
         self.assertEqual(state['published'],published)
         self.assertEqual([r['details'] for r in state['draft']['benefits']],['手工录入','期一','期二'])
-        self.assertEqual(self.sync.scan(),[])
-        self.assertEqual(BenefitSync(self.directory,self.connect).scan(),[])
-        self.assertEqual(self.state(),state)
         first = state['draft']['benefits'][1]
-        revised = self.file('权益一页纸 12.1-1.4（更新）.xlsx','期一更新',day=3)
-        self.assertEqual(self.sync.scan(),[])
-        updated = self.state()['draft']['benefits']
-        self.assertEqual(updated[1],{**first,'details':'期一更新'})
-        revised.unlink()
-        self.assertEqual(self.sync.scan(),[])
-        self.assertEqual(self.state()['draft']['benefits'],updated)
+        self.upload(self.file('权益一页纸 12.1-1.4（更新）.xlsx','期一更新',day=3))
+        self.assertEqual(self.state()['draft']['benefits'],
+                         [original, dict(first, details='期一更新'), state['draft']['benefits'][2]])
+        self.assertEqual(self.state()['published'], published)
+
+    def test_same_name_revisions_are_archived_without_overwrite_or_duplicate_copies(self):
+        name = '权益一页纸 12.1-1.4.xlsx'
+        path = self.file(name, '初版')
+        first_bytes = path.read_bytes()
+        first = self.upload(path)
+        self.assertEqual(first['filename'], name)
+        revised = self.file(name, '修订版')
+        second = self.upload(revised)
+        self.assertNotEqual(second['filename'], name)
+        self.assertEqual(second['state']['draft']['benefits'][0]['details'], '修订版')
+        self.assertEqual(self.upload(revised)['filename'], second['filename'])
+        self.assertEqual(self.state(), second['state'])
+        self.assertEqual(self.snapshot()[0], {name:first_bytes, second['filename']:revised.read_bytes()})
+        # A deliberate re-upload of an older, already archived file restores its content.
+        path.write_bytes(first_bytes)
+        restored = self.upload(path)
+        self.assertEqual(restored['filename'], name)
+        self.assertEqual(restored['state']['draft'], first['state']['draft'])
+        self.assertEqual(len(self.snapshot()[0]), 2)
 
     def test_stable_fallback_year_after_rename_and_touch(self):
-        original = self.file('权益一页纸 12.1-1.4.xlsx','跨年')
-        self.assertEqual(self.sync.scan(),[])
-        before = self.state()
-        self.assertEqual(before['draft']['benefits'][0]['end'],'2027-01-04')
-        renamed = original.rename(self.directory/'权益一页纸 12.1-1.4 副本.xlsx')
+        original = self.file('权益一页纸 12.1-1.4.xlsx','跨年',year=2024)
+        before = self.upload(original)['state']
+        self.assertEqual(before['draft']['benefits'][0]['end'],'2025-01-04')
+        renamed = original.rename(self.source/'权益一页纸 12.1-1.4 副本.xlsx')
         future = datetime(2030,12,1).timestamp()
         os.utime(renamed,(future,future))
-        self.assertEqual(BenefitSync(self.directory,self.connect).scan(),[])
-        self.assertEqual(self.state(),before)
+        self.assertEqual(self.upload(renamed)['state'],before)
 
-    def test_malformed_file_and_manual_conflict_preserve_saved_data(self):
+    def test_invalid_upload_and_stale_revision_leave_state_and_archive_intact(self):
         path = self.file('权益一页纸 12.1-1.4.xlsx','初版')
-        self.assertEqual(self.sync.scan(),[])
-        state = self.state()
-        state['draft']['benefits'][0]['details']='手工更正'
-        edited = save(self.connect,state['draft'],state['revision'],'操作人',False)
+        self.upload(path)
+        before = self.snapshot()
+        path = self.file(path.name, '修订版')
+        with self.assertRaises(Conflict):
+            self.upload(path, revision=0)
+        with self.assertRaises(ValueError):
+            self.upload(path, size=path.stat().st_size+1)
+        with self.assertRaises(ValueError):
+            self.upload(path, filename='../权益一页纸 12.1-1.4.xlsx')
+        self.assertFalse((self.directory.parent/path.name).exists())
         path.write_bytes(b'incomplete upload')
-        self.assertIn(path.name,self.sync.scan()[0])
-        self.assertEqual(self.state(),edited)
-        self.file(path.name,'修订版',day=3)
-        self.assertIn('冲突',self.sync.scan()[0])
-        self.assertEqual(self.state(),edited)
-        edited['draft']['benefits'][0]['details']='初版'
-        save(self.connect,edited['draft'],edited['revision'],'操作人',False)
-        self.assertEqual(self.sync.scan(),[])
-        self.assertEqual(self.state()['draft']['benefits'][0]['details'],'修订版')
+        with self.assertRaises(ValueError):
+            self.upload(path)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_one_conflicting_period_rolls_back_the_entire_workbook(self):
+        state = self.upload(self.file('权益一页纸 12.1-1.4.xlsx', '初版'))['state']
+        state['draft']['benefits'][0]['details'] = '手工更正'
+        edited = save(self.connect, state['draft'], state['revision'], '操作人', False)
+        before = self.snapshot()
+        path = self.source/'权益一页纸 多周期.xlsx'
+        book = Workbook()
+        for row in [('车型',None,'M9','M9'), ('品牌',None,'问界','问界'),
+                    ('代际名',None,'M9 2026款','M9 2026款'),
+                    ('活动周期',None,'2026.11.1-2026.11.30','2026.12.1-2027.1.4'),
+                    ('明补','选配金','新增周期','修订版')]:
+            book.active.append(row)
+        book.save(path)
+        book.close()
+        with self.assertRaisesRegex(ValueError, '冲突'):
+            self.upload(path)
+        self.assertEqual(self.state(), edited)
+        self.assertEqual(self.snapshot(), before)
+        edited['draft']['benefits'][0]['details'] = '初版'
+        reset = save(self.connect, edited['draft'], edited['revision'], '操作人', False)
+        result = self.upload(path)
+        self.assertEqual(result['count'], 2)
+        self.assertEqual(result['state']['revision'], reset['revision']+1)
+        with closing(self.connect()) as db:
+            self.assertEqual(db.execute('SELECT actor FROM profile_versions ORDER BY id DESC LIMIT 1').fetchone()[0],
+                             '权益维护人')
+        self.assertCountEqual([r['details'] for r in result['state']['draft']['benefits']], ['新增周期','修订版'])
+
+    def test_archive_failure_does_not_commit_import(self):
+        self.upload(self.file('权益一页纸 12.1-1.4.xlsx', '初版'))
+        before = self.snapshot()
+        path = self.file('权益一页纸 12.1-1.4.xlsx', '修订版')
+        # Fail the final move after the in-transaction draft and baselines have been written.
+        with patch.object(Path, 'replace', side_effect=PermissionError), self.assertRaises(ValueError):
+            self.upload(path)
+        self.assertEqual(self.snapshot(), before)

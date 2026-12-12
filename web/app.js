@@ -76,12 +76,22 @@ function notice(text='',error=false) {
 }
 function serviceFetch(path,body) {
   const headers = body===undefined ? {} : {'Content-Type':'application/json','X-CSRF-Token':csrf};
+  let payload;
+  if (path==='profiles/benefit-onepage') {
+    // Send the File directly. The ordinary workbook tools use size-limited JSON batches.
+    payload=body.file;
+    headers['Content-Type']='application/octet-stream';
+    headers['X-Benefit-Filename']=encodeURIComponent(payload.name);
+    headers['X-Benefit-Modified']=String(payload.lastModified);
+    headers['X-Benefit-Revision']=String(body.revision);
+    if (body.owner) headers['X-Benefit-Owner']=encodeURIComponent(body.owner);
+  } else if (body!==undefined) payload=JSON.stringify(body);
   if (window.parent !== window) {
     const identity = frameAccount?.current;
     if (!identity) throw Error('等待门户账号。');
     headers['Sop-Frame-Identity'] = encodeURIComponent(JSON.stringify(identity));
   }
-  return fetch('api/'+path,{method:body===undefined?'GET':'POST',headers,body:body===undefined?undefined:JSON.stringify(body)});
+  return fetch('api/'+path,{method:body===undefined?'GET':'POST',headers,body:payload});
 }
 async function api(path,body) {
   const response=await serviceFetch(path,body);
@@ -109,6 +119,8 @@ function flags() {
   const excelReady=tab==='schedule' && scheduleToolsAvailable
     ?campaignEditor.ready() && typeof productProfiles!=='undefined' && productProfiles.ready():ready;
   $('#import').disabled=history || readonly || !excelReady;
+  $('#benefit-import').hidden=readonly || !scheduleToolsAvailable || typeof productProfiles==='undefined';
+  $('#benefit-import').disabled=readonly || !campaignEditor.ready() || typeof productProfiles==='undefined' || !productProfiles.ready();
   $('#export').disabled=$('#template').disabled=history || !excelReady;
   $('#clear-filters').disabled=!hasActiveFilters();
   $('#undo').disabled=readonly || history || !editor.canUndo();
@@ -219,7 +231,7 @@ function revealView() {
     easing: style.getPropertyValue('--ease-out').trim(),
   });
 }
-function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
+function switchView(nextTab, nextView=sections[nextTab]?.[0], {refresh=true}={}) {
   if(!sections[nextTab]?.includes(nextView) || tab===nextTab && view===nextView)return;
   clearTimeout(searchTimer);
   cancelAnimationFrame(searchFrame);
@@ -233,7 +245,7 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   notice();
   render();
   revealView();
-  if(view==='benefits') return run(async()=>{
+  if(view==='benefits' && refresh) return run(async()=>{
     await productProfiles.refreshBenefits();
     if (!readonly && !orderRules.ready()) await orderRules.load();
     productProfiles.reviewBenefitModels();
@@ -635,6 +647,24 @@ $('#export').onclick=()=>{
   run(excelTools(tab).openExport,'正在导出…');
 };
 $('#template').onclick=()=>run(excelTools(tab).template);
+$('#benefit-import').onclick=()=>{
+  if (productProfiles.isDirty()) return notice('请先保存购车权益或竞品车型的未保存修改',true);
+  $('#benefit-file').click();
+};
+$('#benefit-file').onchange=e=>{
+  const [file]=e.target.files;
+  e.target.value='';
+  if (!file || readonly || busy) return;
+  if (!/\.xls[xm]$/i.test(file.name) || file.name.startsWith('~$')) return notice('请选择 .xlsx 或 .xlsm 权益一页纸文件',true);
+  const revision=productProfiles.revision();
+  writeModal('导入权益一页纸','<div class="file-list"><span>'+esc(file.name)+'</span></div>',async()=>{
+    const result=await writeApi('profiles/benefit-onepage',{file,revision});
+    productProfiles.accept(result.state);
+    switchView('schedule','benefits',{refresh:false});
+    notice('已导入 '+result.count+' 条权益到草稿 · shared/权益/'+result.filename);
+    if (productProfiles.reviewBenefitModels()) return false;
+  },'导入草稿');
+};
 $('#import').onclick=()=>{
   $('#file').multiple=tab==='generation' || tab==='options';
   $('#file').click();

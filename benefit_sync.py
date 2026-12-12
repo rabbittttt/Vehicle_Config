@@ -1,15 +1,18 @@
-"""Import shared one-page benefits into the existing versioned profile draft."""
+"""Import user-selected one-page benefits into the existing versioned profile draft."""
 from collections import defaultdict
 from contextlib import closing
 from datetime import date
 import hashlib
 import json
-import logging
+import re
 from pathlib import Path
-import sqlite3
-import threading
+from tempfile import TemporaryDirectory
+from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
+from openpyxl.utils.exceptions import InvalidFileException
+
+from catalog import Conflict
 from benefit_onepage import filename_period_key, parse_onepage
 from campaign_merge import MergeConflict
 import product_profiles
@@ -36,137 +39,124 @@ def _periods(rows):
     return periods
 
 
-def _apply_period(connect, period, modified, filename, rows):
-    encoded = _json(sorted(rows.values(),key=lambda row:row['id']))
-    with closing(connect()) as db, db:
-        db.execute('BEGIN IMMEDIATE')
-        db.execute("""CREATE TABLE IF NOT EXISTS benefit_import_periods(
-            start TEXT NOT NULL, end TEXT NOT NULL, modified INTEGER NOT NULL, filename TEXT NOT NULL,
-            data TEXT NOT NULL, PRIMARY KEY(start,end))""")
-        previous = db.execute('SELECT * FROM benefit_import_periods WHERE start=? AND end=?',period).fetchone()
-        # Removing a newer revision from the folder must not reinstate an older copy.
-        if previous and modified < previous['modified'] and filename != previous['filename']:
-            return
-        if not previous or previous['data'] != encoded:
-            old_rows = json.loads(previous['data']) if previous else []
-            state = product_profiles.state(db)
-            matches = state['draft'].get('benefitModelMatches', {})
+def _merge_period(db, draft, period, modified, filename, rows):
+    previous = db.execute('SELECT data FROM benefit_import_periods WHERE start=? AND end=?',period).fetchone()
+    encoded = _json(sorted(rows.values(), key=lambda row:row['id']))
+    if not previous or previous['data'] != encoded:
+        matches = draft.get('benefitModelMatches', {})
 
-            def matched(source):
-                # IDs and the stored snapshot belong to the original Excel names.
-                # Apply the same single lookup on both sides of the import diff.
-                return [{**row, 'model':matches.get(row['model'], row['model'])} for row in source]
+        def matched(source):
+            # IDs and the stored snapshot belong to the original Excel names.
+            return [{**row, 'model':matches.get(row['model'], row['model'])} for row in source]
 
-            # Reuse the editor's field-level merge. Import only the source-owned rows.
-            try:
-                draft = product_profiles._merge_draft(
-                    {'benefits':matched(old_rows),'rivals':[]}, state['draft'],
-                    {'benefits':matched(rows.values()),'rivals':[]}, {})
-            except MergeConflict as exc:
-                conflict = exc.details['conflicts'][0]
-                raise ValueError(f'{conflict["model"]}「{conflict["field"]}」与已保存的人工修改冲突，请核对草稿和源文件') from exc
-            product_profiles.save_in_transaction(db,draft,state['revision'],'权益一页纸自动导入')
-        if not previous or (previous['modified'], previous['filename'], previous['data']) != (modified,filename,encoded):
-            db.execute('INSERT OR REPLACE INTO benefit_import_periods VALUES(?,?,?,?,?)',
-                       (*period,modified,filename,encoded))
-
-
-def _signature(path):
-    stat = path.stat()
-    return stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns
-
-
-def _parse_file(connect, path, signature):
-    with path.open('rb') as stream, closing(connect()) as db, db:
-        # Hash and parse the same open file without loading its attachments into memory.
-        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
-        stream.seek(0)
-        # A copied file with a yearless period keeps its original reference date.
-        key = (digest, filename_period_key(path.name))
-        db.execute("""CREATE TABLE IF NOT EXISTS benefit_import_files(
-            digest TEXT NOT NULL, period_hint TEXT NOT NULL, reference_date TEXT NOT NULL,
-            PRIMARY KEY(digest,period_hint))""")
-        existing = db.execute('SELECT reference_date FROM benefit_import_files WHERE digest=? AND period_hint=?',key).fetchone()
-        reference = date.fromisoformat(existing[0]) if existing else date.fromtimestamp(signature[0]//10**9)
-        result = _periods(parse_onepage(stream,filename=path.name,reference_date=reference))
-        if signature != _signature(path):
-            raise ValueError('文件正在更新，稍后自动重试')
-        if not existing:
-            db.execute('INSERT OR IGNORE INTO benefit_import_files VALUES(?,?,?)',(*key,reference.isoformat()))
-    return result
-
-
-class BenefitSync:
-    def __init__(self, directory, connect):
-        self.directory = Path(directory)
-        self.connect = connect
-        self.errors = []
-        self._lock = threading.Lock()
-        self._cached = {}
-        self._last = None
-        self._stop = threading.Event()
-        self._worker = threading.Thread(target=self._run,name='benefit-import',daemon=True)
-
-    def start(self):
-        self._worker.start()
-
-    def close(self):
-        self._stop.set()
-        if self._worker.ident is not None:
-            self._worker.join()
-
-    def _run(self):
-        while not self._stop.is_set():
-            self.scan()
-            self._stop.wait(30)
-
-    def scan(self):
-        with self._lock:
-            errors = []
-            try:
-                self._scan(errors)
-            except (OSError,sqlite3.Error) as exc:
-                errors.append('权益自动导入失败：'+str(exc))
-            except Exception:
-                logging.exception('权益自动导入失败')
-                errors.append('权益自动导入失败，请查看服务日志')
-            if errors != self.errors and errors:
-                logging.warning('权益自动导入：%s','；'.join(errors))
-            self.errors = errors
-            return list(errors)
-
-    def _scan(self, errors):
+        old = json.loads(previous['data']) if previous else []
         try:
-            paths = sorted(self.directory.iterdir())
-        except FileNotFoundError:
-            paths = []
-        paths = [p for p in paths if not p.name.startswith('~$') and '权益一页纸' in p.stem
-                 and p.suffix.lower() in ('.xlsx','.xlsm','.xls') and p.is_file()]
-        signatures = {p:_signature(p) for p in paths}
-        if signatures == self._last and not self.errors:
-            return
-        self._last = signatures
-        self._cached = {p:cached for p,cached in self._cached.items() if p in signatures}
-        candidates = defaultdict(list)
-        for path,signature in signatures.items():
-            try:
-                if path.suffix.lower()=='.xls':
-                    raise ValueError('请将旧格式 .xls 另存为 .xlsx')
-                if path not in self._cached or self._cached[path][0] != signature:
-                    self._cached[path] = (signature,_parse_file(self.connect,path,signature))
-                for period,rows in self._cached[path][1].items():
-                    candidates[period].append((signature[0],path.name,rows))
-            except (ValueError, OSError, BadZipFile, KeyError) as exc:
-                errors.append(f'{path.name}：{exc}')
-            except Exception:
-                logging.exception('无法解析权益文件 %s',path.name)
-                errors.append(f'{path.name}：无法读取工作簿，请检查文件并查看服务日志')
-        for period,files in sorted(candidates.items()):
-            modified,filename,rows = max(files,key=lambda candidate:(candidate[0],candidate[1]))
-            if any(stamp==modified and other!=rows for stamp,_,other in files):
-                errors.append(f'{period[0]} 至 {period[1]} 有多份修改时间相同、内容不同的权益文件')
-                continue
-            try:
-                _apply_period(self.connect, period, modified, filename, rows)
-            except ValueError as exc:
-                errors.append(f'{filename}：{exc}')
+            draft = product_profiles._merge_draft(
+                {'benefits':matched(old),'rivals':[]}, draft,
+                {'benefits':matched(rows.values()),'rivals':[]}, {})
+        except MergeConflict as exc:
+            conflict = exc.details['conflicts'][0]
+            raise ValueError(f'{conflict["model"]}「{conflict["field"]}」与已保存的人工修改冲突，请核对草稿和源文件') from exc
+    # The last explicit upload wins, even when the user selects an older revision.
+    db.execute('INSERT OR REPLACE INTO benefit_import_periods VALUES(?,?,?,?,?)',
+               (*period, modified, filename, encoded))
+    return draft
+
+
+def _receive(source, output, size):
+    digest = hashlib.sha256()
+    while size:
+        chunk = source.read(min(size, 1024*1024))
+        if not chunk:
+            raise ValueError('文件上传不完整，请重新选择文件')
+        output.write(chunk)
+        digest.update(chunk)
+        size -= len(chunk)
+    return digest.hexdigest()
+
+
+def _archive_path(directory, filename, digest, size):
+    original = directory / filename
+    path = original
+    number = 1
+    while path.is_symlink() or path.exists():
+        if not path.is_symlink() and path.is_file() and path.stat().st_size == size:
+            with path.open('rb') as existing:
+                if hashlib.file_digest(existing,'sha256').hexdigest() == digest:
+                    return path, False
+        number += 1
+        path = original.with_name(f'{original.stem}（{number}）{original.suffix}')
+    return path, True
+
+
+def _read_periods(db, path, filename, digest, reference):
+    key = (digest, filename_period_key(filename))
+    db.execute("""CREATE TABLE IF NOT EXISTS benefit_import_files(
+        digest TEXT NOT NULL, period_hint TEXT NOT NULL, reference_date TEXT NOT NULL,
+        PRIMARY KEY(digest,period_hint))""")
+    existing = db.execute('SELECT reference_date FROM benefit_import_files WHERE digest=? AND period_hint=?',key).fetchone()
+    if existing:
+        reference = date.fromisoformat(existing[0])
+    with path.open('rb') as stream:
+        try:
+            periods = _periods(parse_onepage(stream, filename=filename, reference_date=reference))
+        except (BadZipFile, KeyError, ParseError, InvalidFileException) as exc:
+            raise ValueError('无法读取工作簿，请检查 Excel 文件是否完整') from exc
+    return periods, (*key,reference.isoformat())
+
+
+def _save(db, path, directory, filename, digest, size, modified_ms, periods, source, actor, revision):
+    archived = None
+    try:
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            state = product_profiles.state(db)
+            if state['revision'] != revision:
+                raise Conflict('车型资料已更新，请重新载入草稿后再导入')
+            destination, create = _archive_path(directory, filename, digest, size)
+            db.execute("""CREATE TABLE IF NOT EXISTS benefit_import_periods(
+                start TEXT NOT NULL, end TEXT NOT NULL, modified INTEGER NOT NULL, filename TEXT NOT NULL,
+                data TEXT NOT NULL, PRIMARY KEY(start,end))""")
+            draft = state['draft']
+            for period, rows in sorted(periods.items()):
+                draft = _merge_period(db, draft, period, modified_ms*1_000_000, destination.name, rows)
+            db.execute('INSERT OR IGNORE INTO benefit_import_files VALUES(?,?,?)',source)
+            saved = product_profiles.save_in_transaction(db,draft,revision,actor)
+            if create:
+                path.replace(destination)
+                archived = destination
+    except BaseException:
+        if archived is not None:
+            archived.unlink(missing_ok=True)
+        raise
+    return {'state':saved, 'filename':destination.name, 'count':sum(map(len,periods.values()))}
+
+
+def import_onepage(directory, connect, stream, *, filename, size, modified_ms, actor, revision):
+    """Archive a single selected workbook and merge all its periods into one draft revision."""
+    if (not isinstance(filename, str) or not filename or filename != filename.strip()
+            or not filename.isprintable() or filename.startswith('~$')
+            or any(char in filename for char in '<>:"/\\|?*')
+            or Path(filename).suffix.lower() not in ('.xlsx','.xlsm')
+            or re.fullmatch(r'CON|PRN|AUX|NUL|(?:COM|LPT)[0-9¹²³]', filename.split('.')[0].rstrip(), re.I)):
+        raise ValueError('请选择有效的 .xlsx 或 .xlsm 权益一页纸文件')
+    if type(size) is not int or size <= 0:
+        raise ValueError('文件内容为空或上传不完整')
+    if type(revision) is not int or revision < 0:
+        raise ValueError('缺少车型资料版本')
+    try:
+        reference = date.fromtimestamp(modified_ms // 1000)
+    except (TypeError, ValueError, OverflowError, OSError) as exc:
+        raise ValueError('文件修改日期无效') from exc
+
+    directory = Path(directory)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=directory, prefix='.benefits-') as tmp, closing(connect()) as db:
+            path = Path(tmp) / 'upload'
+            with path.open('wb') as output:
+                digest = _receive(stream, output, size)
+            periods, source = _read_periods(db, path, filename, digest, reference)
+            return _save(db, path, directory, filename, digest, size, modified_ms, periods, source, actor, revision)
+    except OSError as exc:
+        raise ValueError('无法保存权益一页纸，请检查 shared/权益 目录的写入权限和可用空间') from exc
