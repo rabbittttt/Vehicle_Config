@@ -50,11 +50,18 @@ def _apply_period(connect, period, modified, filename, rows):
         if not previous or previous['data'] != encoded:
             old_rows = json.loads(previous['data']) if previous else []
             state = product_profiles.state(db)
+            matches = state['draft'].get('benefitModelMatches', {})
+
+            def matched(source):
+                # IDs and the stored snapshot belong to the original Excel names.
+                # Apply the same single lookup on both sides of the import diff.
+                return [{**row, 'model':matches.get(row['model'], row['model'])} for row in source]
+
             # Reuse the editor's field-level merge. Import only the source-owned rows.
             try:
                 draft = product_profiles._merge_draft(
-                    {'benefits':old_rows,'rivals':[]}, state['draft'],
-                    {'benefits':list(rows.values()),'rivals':[]}, {})
+                    {'benefits':matched(old_rows),'rivals':[]}, state['draft'],
+                    {'benefits':matched(rows.values()),'rivals':[]}, {})
             except MergeConflict as exc:
                 conflict = exc.details['conflicts'][0]
                 raise ValueError(f'{conflict["model"]}「{conflict["field"]}」与已保存的人工修改冲突，请核对草稿和源文件') from exc

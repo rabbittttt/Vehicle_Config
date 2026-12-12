@@ -371,6 +371,30 @@ def preview_rows(scope, incoming, data, models, *, display_names=None):
     return result
 
 
+def _review_benefit_models(incoming, allowed, matches, display_names):
+    """Resolve confirmed names before merge_benefits looks up existing rows by model."""
+    def key(name):
+        return ''.join(display_names.get(name, name).split()).casefold()
+
+    scheduled = {key(name) for name in allowed}
+    missing = defaultdict(int)
+    kept = set()
+    for _, row in incoming:
+        model = row['model']
+        if not model or key(model) in scheduled or not any(v for k, v in row.items() if k != 'model'):
+            continue
+        target = matches.get(model)
+        if target == model:
+            kept.add(model)
+        elif target and key(target) in scheduled:
+            row['model'] = target
+        else:
+            missing[model] += 1
+    if missing:
+        return {'known': sorted(allowed), 'missing': list(missing.items())}
+    allowed.extend(kept)
+
+
 def category_preview(base, file, data, models, *, display_names=None):
     batch = WorkbookBatch([file])
     _, raw = batch.decode(file)
@@ -400,6 +424,12 @@ def category_preview(base, file, data, models, *, display_names=None):
             allowed = list(scheduled)
             incoming = sheet_records(scope,book,cached,batch)
             try:
+                if scope=='benefits' and file.get('reviewBenefitModels') is True:
+                    incoming = list(incoming)
+                    matches = validate(data).get('benefitModelMatches', {})
+                    review = _review_benefit_models(incoming, allowed, matches, display_names or {})
+                    if review:
+                        return {'benefitReview':review}
                 profiles[scope] = preview_rows(scope,incoming,data,allowed,display_names=display_names)
             except ValueError as exc:
                 raise ValueError(f'{title}：{exc}') from exc

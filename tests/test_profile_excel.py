@@ -26,6 +26,21 @@ def schedule(*names):
 
 
 class ProfileExcelTests(TestCase):
+    def test_template_review_resolves_before_merge_and_ignores_stale_targets(self):
+        source, target = '尊界 V800/V680 2026款', '尊界 V680&V800 2026款'
+        existing = dict(id='original',model=target,version='D5M',start='2026-12-01',end='',details='原权益')
+        data = {'rivals':[],'benefits':[existing]}
+        raw = workbook('benefits',[[source,'D5M','2026-12-01','','新权益','']])
+        def check(matches):
+            return category_preview(schedule(target), {'raw':raw,'reviewBenefitModels':True},
+                                    {**data,'benefitModelMatches':matches}, {'benefits':[target]})
+        self.assertEqual(check({})['benefitReview'], {'known':[target],'missing':[(source,1)]})
+        self.assertIn('benefitReview',check({source:'已移除的车型'}))
+        self.assertEqual(check({source:target})['profiles']['benefits']['rows'],[dict(existing,details='新权益')])
+        kept = check({source:source})['profiles']['benefits']['rows']
+        self.assertEqual([row['model'] for row in kept],[target,source])
+        self.assertEqual(data['benefits'][0]['details'],'原权益')
+
     def test_benefit_import_matches_display_names_without_rewriting_existing_records(self):
         original, standard = '智界RX 2027款', '智界 RX 2027款'
         benefit = dict(id='existing', model=original, version='Ultra', start='2026-11-01', end='', details='原权益')

@@ -1,4 +1,6 @@
+from contextlib import closing
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,12 +23,12 @@ class BenefitSyncTests(unittest.TestCase):
         self.connect = CampaignStore(Path(temp.name)/'database'/'vehicle-config').connect
         self.sync = BenefitSync(self.directory,self.connect)
 
-    def file(self, name, details, *, year=2026, month=12, day=1):
+    def file(self, name, details, *, year=2026, month=12, day=1, item='选配金'):
         path = self.directory/name
         book = Workbook()
         sheet = book.active
         for row in [('车型',None,'M9'), ('品牌',None,'问界'), ('代际名',None,'M9 2026款'),
-                    ('版本',None,'All'), ('明补','选配金',details)]:
+                    ('版本',None,'All'), ('明补',item,details)]:
             sheet.append(row)
         book.save(path)
         book.close()
@@ -36,6 +38,38 @@ class BenefitSyncTests(unittest.TestCase):
 
     def state(self):
         return read(self.connect)
+
+    def test_confirmed_model_is_reused_without_changing_source_ids_or_published_data(self):
+        name = '权益一页纸 12.1-1.4.xlsx'
+        self.file(name, '初版')
+        self.assertEqual(self.sync.scan(), [])
+        state = self.state()
+        row, = state['draft']['benefits']
+        source, target = row['model'], '日程车型'
+        matches = {source:target, target:'另一个日程车型'}
+        confirmed = dict(benefits=[dict(row, model=target)], rivals=[], benefitModelMatches=matches)
+        save(self.connect, confirmed, state['revision'], '甲', True)
+        self.file(name, '修订', day=2)
+        self.file('权益一页纸 1.5-2.3.xlsx', '新周期', year=2027, month=1, day=2)
+        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
+        current = self.state()
+        first, second = current['draft']['benefits']
+        self.assertEqual(first, dict(row, model=target, details='修订'))
+        self.assertEqual((second['model'], second['details']), (target, '新周期'))
+        self.assertEqual(current['draft']['benefitModelMatches'], matches)
+        self.assertEqual(current['published'], confirmed)
+        with closing(self.connect()) as db:
+            raw, = db.execute('SELECT data FROM benefit_import_periods ORDER BY start LIMIT 1').fetchone()
+        self.assertEqual(json.loads(raw), [dict(row, details='修订')])
+        # Replacing an imported item removes the old ID without a spurious manual-edit conflict.
+        self.file(name, '新项目', day=3, item='限时活动')
+        self.assertEqual(self.sync.scan(), [])
+        current = self.state()
+        self.assertEqual({(r['model'],r['details']) for r in current['draft']['benefits']},
+                         {(target,'新周期'), (target,'新项目')})
+        self.assertEqual(current['published'], confirmed)
+        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
+        self.assertEqual(self.state(), current)
 
     def test_large_workbook_imports_once_even_with_large_embedded_parts(self):
         path = self.file('权益一页纸 2026.12.1-2027.1.4.xlsx', '跨年购车礼')

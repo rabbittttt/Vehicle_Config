@@ -31,6 +31,11 @@ def check_shared_header(page):
                 if view:
                     view.click()
                 ready(page)
+                if view and view.get_attribute('data-view')=='benefits' and page.locator('#dialog').is_visible():
+                    expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+                    expect(page.locator('.benefit-matches select')).to_have_value('')
+                    page.locator('#confirm').click()
+                    ready(page)
                 for item in controls.all():
                     expect(item).to_be_visible()
                 positions = controls.evaluate_all("""items => items.map(item => {

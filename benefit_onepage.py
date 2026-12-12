@@ -76,6 +76,18 @@ def _compact(text):
     return ''.join(text.split())
 
 
+def _same_combined_series(series, generation):
+    # Compare complete code lists, but keep the original generation spelling for review.
+    def compact_key(value):
+        return _compact(unicodedata.normalize('NFKC', value)).casefold()
+
+    codes = re.split(r'[/&]', compact_key(series))
+    if len(codes) < 2 or not all(re.fullmatch(r'[a-z]+[0-9]+[a-z]*', code) for code in codes):
+        return False
+    stem = re.sub(r'(?:19|20)[0-9]{2}年?款$', '', compact_key(generation))
+    return sorted(codes) == sorted(re.split(r'[/&]', stem))
+
+
 def _model(brand, series, generation):
     generation = ' '.join(generation.split())
     series = ' '.join(series.split())
@@ -85,7 +97,8 @@ def _model(brand, series, generation):
         generation = generation[len(brand):].strip()
     if brand and series.startswith(brand):
         series = series[len(brand):].strip()
-    if series and _compact(series).casefold() not in _compact(generation).casefold():
+    if (series and _compact(series).casefold() not in _compact(generation).casefold()
+            and not _same_combined_series(series, generation)):
         generation = f'{series} {generation}'
     return ' '.join(filter(None, (brand, generation)))
 

@@ -11,6 +11,56 @@ from product_profiles import history_changes, read, save, series_members
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_benefit_model_decisions_are_versioned_and_preserved_by_old_editors(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            source, target = '尊界 V800/V680 2026款', '尊界 V680&V800 2026款'
+            old = dict(benefits=[], rivals=[])
+            data = dict(old, benefitModelMatches={source:target, '独有车型':'独有车型'})
+            draft = save(store.connect, data, 0, '甲', False)
+            self.assertEqual(draft['published'], old)
+            self.assertEqual(read(store.connect)['draft'], data)
+            self.assertEqual(save(store.connect, old, 1, '旧页面', False), draft)
+            published = save(store.connect, old, 1, '旧页面', True)
+            self.assertEqual(published['published'], data)
+            self.assertIn(['购车权益',source,'新增','车型匹配',None,target],
+                          list(history_changes(store.connect, published['revision'])))
+            cleared = save(store.connect, dict(old, benefitModelMatches={}), 2, '甲', False)
+            self.assertEqual(cleared['draft'], old)
+            self.assertEqual(cleared['published'], data)
+            self.assertEqual(store.get()['revision'], 0)
+
+    def test_benefit_model_match_merge_preserves_independent_changes_and_resolves_once(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            def data(name, matches):
+                rows = [dict(id=key, model=name, version='', start='2026-01-01', end='', details=key)
+                        for key in ('甲', '乙')]
+                return dict(benefits=rows, rivals=[], benefitModelMatches=matches)
+            save(store.connect, data('原名', {}), 0, '甲', False)
+            remote = data('日程甲', {'原名':'日程甲', '车型甲':'车型甲'})
+            remote['benefits'][0]['details'] = '同步修改的内容'
+            save(store.connect, remote, 1, '乙', False)
+            local = data('原名', {'原名':'原名', '车型乙':'车型乙'})
+            with self.assertRaises(MergeConflict) as error:
+                save(store.connect, local, 1, '甲', False, resolutions={})
+            conflict, = error.exception.details['conflicts']
+            self.assertEqual((conflict['field'], conflict['model']), ('车型匹配', '原名'))
+            self.assertEqual(read(store.connect)['draft'], remote)
+            choice = {conflict['id']: dict(choice='mine', current=conflict['current'])}
+            merged = save(store.connect, local, 1, '甲', False, resolutions=choice)['draft']
+            self.assertEqual(merged['benefitModelMatches'], {**remote['benefitModelMatches'], **local['benefitModelMatches']})
+            self.assertEqual([r['model'] for r in merged['benefits']], ['原名','原名'])
+            self.assertEqual(merged['benefits'][0]['details'], '同步修改的内容')
+
+    def test_invalid_benefit_model_decisions_are_rejected(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            for matches in [None, [], {'':'甲'}, {' 甲':'乙'}, {'甲':None}, {'甲':'乙'*257}]:
+                with self.subTest(matches=matches), self.assertRaises(ValueError):
+                    save(store.connect, dict(benefits=[], rivals=[], benefitModelMatches=matches), 0, '甲', True)
+            self.assertEqual(read(store.connect)['revision'], 0)
+
     def test_joint_save_rechecks_choices_if_a_benefit_changes_again(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)

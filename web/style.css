@@ -848,6 +848,12 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 
 .profile-all, .profile-date { display:inline-flex; align-items:center; gap:6px; }
 .profile-all input { width:16px; min-height:16px; }
+.benefit-match-row { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:center; gap:8px 24px; }
+.benefit-match-row + .benefit-match-row { margin-top:16px; border-top:1px solid var(--border); padding-top:16px; }
+.benefit-match-row strong { display:block; margin-top:6px; }
+.benefit-match-row label { min-width:0; }
+.benefit-match-row select { width:100%; }
+@media (max-width:620px) { .benefit-match-row { grid-template-columns:minmax(0,1fr); } }
 .rival-table { table-layout:fixed; }
 .rival-table thead th:first-child { width:14rem; }
 .rival-table tbody th { position:static; white-space:normal; overflow-wrap:anywhere; background:transparent; color:inherit; border-top:1px solid var(--border); }

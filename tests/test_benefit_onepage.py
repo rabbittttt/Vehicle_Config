@@ -102,6 +102,26 @@ class OnepageTests(unittest.TestCase):
         self.assertEqual([r['details'] for r in rows if r['version']=='D5M' and r['item']=='尾款减免'], ['0'])
         self.assertEqual({r['version'] for r in rows if r['model'] == '智界 R7 2027款'}, {''})
 
+    def test_combined_series_preserves_generation_spelling(self):
+        for series, generation in [
+            ('V680&V800', 'V800/V680 2026款'),
+            ('尊界 V800/V680', '尊界 V680&V800 2026款'),
+            ('Ｖ８００ ／ Ｖ６８０', 'V680＆V800 2026款'),
+        ]:
+            with self.subTest(series=series, generation=generation):
+                book, sheet = self.workbook()
+                sheet['C1'], sheet['C2'], sheet['C3'] = '尊界', series, generation
+                models = {r['model'] for r in self.parse(book) if r['item'] == '选配金'}
+                self.assertEqual(models, {'尊界 ' + generation.removeprefix('尊界 ')})
+
+    def test_different_combined_series_are_not_folded(self):
+        for generation in ['V800/V780 2026款', 'V800 2026款', '问界 V800/V680 2026款']:
+            with self.subTest(generation=generation):
+                book, sheet = self.workbook()
+                sheet['C1'], sheet['C2'], sheet['C3'] = '尊界', 'V680&V800', generation
+                models = {r['model'] for r in self.parse(book) if r['item'] == '选配金'}
+                self.assertEqual(models, {'尊界 V680&V800 ' + generation})
+
     def test_date_precedence_and_filename_fallback(self):
         book, sheet = self.workbook()
         sheet.unmerge_cells('C6:E6')

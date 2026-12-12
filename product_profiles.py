@@ -115,8 +115,16 @@ def manual_series_name(name):
 
 
 def validate(data):
-    if not isinstance(data, dict) or data.keys() - {'rivalSeries'} != FIELDS.keys():
+    if not isinstance(data, dict) or data.keys() - {'rivalSeries','benefitModelMatches'} != FIELDS.keys():
         raise ValueError('车型资料格式无效')
+    if 'benefitModelMatches' in data:
+        matches = data['benefitModelMatches']
+        if not isinstance(matches, dict) or len(matches) > 10000:
+            raise ValueError('权益车型匹配格式无效或超过 10000 条')
+        for pair in matches.items():
+            if any(not isinstance(name, str) or not name or len(name) > 256 or name != name.strip()
+                   or re.search(r'[\x00-\x1f\x7f]', name) for name in pair):
+                raise ValueError('权益车型匹配名称无效')
     if 'rivalSeries' in data:
         names = data['rivalSeries']
         if not isinstance(names, list) or len(names) > 10000:
@@ -211,6 +219,13 @@ def history_changes(connect, ident):
             AND (? != '发布' OR kind='发布') ORDER BY id DESC LIMIT 1""", (ident, current['kind'])).fetchone()
     before = json.loads(previous['data']) if previous else EMPTY
     after = json.loads(current['data'])
+    old_matches = before.get('benefitModelMatches', {})
+    new_matches = after.get('benefitModelMatches', {})
+    for source in sorted(old_matches.keys() | new_matches.keys()):
+        left, right = old_matches.get(source), new_matches.get(source)
+        if left != right:
+            action = '新增' if left is None else '移除' if right is None else '修改'
+            yield ['购车权益', source, action, '车型匹配', left, right]
     old_series = set(before.get('rivalSeries', []))
     new_series = set(after.get('rivalSeries', []))
     for series in sorted(new_series - old_series):
@@ -267,11 +282,35 @@ def _merge_draft(base, current, local, resolutions):
         return remote
 
     result = dict(current)
+    model_choices = {}
+    if 'benefitModelMatches' in local:
+        original, latest, edited = (data.get('benefitModelMatches', {}) for data in (base,current,local))
+        merged = latest.copy()
+        table, title = 'benefits', '购车权益'
+        for ident in sorted(original.keys() | edited.keys()):
+            before, remote, mine = original.get(ident), latest.get(ident), edited.get(ident)
+            if before == mine:
+                continue
+            row = {'model':ident}
+            selected = choose('车型匹配', before, remote, mine)
+            if selected is None:
+                merged.pop(ident, None)
+            else:
+                merged[ident] = selected
+                # Resolve a concurrent choice once for all lines of the same model.
+                if remote and mine and remote != mine and remote != before:
+                    model_choices[before or ident, remote, mine] = selected
+        result['benefitModelMatches'] = merged
     for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
         original, latest, edited = ({r['id']:r for r in data[table]} for data in (base,current,local))
         merged = latest.copy()
         for ident in dict.fromkeys([*original,*edited]):
             before, remote, mine = original.get(ident), latest.get(ident), edited.get(ident)
+            if table == 'benefits' and model_choices and before and remote and mine:
+                selected = model_choices.get((before['model'], remote['model'], mine['model']))
+                if selected:
+                    merged[ident] = remote = {**remote, 'model':selected}
+                    mine = {**mine, 'model':selected}
             if before == mine:
                 continue
             row = before or mine
@@ -322,11 +361,12 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
             raise Conflict('原车型资料版本不存在，请重新载入草稿后核对')
         base = series_profiles(json.loads(entry['data'])) if entry else EMPTY
         data = _merge_draft(base,current['draft'],data,resolutions)
-    # A client predating manual series can still edit benefits and competitor links.
-    if 'rivalSeries' not in data and current['draft'].get('rivalSeries'):
-        data['rivalSeries'] = current['draft']['rivalSeries']
-    elif data.get('rivalSeries') == []:
-        del data['rivalSeries']
+    # Keep decisions unknown to older editors, but allow explicit removal.
+    for field in ('rivalSeries','benefitModelMatches'):
+        if field not in data and current['draft'].get(field):
+            data[field] = current['draft'][field]
+        elif field in data and not data[field]:
+            del data[field]
     # Older editors do not send fields introduced after their view loaded.
     previous = {r['id']:{k:r[k] for k in ('category','item') if k in r}
                 for r in current['draft']['benefits']}

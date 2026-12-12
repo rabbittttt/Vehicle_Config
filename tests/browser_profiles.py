@@ -168,7 +168,22 @@ def check(browser):
         assert sheet.max_row==1
         sheet.append(['尊界 V800 2030款','','','预告权益'])
         upload(book)
-        expect(page.locator('#error-notice')).to_contain_text('车型不存在')
+        expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+        expect(dialog.locator('select')).to_have_value('')
+        dialog.get_by_role('button',name='取消').click()
+        expect(content).not_to_contain_text('预告权益')
+        sheet['A2']='尚界 Z7T/Z7 2026款'
+        upload(book)
+        expect(dialog.locator('select')).to_have_value(combined)
+        page.locator('#confirm').click()
+        expect(page.locator('#dialog-title')).to_have_text('导入预览')
+        expect(dialog).to_contain_text(combined)
+        dialog.get_by_role('button',name='应用到编辑区').click()
+        ready(page)
+        expect(content.locator('tbody').filter(has=page.get_by_role('rowheader',name=combined))).to_contain_text('预告权益')
+        page.locator('#undo').click()
+        ready(page)
+        expect(content).not_to_contain_text('预告权益')
         sheet.delete_rows(sheet.max_row)
         sheet['A2']='问界 M9 2025款'
         sheet['A3']='问界 M9 2027款'
@@ -493,6 +508,76 @@ def check_concurrent_benefits(browser):
         mobile.close()
 
 
+def check_benefit_matching(browser):
+    source = '尊界 V800/V680 2026款'
+    target = '尊界 V680&V800 2026款'
+    other = '尊界 V680 2026款'
+    known = [other, '尊界 V680&V800 2025款', '尚界 V680&V800 2026款', target, '智界 RX 2027款']
+    for width in (1440,390):
+        with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+            campaign = CampaignStore(store.root)
+            campaign.save(0,[dict(sheet='阶段汇总',row=i,col=1,value=name)
+                             for i,name in enumerate(known,2)],'初始',publish=True)
+            first = dict(id='one',model=source,version='D5M',start='2020-01-01',end='',
+                         category='明补',item='选配金',details='选配权益')
+            second = dict(first,id='two',version='D3P',category='暗补',details='其他补贴')
+            exact = dict(first,id='three',model='智界RX 2027款')
+            original = dict(benefits=[first,second,exact],rivals=[])
+            save(campaign.connect,original,0,'一页纸导入',False)
+            page = browser.new_page(viewport={'width':width,'height':844})
+            page.goto(url)
+            ready(page)
+            fill_owner(page)
+            page.locator('[data-view=benefits]').click()
+            ready(page)
+            dialog = page.get_by_role('dialog',name='确认购车权益车型匹配')
+            select = dialog.get_by_role('combobox')
+            expect(select).to_have_count(1)
+            expect(select).to_have_value(target)
+            expect(dialog).to_contain_text(source)
+            expect(dialog).to_contain_text('2 条')
+            assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth && d.getBoundingClientRect().right<=innerWidth')
+            expect(page.locator('#confirm')).to_be_in_viewport()
+            page.locator('#cancel').click()
+            expect(page.locator('#save')).to_be_disabled()
+            expect(page.get_by_role('rowheader',name=source)).to_be_visible()
+            page.locator('[data-profile-action=match]').click()
+            select.select_option(other)
+            page.locator('#confirm').click()
+            ready(page)
+            expect(page.locator('tbody').filter(has=page.get_by_role('rowheader',name=other,exact=True))).to_contain_text('其他补贴')
+            page.locator('#undo').click()
+            ready(page)
+            expect(page.get_by_role('rowheader',name=source)).to_be_visible()
+            # Publishing through a different tab cannot skip the review.
+            page.locator('[data-view=schedule]').click()
+            expect(page.locator('#content').get_by_text(source,exact=True)).to_have_count(0)
+            expect(page.locator('#model option')).not_to_contain_text([source])
+            page.locator('#publish').click()
+            ready(page)
+            expect(select).to_have_value(target)
+            page.locator('#confirm').click()
+            ready(page)
+            expect(page.locator('#dialog-title')).to_have_text('核对发布变更')
+            expect(page.locator('#dialog-body')).to_contain_text(source+' → '+target)
+            assert read(campaign.connect)['draft']==original
+            page.locator('#cancel').click()
+            page.locator('#save').click()
+            ready(page)
+            saved=read(campaign.connect)
+            assert saved['draft']['benefits']==[dict(first,model=target),dict(second,model=target),exact]
+            assert saved['draft']['benefitModelMatches']=={source:target}
+            assert not saved['published']['benefits']
+            page.reload()
+            ready(page)
+            page.locator('[data-view=benefits]').click()
+            ready(page)
+            expect(page.locator('#dialog')).to_be_hidden()
+            expect(page.get_by_role('rowheader',name=source)).to_have_count(0)
+            expect(page.get_by_role('rowheader',name=target,exact=True)).to_have_count(1)
+            page.close()
+
+
 def check_onepage_display(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -512,6 +597,10 @@ def check_onepage_display(browser):
                 save(campaign.connect,dict(benefits=[extra_item,second,item],rivals=[]),0,'一页纸导入',False)
             page.locator('[data-view=benefits]').click()
             ready(page)
+            expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+            expect(page.locator('.benefit-matches select')).to_have_count(1)
+            expect(page.locator('.benefit-matches select')).to_have_value('')
+            page.locator('#cancel').click()
             grid=page.locator('.profile-table')
             expect(grid.get_by_role('rowheader')).to_have_count(2)
             first=grid.locator('tbody').filter(has=page.get_by_role('rowheader',name=known,exact=True))
@@ -533,6 +622,7 @@ if __name__=='__main__':
     with sync_playwright() as pw:
         browser=pw.chromium.launch(channel='msedge')
         check(browser)
+        check_benefit_matching(browser)
         check_onepage_display(browser)
         check_concurrent_benefits(browser)
         check_new_rival_series(browser)

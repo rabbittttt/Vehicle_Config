@@ -236,6 +236,7 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0]) {
   if(view==='benefits') return run(async()=>{
     await productProfiles.refreshBenefits();
     if (!readonly && !orderRules.ready()) await orderRules.load();
+    productProfiles.reviewBenefitModels();
   },'正在读取购车权益…');
   if(tab!=='history' && !activeEditor().ready())run(activeEditor().load,'正在读取数据…');
 }
@@ -479,6 +480,15 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
     }
   }));
   const pending = prepared.filter(Boolean);
+  if (typeof productProfiles!=='undefined' && pending.some(item=>item.group.editor===productProfiles && item.publish)) {
+    const reviewing=productProfiles.reviewBenefitModels({apply:async next=>{
+      // Keep save and undo available if publication was opened from the schedule.
+      productProfiles.replace(next,view==='schedule'?scheduleExcel.nextStep(true):undefined);
+      await reviewPublication(groups,completed,previousOwner);
+      return false;
+    }});
+    if (reviewing) return;
+  }
   const sections = pending.map(({group,html})=>`<section><h3>${esc(group.title)}</h3>${html}</section>`).join('');
   const receipt = completed.map(result=>`<p>${esc(result.message)}</p>`).join('');
   if (!pending.length) {
@@ -611,6 +621,7 @@ $('#reload').onclick=()=>{
   const load=async()=>{
     await editor.load();
     notice(editor===campaignEditor && editor.hasPendingProjection()?'草稿已载入，报表数据仍待同步':'已重新载入草稿');
+    if (view==='benefits' && productProfiles.reviewBenefitModels()) return false;
   };
   if (!editor.isDirty()) return run(load,'正在重新载入草稿…');
   const title=editor!==activeEditor()?'车型资料':publishGroups.find(group=>group.editor===editor).title;
