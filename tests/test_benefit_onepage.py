@@ -51,6 +51,44 @@ class OnepageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '第一张工作表.*没有可导入的权益'):
             self.parse(book)
 
+    def test_offset_table_with_merged_headers_and_hidden_margin(self):
+        book = Workbook()
+        sheet = book.active
+        sheet.title = '权益一页纸'
+        sheet.column_dimensions['A'].hidden = True
+        sheet.append(['排版备注'])
+        for label, value in [('品牌', '测试品牌'), ('车型', '示例'), ('代际名', '示例 2026款'),
+                             ('主激光雷达', 'D5M'), ('版本', 'All'), ('下单入口', '入口'), ('活动周期', None)]:
+            sheet.append([None, label, None, value])
+            sheet.merge_cells(f'B{sheet.max_row}:C{sheet.max_row}')
+        sheet.append([None, '明补\n（VMALL）\n下单即体现', '选配金', '权益甲'])
+        sheet.append([None, None, '尾款减免', '权益乙'])
+        sheet.append([None, None, 'ADS标准补贴', '/'])
+        sheet.append([None, None, '随车精品/积分', None])
+        sheet.append([None, None, '专项活动', '权益活动'])
+        sheet.merge_cells('B9:B13')
+        sheet.append([None, '暗补\n（HIMA助手）\n（勾选后生效）', '专项补贴', '权益丙'])
+        sheet.append([None, '其他权益\n（不在订单里体现）', '金融权益', '权益丁'])
+        rows = self.parse(book, '【权益一页纸】测试12月周期（12.1-1.4）2C权益部署-11.30.xlsx', date(2026, 11, 30))
+        self.assertEqual([(r['category'], r['item'], r['details']) for r in rows], [
+            ('明补', '选配金', '权益甲'), ('明补', '尾款减免', '权益乙'),
+            ('明补', '专项活动', '权益活动'), ('暗补', '专项补贴', '权益丙'), ('其他权益', '金融权益', '权益丁')])
+        self.assertEqual({(r['model'], r['version'], r['start'], r['end']) for r in rows},
+                         {('测试品牌 示例 2026款', 'D5M', '2026-12-01', '2027-01-04')})
+
+    def test_layout_normalizes_only_labels_and_keeps_actual_error_coordinates(self):
+        book, sheet = self.workbook()
+        sheet['A3'] = '代\u200b际名'
+        sheet['A7'] = '明补_x000D_\n（VMALL）'
+        sheet['C7'] = '条件\u200b甲'
+        self.assertIn('条件\u200b甲', {r['details'] for r in self.parse(book)})
+        book = Workbook()
+        sheet = book.active
+        sheet['D4'], sheet['F4'] = '代际名', '示例'
+        sheet['D9'], sheet['F9'] = '明补', '测试内容'
+        with self.assertRaisesRegex(ValueError, 'E9 缺少权益项目'):
+            self.parse(book, '权益一页纸 12.1-1.4.xlsx')
+
     def test_model_scopes_categories_and_merged_content(self):
         book, _ = self.workbook()
         rows = self.parse(book)

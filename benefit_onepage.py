@@ -138,48 +138,66 @@ def _worksheet(sheet, cached, batch):
     return values, errors
 
 
-def _parse_sheet(sheet, cached, batch, filename, reference_date):
-    values, errors = _worksheet(sheet, cached, batch)
-    header = {}
-    body = []
-    for (r, c), text in sorted(values.items()):
-        if c != 1:
+def _layout(sheet, values):
+    # A merged heading (e.g. B4:C4) appears in both columns. Only the
+    # category column has 明补/暗补/其他权益 beneath that heading.
+    headers = defaultdict(list)
+    categories = defaultdict(list)
+    for (r, c), text in values.items():
+        title = _compact(re.sub(r'[\u200b-\u200d\ufeff]|_x000[ad]_', '', text, flags=re.I))
+        if title in HEADERS:
+            headers[c].append((r, title))
+        else:
+            group = next((name for name in GROUPS if title == name or
+                          title.startswith((name + '（', name + '('))), None)
+            if group:
+                categories[c].append((r, group))
+
+    for c in sorted(headers.keys() & categories.keys()):
+        body = sorted(categories[c])
+        labels = [(r, title) for r, title in headers[c] if r < body[0][0]]
+        if not any(title == '代际名' for _, title in labels):
             continue
-        title = _compact(text)
-        group = next((name for name in GROUPS if title == name or
-                      title.startswith((name + '（', name + '('))), None)
-        if group:
-            body.append((r, group))
-        elif not body and title in HEADERS:
+        header = {}
+        for r, title in sorted(labels):
             if title in header:
                 raise ValueError(f'{sheet.title} 第 {r} 行重复表头「{title}」')
             header[title] = r
-    if '代际名' not in header and not body:
-        return []
-    if '代际名' not in header or not body:
-        raise ValueError(f'{sheet.title} 缺少代际名或首列权益分类')
+        return c, header, body
+
+    reason = '未找到「代际名」表头'
+    if any(title == '代际名' for labels in headers.values() for _, title in labels):
+        reason = '未在「代际名」下方找到明补、暗补或其他权益'
+    raise ValueError(f'第一张工作表「{sheet.title}」没有可导入的权益，{reason}')
+
+
+def _parse_sheet(sheet, cached, batch, filename, reference_date):
+    values, errors = _worksheet(sheet, cached, batch)
+    category_col, header, body = _layout(sheet, values)
+    item_col, first_model_col = category_col + 1, category_col + 2
+    errors = {(r, c) for r, c in errors if c >= category_col}
     if errors:
         r, c = min(errors)
         raise ValueError(f'{sheet.title} {get_column_letter(c)}{r} 含错误值或公式缺少结果，请在 Excel 重算并保存')
     group_rows = dict(body)
     last_col = max(c for _, c in values)
     for r in range(body[0][0], max(r for r, c in values)+1):
-        if r not in group_rows and values.get((r,2)) and any(
-                values.get((r,c), '') not in EMPTY for c in range(3, last_col+1)):
-            raise ValueError(f'{sheet.title} 第 {r} 行首列权益分类无法识别')
+        if r not in group_rows and values.get((r,item_col)) and any(
+                values.get((r,c), '') not in EMPTY for c in range(first_model_col, last_col+1)):
+            raise ValueError(f'{sheet.title} {get_column_letter(category_col)}{r} 权益分类无法识别')
 
     # A workbook with missing per-brand dates can still anchor a yearless
     # filename to an explicit year on another column of the same sheet.
     period_row = header.get('活动周期')
     file_anchor = reference_date
-    hints = [filename, *dict.fromkeys(v for (r,c),v in values.items() if r == period_row and c > 2)]
+    hints = [filename, *dict.fromkeys(v for (r,c),v in values.items() if r == period_row and c >= first_model_col)]
     for text in hints:
         match = _match_period(text)
         if match and (match['sy'] or match['ey']):
             file_anchor = date.fromisoformat(_period(text, reference_date)[0])
             break
     result = []
-    for col in range(3, last_col+1):
+    for col in range(first_model_col, last_col+1):
         entries = [(r, group, values[(r, col)]) for r,group in body
                    if values.get((r, col), '') not in EMPTY]
         if not entries:
@@ -201,10 +219,10 @@ def _parse_sheet(sheet, cached, batch, filename, reference_date):
             raise ValueError(f'{location}：{exc}') from exc
         version = _version(meta.get('主激光雷达',''), meta.get('版本',''), meta['代际名'])
         for r, category, details in entries:
-            item = values.get((r, 2), '')
+            item = values.get((r, item_col), '')
             coordinate = f'{sheet.title}!{get_column_letter(col)}{r}'
             if item in EMPTY:
-                raise ValueError(f'{coordinate} 缺少第二列权益项目')
+                raise ValueError(f'{sheet.title}!{get_column_letter(item_col)}{r} 缺少权益项目')
             result.append((coordinate, dict(model=model, version=version, start=period[0], end=period[1],
                                             category=category, item=item, details=details)))
     return result
