@@ -14,7 +14,8 @@ from openpyxl.styles import Alignment
 from openpyxl.utils import get_column_letter
 
 from excel_style import style_header
-from product_profiles import BENEFIT_CATEGORIES, manual_series_name, normalize_benefit_category, series_members, series_profiles, validate
+from product_profiles import (BENEFIT_CATEGORIES, benefit_targets, manual_series_name,
+                              normalize_benefit_category, series_members, series_profiles, validate)
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
@@ -34,6 +35,12 @@ BENEFIT_LABELS = {**dict(zip(BENEFIT_FIELDS, COLUMNS['benefits'][1])), 'name':'�
 
 
 def benefit_export_row(row):
+    if isinstance(row, dict) and {'sourceId', 'sourceModel'} <= row.keys():
+        # The exported ID identifies this target's row, not the entire source group.
+        row = {k:v for k,v in row.items() if k not in ('sourceId','sourceModel')}
+        row.setdefault('category', '')
+        if isinstance(row.get('version'), list) and all(isinstance(v, str) for v in row['version']):
+            row['version'] = '\n'.join(row['version'])
     if isinstance(row, dict) and row.keys() | {'item'} == set(BENEFIT_FIELDS):
         row = normalize_benefit_category(row)
         return [row.get(field, '') for field in BENEFIT_FIELDS]
@@ -191,6 +198,20 @@ def version_label(value):
     return '、'.join(version_names(value)) or '全部版本'
 
 
+def _import_versions(raw, i):
+    names = list(dict.fromkeys(v.strip() for v in raw.splitlines() if v.strip()))
+    if '全部版本' in names:
+        if len(names) > 1:
+            raise ValueError(f'第 {i} 行不能同时填写全部版本和具体版本')
+        return []
+    return names
+
+
+def _same_benefit(row, candidate):
+    return all(not candidate.get(k) or row.get(k) == candidate[k]
+               for k in ('start', 'category', 'item', 'name'))
+
+
 def merge_benefits(rows, incoming, allowed, display_names):
     canonical = {}
     for model in [*allowed, *(row['model'] for row in rows)]:
@@ -225,11 +246,7 @@ def merge_benefits(rows, incoming, allowed, display_names):
         if old and raw_version == '\n'.join(version_names(old['version'])):
             candidate['version'] = old['version']
         elif raw_version:
-            names = list(dict.fromkeys(v.strip() for v in raw_version.splitlines() if v.strip()))
-            if '全部版本' in names:
-                if len(names) > 1:
-                    raise ValueError(f'第 {i} 行不能同时填写全部版本和具体版本')
-                names = []
+            names = _import_versions(raw_version, i)
             candidate['version'] = names if len(names) > 1 else next(iter(names), '')
         if not candidate['model'] and old:
             candidate['model'] = old['model']
@@ -237,15 +254,7 @@ def merge_benefits(rows, incoming, allowed, display_names):
         if candidate['model'] not in allowed:
             raise ValueError(f'第 {i} 行车型不存在')
         if not ident:
-            matches = scopes[benefit_scope(candidate)]
-            if candidate['start']:
-                matches = [row for row in matches if row['start'] == candidate['start']]
-            if category:
-                matches = [row for row in matches if row.get('category') == category]
-            if candidate.get('item'):
-                matches = [row for row in matches if row.get('item') == candidate['item']]
-            if candidate.get('name'):
-                matches = [row for row in matches if row.get('name') == candidate['name']]
+            matches = [row for row in scopes[benefit_scope(candidate)] if _same_benefit(row, candidate)]
             if len(matches) > 1:
                 raise ValueError(f'第 {i} 行匹配多个权益，请使用导出表的编号')
             old = next(iter(matches), None)
@@ -269,7 +278,7 @@ def merge_benefits(rows, incoming, allowed, display_names):
             def describe(record):
                 return '；'.join(BENEFIT_LABELS[k]+'：'+(
                     version_label(record[k]) if k == 'version' else record.get(k, '')
-                ) for k in edits)
+                ) for k in edits if k in BENEFIT_LABELS)
             label = model_label + ' · ' + version_label(edits.get('version', old['version']))
             changes.append([label, describe(old), describe(edits)])
             scope = benefit_scope(old)
@@ -371,27 +380,72 @@ def preview_rows(scope, incoming, data, models, *, display_names=None):
     return result
 
 
-def _review_benefit_models(incoming, allowed, matches, display_names):
+def _review_benefit_models(incoming, allowed, data, display_names):
     """Resolve confirmed names before merge_benefits looks up existing rows by model."""
     def key(name):
         return ''.join(display_names.get(name, name).split()).casefold()
 
     scheduled = {key(name) for name in allowed}
+    matches = data.get('benefitModelMatches', {})
+    existing = {row['id']:row for row in data['benefits']}
+    sources = defaultdict(list)
+    copies = {}
+    for row in existing.values():
+        if 'sourceId' in row:
+            sources[row['sourceModel'], frozenset(version_names(row['version']))].append(row)
+            copies[row['sourceModel'], row['sourceId'], key(row['model'])] = row['id']
     missing = defaultdict(int)
     kept = set()
-    for _, row in incoming:
+    resolved = []
+    for i, row in incoming:
         model = row['model']
-        if not model or key(model) in scheduled or not any(v for k, v in row.items() if k != 'model'):
+        if not any(v for k, v in row.items() if k != 'model'):
             continue
-        target = matches.get(model)
-        if target == model:
-            kept.add(model)
-        elif target and key(target) in scheduled:
-            row['model'] = target
-        else:
+        old = existing.get(row.get('id'))
+        targets = benefit_targets(matches.get(model))
+        # Exports contain one record per target with that record's own hidden ID.
+        # Even a target whose name is itself a source must round-trip independently.
+        if (not model or (old and 'sourceId' in old and key(old['model']) == key(model))
+                or (not targets and key(model) in scheduled)):
+            resolved.append((i, row))
+            continue
+        if not targets or any(target != model and key(target) not in scheduled for target in targets):
             missing[model] += 1
+            continue
+        if model in targets:
+            kept.add(model)
+        if len(targets) == 1:
+            resolved.append((i, dict(row, model=targets[0])))
+            continue
+
+        # A template has no ID. Resolve its original group before looking up targets,
+        # so unrelated benefits of the same model, version and date stay untouched.
+        row = normalize_benefit_category(row)
+        scope = model, frozenset(_import_versions(row['version'], i))
+        source_id = row.get('id')
+        if source_id:
+            if old and (old.get('sourceModel', old['model']) != model or old.get('sourceId', source_id) != source_id):
+                raise ValueError(f'第 {i} 行权益编号与原车型不一致')
+        else:
+            ids = {r['sourceId'] for r in sources[scope] if _same_benefit(r, row)}
+            if len(ids) > 1:
+                raise ValueError(f'第 {i} 行匹配多个权益，请使用导出表的编号')
+            source_id = next(iter(ids), None) or str(uuid4())
+        if len(resolved) + len(targets) > MAX_ROWS:
+            raise ValueError('匹配后的购车权益超过 10000 条')
+        source = dict(row, sourceId=source_id, sourceModel=model)
+        sources[scope].append(source)
+        for index, target in enumerate(targets):
+            copy_key = model, source_id, key(target)
+            ident = copies.get(copy_key)
+            if not ident:
+                prior = existing.get(source_id)
+                ident = source_id if not index and not (prior and 'sourceId' in prior) else str(uuid4())
+                copies[copy_key] = ident
+            resolved.append((i, dict(source, id=ident, model=target)))
     if missing:
         return {'known': sorted(allowed), 'missing': list(missing.items())}
+    incoming[:] = resolved
     allowed.extend(kept)
 
 
@@ -426,8 +480,7 @@ def category_preview(base, file, data, models, *, display_names=None):
             try:
                 if scope=='benefits' and file.get('reviewBenefitModels') is True:
                     incoming = list(incoming)
-                    matches = validate(data).get('benefitModelMatches', {})
-                    review = _review_benefit_models(incoming, allowed, matches, display_names or {})
+                    review = _review_benefit_models(incoming, allowed, validate(data), display_names or {})
                     if review:
                         return {'benefitReview':review}
                 profiles[scope] = preview_rows(scope,incoming,data,allowed,display_names=display_names)

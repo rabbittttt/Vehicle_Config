@@ -84,6 +84,47 @@ class BenefitSyncTests(unittest.TestCase):
         self.assertEqual(current['published'], confirmed)
         self.assertEqual(self.upload(path)['state'], current)
 
+    def test_multiple_generations_keep_separate_edits_and_follow_confirmed_scope(self):
+        name = '权益一页纸 12.1-1.4.xlsx'
+        state = self.upload(self.file(name, '初版'))['state']
+        raw, = state['draft']['benefits']
+        source = raw['model']
+        targets = ['问界 M9 2026款', '问界 M9 2026款 先行者']
+        linked = dict(raw, sourceId=raw['id'], sourceModel=source)
+        first = dict(linked, model=targets[0])
+        second = dict(linked, model=targets[1], id='other')
+        confirmed = dict(benefits=[first, second], rivals=[], benefitModelMatches={source:targets})
+        save(self.connect, confirmed, state['revision'], '甲', True)
+        state = self.upload(self.file(name, '修订', day=2))['state']
+        self.assertEqual(state['draft']['benefits'], [dict(row, details='修订') for row in (first,second)])
+        state['draft']['benefits'][1]['end'] = '2027-01-03'
+        save(self.connect, state['draft'], state['revision'], '乙', False)
+        state = self.upload(self.file(name, '再修订', day=3))['state']
+        edited = dict(second, details='再修订', end='2027-01-03')
+        self.assertEqual(state['draft']['benefits'], [dict(first, details='再修订'), edited])
+        with closing(self.connect()) as db:
+            baseline, = db.execute('SELECT data FROM benefit_import_periods').fetchone()
+        self.assertEqual(json.loads(baseline), [dict(raw, details='再修订')])
+
+        path = self.file('权益一页纸 1.5-2.3.xlsx', '新周期', year=2027, month=1, day=2)
+        state = self.upload(path)['state']
+        self.assertEqual(self.upload(path)['state'], state)
+        rows = state['draft']['benefits']
+        self.assertEqual(len({row['id'] for row in rows}), 4)
+        new = [row for row in rows if row['details'] == '新周期']
+        self.assertCountEqual([row['model'] for row in new], targets)
+        self.assertEqual({row['sourceModel'] for row in new}, {source})
+        self.assertEqual(len({row['sourceId'] for row in new}), 1)
+
+        # Keeping only the second generation must not recreate its former sibling.
+        state['draft'].update(benefits=[r for r in rows if r['model'] == targets[1]],
+                              benefitModelMatches={source:targets[1]})
+        save(self.connect, state['draft'], state['revision'], '乙', False)
+        state = self.upload(self.file(name, '终版', day=4))['state']
+        self.assertEqual(len(state['draft']['benefits']), 2)
+        self.assertIn(dict(edited, details='终版'), state['draft']['benefits'])
+        self.assertEqual(state['published'], confirmed)
+
     def test_large_workbook_imports_once_even_with_large_embedded_parts(self):
         path = self.file('权益一页纸 2026.12.1-2027.1.4.xlsx', '跨年购车礼')
         # Include unrelated workbook parts beyond both upload limits, without

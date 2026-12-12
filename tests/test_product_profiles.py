@@ -7,10 +7,76 @@ from tempfile import TemporaryDirectory
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from catalog import Conflict
-from product_profiles import history_changes, read, save, series_members
+from product_profiles import benefit_targets, history_changes, read, save, series_members, state
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_benefit_split_preserves_order_source_and_published_single_target(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            source, target = '权益原名', '日程车型'
+            row = dict(id='a',model=target,version='',start='2026-01-01',end='',details='原权益')
+            initial = dict(benefits=[row], rivals=[], benefitModelMatches={source:target})
+            save(store.connect, initial, 0, '甲', True)
+            targets = [target, source]
+            split = [dict(row,id=key,model=name,sourceId='a',sourceModel=source)
+                     for key,name in zip(('a','b'), targets)]
+            data = dict(initial, benefits=split, benefitModelMatches={source:targets})
+            draft = save(store.connect, data, 1, '甲', False)
+            self.assertEqual(benefit_targets(None), ())
+            self.assertEqual(benefit_targets(target), (target,))
+            self.assertEqual(benefit_targets(targets), (target,source))
+            self.assertEqual(draft['published'], initial)
+            self.assertEqual(draft['draft'], data)
+            old = dict(benefits=[row,dict(row,id='b',model=source)], rivals=[])
+            self.assertEqual(save(store.connect, old, 2, '旧页面', False), draft)
+            published = save(store.connect, data, 2, '甲', True)
+            self.assertEqual(published['published'], data)
+            self.assertIn(['购车权益',source,'修改','车型匹配',target,targets],
+                          list(history_changes(store.connect, published['revision'])))
+
+    def test_split_and_concurrent_edits_to_the_same_source_require_reload(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            row = dict(id='a',model='甲',version='',start='2026-01-01',end='',details='初始')
+            initial = dict(benefits=[row], rivals=[], benefitModelMatches={'原名':'甲'})
+            save(store.connect, initial, 0, '甲', False)
+            def split(target):
+                rows = [dict(row,id=name,model=name,sourceId='a',sourceModel='原名') for name in ('甲',target)]
+                return dict(initial, benefits=rows, benefitModelMatches={'原名':['甲',target]})
+            current = save(store.connect, split('乙'), 1, '乙', False)
+            old_editor = dict(benefits=[dict(row,details='手工改动')], rivals=[])
+            for local in (split('丙'), old_editor):
+                with self.assertRaisesRegex(Conflict, '原名.*重新载入'):
+                    save(store.connect, local, 1, '甲', False, resolutions={})
+                self.assertEqual(read(store.connect), current)
+            other = dict(initial, benefits=[row,dict(row,id='other',model='独立车型')])
+            merged = save(store.connect, other, 1, '甲', False, resolutions={})
+            self.assertEqual(merged['draft']['benefits'], [*current['draft']['benefits'],other['benefits'][1]])
+            self.assertEqual(merged['draft']['benefitModelMatches'], {'原名':['甲','乙']})
+
+    def test_only_original_onepage_ids_can_restore_legacy_source_names(self):
+        with TemporaryDirectory() as directory:
+            store = CampaignStore(directory)
+            row = dict(id='onepage-a',model='目标',version='',start='2026-01-01',end='',details='权益')
+            rows = [row,dict(row,id='manual'),dict(row,id='onepage-b'),dict(row,id='onepage-c'),
+                    dict(row,id='onepage-d',sourceId='onepage-d',sourceModel='乙')]
+            data = dict(benefits=rows,rivals=[],benefitModelMatches={'甲':'目标','乙':'目标'})
+            saved = save(store.connect, data, 0, '甲', False)
+            self.assertNotIn('benefitOrigins', saved)
+            with closing(store.connect()) as db, db:
+                db.execute('CREATE TABLE benefit_import_periods (data TEXT NOT NULL)')
+                raw = [dict(row, model='乙'),dict(row,id='manual',model='甲'),dict(row,id='onepage-b'),
+                       dict(row,id='onepage-d',model='乙')]
+                db.execute('INSERT INTO benefit_import_periods VALUES (?)', (json.dumps(raw),))
+            self.assertEqual(read(store.connect), dict(saved, benefitOrigins={'onepage-a':'乙'}))
+            save(store.connect, dict(data,benefits=[rows[-1]]), 1, '甲', False)
+            with closing(store.connect()) as db:
+                queries = []
+                db.set_trace_callback(queries.append)
+                self.assertNotIn('benefitOrigins', state(db))
+                self.assertFalse(any('benefit_import_periods' in q for q in queries))
+
     def test_benefit_model_decisions_are_versioned_and_preserved_by_old_editors(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)
@@ -56,9 +122,16 @@ class ProductProfilesTests(unittest.TestCase):
     def test_invalid_benefit_model_decisions_are_rejected(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)
-            for matches in [None, [], {'':'甲'}, {' 甲':'乙'}, {'甲':None}, {'甲':'乙'*257}]:
+            for matches in [None, [], {'':'甲'}, {' 甲':'乙'}, {'甲':None}, {'甲':'乙'*257},
+                            {'甲':[]}, {'甲':['乙']}, {'甲':['甲','甲']}, {'甲':['甲',None]},
+                            {'甲':['甲','']}, {'甲':['甲',['乙']]}, {'甲':['M9','m9']}]:
                 with self.subTest(matches=matches), self.assertRaises(ValueError):
                     save(store.connect, dict(benefits=[], rivals=[], benefitModelMatches=matches), 0, '甲', True)
+            row = dict(id='a', model='甲', version='', start='2026-01-01', end='', details='原权益')
+            for fields in [dict(sourceId='a'),dict(sourceModel='甲'),dict(sourceId='',sourceModel='甲'),
+                           dict(sourceId='a',sourceModel=''),dict(sourceId='a',sourceModel='甲'*257)]:
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    save(store.connect, dict(benefits=[dict(row,**fields)],rivals=[]), 0, '甲', False)
             self.assertEqual(read(store.connect)['revision'], 0)
 
     def test_joint_save_rechecks_choices_if_a_benefit_changes_again(self):

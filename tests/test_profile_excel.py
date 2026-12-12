@@ -26,6 +26,77 @@ def schedule(*names):
 
 
 class ProfileExcelTests(TestCase):
+    def test_template_one_source_updates_only_its_own_targets_without_ids(self):
+        source = '尊界 V800/V680 2026款'
+        targets = ['尊界 V680 2026款', '尊界 V800 2026款']
+        shared = dict(version=['D3P','D5M'], start='2026-12-01', end='', category='明补',
+                      item='选配金', details='独立权益')
+        other = dict(shared, model=targets[0], id='separate')
+        data = dict(benefits=[other], rivals=[], benefitModelMatches={source:targets})
+
+        def upload(details, version='D5M\nD3P', known=targets):
+            file = legacy_file('购车权益', ['适用车型','权益分类','权益项目','权益内容','适用版本','生效日期','结束日期'],
+                               [[source,'明补','选配金',details,version,'2026-12-01','']])
+            return category_preview(schedule(*known), {**file,'reviewBenefitModels':True}, data, {'benefits':known})
+
+        review = upload('新权益', known=targets[:1])
+        self.assertEqual(review, {'benefitReview':{'known':targets[:1], 'missing':[(source,1)]}})
+        added = upload('新权益')['profiles']['benefits']
+        self.assertEqual(len(added['changes']), 2)
+        unchanged, first, second = added['rows']
+        self.assertEqual(unchanged, other)
+        self.assertEqual([first['model'],second['model']], targets)
+        self.assertEqual({row['sourceModel'] for row in (first,second)}, {source})
+        self.assertEqual({row['sourceId'] for row in (first,second)}, {first['id']})
+        self.assertNotEqual(first['id'], second['id'])
+        data['benefits'] = added['rows']
+        exported = {'raw':workbook('benefits', [first, second]), 'reviewBenefitModels':True}
+        restored = category_preview(schedule(*targets), exported, data, {'benefits':targets})
+        self.assertEqual(restored['profiles']['benefits'], {'rows':added['rows'], 'changes':[]})
+        repeated = upload('新权益', 'D3P\nD5M')['profiles']['benefits']
+        self.assertEqual(repeated, {'rows':added['rows'], 'changes':[]})
+        edited = upload('更新权益')['profiles']['benefits']
+        self.assertEqual(edited['rows'], [other, dict(first,details='更新权益'), dict(second,details='更新权益')])
+        self.assertEqual(data['benefits'][1]['details'], '新权益')
+
+    def test_template_explicit_source_id_and_exported_copy_ids_are_distinct(self):
+        source, first, second = '原车型', '车型甲', '车型乙'
+        data = dict(benefits=[], rivals=[], benefitModelMatches={source:[first,second]})
+        original = dict(model=source, id='source-row', version='D5M', start='2026-12-01', end='',
+                        category='其他权益', item='金融权益', details='方案一')
+
+        def upload(*records):
+            file = {'raw':workbook('benefits', list(records)), 'reviewBenefitModels':True}
+            return category_preview(schedule(first,second), file, data, {'benefits':[first,second]})['profiles']['benefits']
+
+        result = upload(original)
+        a, b = data['benefits'] = result['rows']
+        self.assertEqual(a['id'], original['id'])
+        self.assertNotEqual(a['id'], b['id'])
+        self.assertEqual([r['sourceId'] for r in (a,b)], ['source-row','source-row'])
+        self.assertEqual(upload(original)['changes'], [])
+        self.assertEqual(upload(dict(original, details='方案二'))['rows'],
+                         [dict(a,details='方案二'), dict(b,details='方案二')])
+        # A target can have its own mapping. Its exported row still only edits that copy.
+        data['benefitModelMatches'][second] = [first,second]
+        self.assertEqual(upload(a,b), {'rows':[a,b], 'changes':[]})
+        self.assertEqual(upload(dict(b,details='乙专属'))['rows'], [a,dict(b,details='乙专属')])
+        with self.assertRaisesRegex(ValueError, '编号与原车型不一致'):
+            upload(dict(original,id=b['id']))
+
+    def test_template_source_can_be_one_of_the_scheduled_targets(self):
+        source, second = '日程甲', '日程乙'
+        data = dict(benefits=[], rivals=[], benefitModelMatches={source:[source, second]})
+        file = {'raw':workbook('benefits', [[source,'','2026-12-01','','共同礼包','']]),
+                'reviewBenefitModels':True}
+        def upload(raw):
+            return category_preview(schedule(source,second), raw, data, {'benefits':[source,second]})['profiles']['benefits']
+        first, other = data['benefits'] = upload(file)['rows']
+        self.assertEqual([first['model'],other['model']], [source,second])
+        self.assertEqual(upload(file)['changes'], [])
+        exported = {'raw':workbook('benefits', [dict(first, details='甲专属'), other]), 'reviewBenefitModels':True}
+        self.assertEqual(upload(exported)['rows'], [dict(first,details='甲专属'),other])
+
     def test_template_review_resolves_before_merge_and_ignores_stale_targets(self):
         source, target = '尊界 V800/V680 2026款', '尊界 V680&V800 2026款'
         existing = dict(id='original',model=target,version='D5M',start='2026-12-01',end='',details='原权益')

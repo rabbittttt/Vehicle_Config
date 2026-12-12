@@ -14,6 +14,7 @@ from product_profiles import read
 
 SOURCE = '尊界 V800/V680 2026款'
 TARGET = '尊界 V680&V800 2026款'
+ADDITIONAL = '尊界 V680 2026款'
 
 
 def onepage(path, details):
@@ -71,7 +72,8 @@ def check_upload(browser, directory, width):
 
     with isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
-        campaign.save(0, [dict(sheet='阶段汇总', row=2, col=1, value=TARGET)], '验收', publish=True)
+        campaign.save(0, [dict(sheet='阶段汇总', row=i, col=1, value=name)
+                          for i, name in enumerate((TARGET, ADDITIONAL), 2)], '验收', publish=True)
         before = read(campaign.connect)
         assert not before['draft']['benefits']
         page = browser.new_page(viewport=viewport)
@@ -105,8 +107,17 @@ def check_upload(browser, directory, width):
         ready(page)
         expect(page.locator('[data-view=benefits]')).to_have_attribute('aria-pressed', 'true')
         review = page.get_by_role('dialog', name='确认购车权益车型匹配')
-        expect(review).to_contain_text(SOURCE)
-        expect(review.get_by_role('combobox')).to_have_value(TARGET)
+        match = review.locator('.benefit-match-row')
+        expect(match).to_have_count(1)
+        expect(match).to_contain_text(SOURCE)
+        primary = match.get_by_role('checkbox', name=TARGET, exact=True)
+        additional = match.get_by_role('checkbox', name=ADDITIONAL, exact=True)
+        keep = match.get_by_role('checkbox', name='保留原名', exact=True)
+        expect(primary).to_be_checked()
+        expect(additional).not_to_be_checked()
+        expect(keep).not_to_be_checked()
+        expect(page.locator('#confirm')).to_be_in_viewport()
+        assert review.evaluate('d => d.scrollWidth <= d.clientWidth && d.getBoundingClientRect().right <= innerWidth')
         assert (archive / selected.name).read_bytes() == raw
         assert existing.read_bytes() == original
         imported = read(campaign.connect)
@@ -115,21 +126,70 @@ def check_upload(browser, directory, width):
             SOURCE, '跨年选配权益', '2026-12-01', '2027-01-04')
         assert imported['published'] == before['published']
 
+        additional.check()
+        expect(primary).to_be_checked()
+        keep.check()
+        expect(primary).not_to_be_checked()
+        expect(additional).not_to_be_checked()
+        primary.check()
+        expect(keep).not_to_be_checked()
+        additional.check()
+        expect(match.locator('input[name="match-0"]:checked')).to_have_count(2)
         page.locator('#confirm').click()
         ready(page)
         expect(review).to_be_hidden()
         all_dates = page.get_by_label('全部日期')
         if not all_dates.is_checked():
             all_dates.click()
-        group = page.locator('tbody').filter(has=page.get_by_role('rowheader', name=TARGET, exact=True))
-        expect(group).to_contain_text('跨年选配权益')
+        for name in (TARGET, ADDITIONAL):
+            group = page.locator('tbody').filter(has=page.get_by_role('rowheader', name=name, exact=True))
+            expect(group.locator('.benefit-detail')).to_have_text(['跨年选配权益'])
         expect(page.get_by_role('rowheader', name=SOURCE, exact=True)).to_have_count(0)
+        assert read(campaign.connect) == imported
         page.locator('#save').click()
         ready(page)
         saved = read(campaign.connect)
-        assert saved['draft']['benefits'] == [dict(row, model=TARGET)]
-        assert saved['draft']['benefitModelMatches'][SOURCE] == TARGET
+        first, second = saved['draft']['benefits']
+        assert first['id'] == row['id'] and second['id'] != first['id']
+        for record, name in ((first, TARGET), (second, ADDITIONAL)):
+            assert record['sourceId'] == row['id'] and record['sourceModel'] == SOURCE
+            assert record['model'] == name
+            assert all(record[key] == value for key, value in row.items() if key not in ('id', 'model'))
+        assert saved['draft']['benefitModelMatches'][SOURCE] == [TARGET, ADDITIONAL]
         assert saved['published'] == before['published']
+
+        page.reload()
+        ready(page)
+        page.locator('[data-view=benefits]').click()
+        ready(page)
+        expect(page.locator('#dialog')).to_be_hidden()
+        page.locator('[data-profile-action=match]').click()
+        expect(match).to_have_count(1)
+        expect(match).to_contain_text(SOURCE)
+        expect(primary).to_be_checked()
+        expect(additional).to_be_checked()
+        expect(keep).not_to_be_checked()
+        page.locator('#cancel').click()
+        expect(review).to_be_hidden()
+        assert read(campaign.connect) == saved
+        page.locator('#publish').click()
+        expect(page.locator('#dialog-body')).to_contain_text(SOURCE+' → '+TARGET+'、'+ADDITIONAL)
+        page.get_by_role('button', name='确认发布', exact=True).click()
+        ready(page)
+        expect(page.locator('#dialog')).to_be_hidden()
+        published = read(campaign.connect)['published']
+        assert published == saved['draft']
+
+        page.locator('[data-profile-action=match]').click()
+        primary.uncheck()
+        page.locator('#confirm').click()
+        ready(page)
+        page.locator('#save').click()
+        ready(page)
+        saved = read(campaign.connect)
+        assert saved['draft']['benefits'] == [second]
+        assert saved['draft']['benefitModelMatches'][SOURCE] == ADDITIONAL
+        assert saved['published'] == published
         page.close()
 
     with isolated_server(directory, readonly=True) as (url, store, *_):

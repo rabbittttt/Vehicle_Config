@@ -47,55 +47,106 @@ const productProfiles = (() => {
     if (source.codes.join('&')===target.codes.join('&')) return sameYear ? 3 : 2;
     return 1;
   }
-  function missingModels(data=draft, known=campaignEditor.modelNames(), includeKept=false) {
+  const targetNames=value=>Array.isArray(value)?value:value?[value]:[];
+  const sourceOf=row=>row.sourceModel || state?.benefitOrigins?.[row.id] || row.model;
+  function missingModels(data=draft, known=campaignEditor.modelNames(), includeAll=false) {
     const exact=new Set(known.map(name=>modelKey(campaignEditor.displayName(name))));
-    const missing=new Map();
-    for (const {model:name} of data.benefits) {
-      if (exact.has(modelKey(campaignEditor.displayName(name)))) continue;
-      if (!includeKept && data.benefitModelMatches?.[name]===name) continue;
-      missing.set(name,(missing.get(name) || 0)+1);
+    const groups=new Map();
+    for (const row of data.benefits) {
+      const name=sourceOf(row);
+      const previous=data.benefitModelMatches?.[name];
+      if (!includeAll) {
+        const targets=targetNames(previous || name);
+        if (previous===name || targets.every(t=>exact.has(modelKey(campaignEditor.displayName(t))))) continue;
+      }
+      if (!groups.has(name)) groups.set(name,new Set());
+      groups.get(name).add(row.sourceId || row.id);
     }
-    return missing;
+    return new Map([...groups].map(([name,ids])=>[name,ids.size]));
   }
   function withModelChoices(data, choices) {
     const matches=new Map(Object.entries(data.benefitModelMatches || {}));
-    // Repoint the saved source too if its previous schedule name has disappeared.
-    for (const [source,target] of matches) if (choices.has(target)) matches.set(source,choices.get(target));
-    for (const [source,target] of choices) matches.set(source,target);
-    const benefits=data.benefits.map(row=>choices.has(row.model) && choices.get(row.model)!==row.model
-      ? {...row,model:choices.get(row.model)} : row);
+    const groups=new Map();
+    for (const row of data.benefits) {
+      const id=row.sourceId || row.id;
+      if (!groups.has(id)) groups.set(id,[]);
+      groups.get(id).push(row);
+    }
+    for (const [source,targets] of choices) matches.set(source,targets.length===1?targets[0]:targets);
+    const benefits=[];
+    for (const [sourceId,rows] of groups) {
+      const first=rows[0], sourceModel=sourceOf(first), targets=choices.get(sourceModel);
+      if (!targets) {
+        benefits.push(...rows);
+        continue;
+      }
+      const byName=new Map(rows.map(row=>[row.model,row]));
+      for (const [i,target] of targets.entries()) {
+        const prior=byName.get(target);
+        // Preserve edits on each surviving generation. A new target gets a
+        // separate row; the first match of an unassigned row inherits its ID.
+        const id=prior?.id || (i===0 && !targets.some(t=>byName.has(t)) ? first.id : newId());
+        benefits.push({...(prior || first),id,model:target,sourceId,sourceModel});
+      }
+    }
+    if (benefits.length>10000) throw Error('匹配后的购车权益超过 10000 条');
     return {...data,benefits,benefitModelMatches:Object.fromEntries(matches)};
   }
   function reviewBenefitModels({data=draft, known=campaignEditor.modelNames(), missing, apply}={}) {
     if (readonly || !data || !campaignEditor.ready()) return false;
     const rows=[...(missing || missingModels(data,known))];
     if (!rows.length) return false;
-    const names=[...new Set(known.map(campaignEditor.displayName))];
-    const targets=names.map(name=>({name,parts:matchParts(name)}));
+    const names=new Map();
+    for (const raw of known) {
+      const name=campaignEditor.displayName(raw);
+      if (!names.has(modelKey(name))) names.set(modelKey(name),name);
+    }
+    const canonical=name=>names.get(modelKey(campaignEditor.displayName(name)));
+    const targets=[...names.values()].map(name=>({name,parts:matchParts(name)}));
     const groups=rows.map(([source,count],i)=>{
       const parts=matchParts(campaignEditor.displayName(source));
       const ranked=targets.map(t=>({name:t.name,score:matchScore(parts,t.parts)}))
         .sort((a,b)=>b.score-a.score);
       const best=ranked[0];
       const suggested=best?.score>=3 && best.score!==ranked[1]?.score ? best.name : '';
-      const previous=data.benefitModelMatches?.[source];
-      const selected=previous===source ? '' : names.includes(previous) ? previous : suggested;
-      const options=ranked.map(t=>option(t.name,t.name,selected));
-      const n=ranked.filter(t=>t.score).length;
-      const matches=n ? `<optgroup label="相似车型">${options.slice(0,n).join('')}</optgroup>` : '';
-      const others=n<options.length ? `<optgroup label="${n?'其他车型':'车型与日程'}">${options.slice(n).join('')}</optgroup>` : '';
+      const previous=targetNames(data.benefitModelMatches?.[source]);
+      const selected=new Set(previous.length ? previous.map(canonical).filter(Boolean) : [canonical(source) || suggested].filter(Boolean));
+      const check=(value,label,checked)=>`<label><input name="match-${i}" type="checkbox" value="${esc(value)}" ${checked?'checked':''}>${esc(label)}</label>`;
+      const primary=[], others=[];
+      if (!canonical(source)) primary.push(check('','保留原名',!selected.size));
+      for (const t of ranked) {
+        const checked=selected.has(t.name);
+        (checked || t.score ? primary : others).push(check(t.name,t.name,checked));
+      }
+      const extra=others.length?`<details ${!primary.length?'open':''}><summary>其他代际（${others.length}）</summary>${others.join('')}</details>`:'';
       return `<div class="benefit-match-row">
         <div><span class="muted">权益原名 · ${count} 条</span><strong>${esc(source)}</strong></div>
-        <label>车型与日程<select name="match-${i}" aria-label="${esc(source)} 对应车型">
-          ${option('','保留原名',selected)}${matches}${others}</select></label></div>`;
+        <fieldset aria-label="${esc(source)} 对应代际"><legend>车型与日程 · 可多选</legend>${primary.join('')}${extra}</fieldset></div>`;
     });
     modal('确认购车权益车型匹配',`<form class="benefit-matches">${groups.join('')}</form>`,async values=>{
-      const choices=new Map(rows.map(([name],i)=>[name,values.get('match-'+i) || name]));
+      const choices=new Map();
+      for (const [i,[source]] of rows.entries()) {
+        const picked=values.getAll('match-'+i);
+        if (!picked.length) throw Error('请确认「'+source+'」对应的代际名');
+        const previous=targetNames(data.benefitModelMatches?.[source]);
+        const selected=picked.map(name=>name || source);
+        const ordered=[...previous.filter(t=>selected.includes(t)),...selected.filter(t=>!previous.includes(t))];
+        if (same(ordered,previous) || (!previous.length && selected.length===1 && selected[0]===canonical(source))) continue;
+        choices.set(source,ordered);
+      }
+      if (!choices.size) return;
       const next=withModelChoices(data,choices);
       if (apply) return apply(next);
-      if (view==='benefits' && choices.has(model)) model=choices.get(model);
+      if (view==='benefits' && choices.has(model)) model=choices.get(model).length===1?choices.get(model)[0]:'';
       replace(next);
     },'确认匹配');
+    $('#dialog-body form').onchange=e=>{
+      const box=e.target;
+      if (!box.checked) return;
+      for (const other of box.closest('fieldset').querySelectorAll('input')) {
+        if (other!==box && (!other.value || !box.value)) other.checked=false;
+      }
+    };
     return true;
   }
   function benefitModelNames(known,data=draft,display=campaignEditor.displayName) {
@@ -180,8 +231,8 @@ const productProfiles = (() => {
     if (!pending()) return null;
     const changes=[];
     for (const [source,target] of Object.entries(draft.benefitModelMatches || {})) {
-      if (state.published.benefitModelMatches?.[source]!==target) {
-        changes.push('购车权益 · 车型匹配 · '+source+' → '+(source===target?'保留原名':target));
+      if (!same(state.published.benefitModelMatches?.[source],target)) {
+        changes.push('购车权益 · 车型匹配 · '+source+' → '+(source===target?'保留原名':targetNames(target).join('、')));
       }
     }
     const beforeSeries=new Set(state.published.rivalSeries || []);
@@ -428,8 +479,7 @@ const productProfiles = (() => {
     const active=n=>matchesModelAndYear(n,'') || matchingStages.has(n);
     actions.innerHTML=`<label class="profile-date">有效日期<input aria-label="有效日期" type="date" value="${esc(onDate)}" ${allDates?'disabled':''}></label><label class="profile-all"><input type="checkbox" ${allDates?'checked':''}>全部日期</label>`;
     if (!readonly && campaignEditor.ready()) {
-      const missing=missingModels(draft,campaignEditor.modelNames(),true);
-      if (missing.size) actions.insertAdjacentHTML('beforeend','<button class="quiet" data-profile-action="match">车型匹配（'+missing.size+'）</button>');
+      if (draft.benefits.length) actions.insertAdjacentHTML('beforeend','<button class="quiet" data-profile-action="match">车型匹配</button>');
     }
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
@@ -608,14 +658,15 @@ const scheduleExcel = (() => {
     }
     const changes=scopes.filter(key=>result.profiles[key]?.changes.length);
     const original=productProfiles.editing();
-    const choices=Object.entries(data.benefitModelMatches || {}).filter(([source,target])=>original.benefitModelMatches?.[source]!==target);
+    const choices=Object.entries(data.benefitModelMatches || {}).filter(([source,target])=>
+      JSON.stringify(original.benefitModelMatches?.[source])!==JSON.stringify(target));
     if (!result.edits.length && !changes.length && !choices.length) return notice('与当前资料一致');
     const next={...data}, groups=[];
     const rows=campaignEditor.describeScheduleChanges(result.edits);
     if (rows.length) groups.push(`<dt>车型与日程</dt><dd>${rows.length} 处更改</dd>`);
     if (choices.length) {
       groups.push('<dt>权益车型匹配</dt><dd>'+choices.length+' 款车型</dd>');
-      for (const [source,target] of choices) rows.push(['权益车型匹配',source,source===target?'保留原名':target]);
+      for (const [source,target] of choices) rows.push(['权益车型匹配',source,source===target?'保留原名':[target].flat().join('、')]);
     }
     for (const key of changes) {
       const entries=result.profiles[key];

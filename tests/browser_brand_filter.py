@@ -33,7 +33,7 @@ def check_shared_header(page):
                 ready(page)
                 if view and view.get_attribute('data-view')=='benefits' and page.locator('#dialog').is_visible():
                     expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
-                    expect(page.locator('.benefit-matches select')).to_have_value('')
+                    expect(page.get_by_role("checkbox",name="保留原名")).to_be_checked()
                     page.locator('#confirm').click()
                     ready(page)
                 for item in controls.all():

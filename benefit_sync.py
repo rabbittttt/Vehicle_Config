@@ -39,21 +39,41 @@ def _periods(rows):
     return periods
 
 
+def _mapped_rows(source, draft):
+    """Project both sides of an import diff using identical per-generation IDs."""
+    matches = draft.get('benefitModelMatches', {})
+    existing = {(row.get('sourceId', row['id']), row['model']):row for row in draft['benefits']}
+    used_ids = {row['id'] for row in draft['benefits']}
+    projected = []
+    for row in source:
+        name, ident = row['model'], row['id']
+        targets = product_profiles.benefit_targets(matches.get(name, name))
+        if len(projected)+len(targets) > 10000:
+            raise ValueError('匹配后的购车权益超过 10000 条')
+        for index, target in enumerate(targets):
+            prior = existing.get((ident, target))
+            # The first generation inherits the source ID. Additional targets
+            # keep their own ID even if the original first target is removed.
+            item = {**row, 'model':target}
+            if prior:
+                item['id'] = prior['id']
+            elif index or ident in used_ids:
+                item['id'] = 'onepage-copy-' + hashlib.sha256(_json([ident,target]).encode()).hexdigest()
+            if (prior and 'sourceId' in prior) or (not prior and (len(targets)>1 or target!=name)):
+                item.update(sourceId=ident, sourceModel=name)
+            projected.append(item)
+    return projected
+
+
 def _merge_period(db, draft, period, modified, filename, rows):
     previous = db.execute('SELECT data FROM benefit_import_periods WHERE start=? AND end=?',period).fetchone()
     encoded = _json(sorted(rows.values(), key=lambda row:row['id']))
     if not previous or previous['data'] != encoded:
-        matches = draft.get('benefitModelMatches', {})
-
-        def matched(source):
-            # IDs and the stored snapshot belong to the original Excel names.
-            return [{**row, 'model':matches.get(row['model'], row['model'])} for row in source]
-
         old = json.loads(previous['data']) if previous else []
         try:
             draft = product_profiles._merge_draft(
-                {'benefits':matched(old),'rivals':[]}, draft,
-                {'benefits':matched(rows.values()),'rivals':[]}, {})
+                {'benefits':_mapped_rows(old,draft),'rivals':[]}, draft,
+                {'benefits':_mapped_rows(rows.values(),draft),'rivals':[]}, {})
         except MergeConflict as exc:
             conflict = exc.details['conflicts'][0]
             raise ValueError(f'{conflict["model"]}「{conflict["field"]}」与已保存的人工修改冲突，请核对草稿和源文件') from exc
