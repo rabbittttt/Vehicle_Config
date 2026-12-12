@@ -9,6 +9,7 @@ from rules_excel import rules_excel, preview_rules_import
 import profile_excel
 import product_profiles
 from benefit_sync import import_onepage
+import demand_refresh
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
@@ -96,6 +97,7 @@ def requested_stage_keys(body):
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None):
     token=secrets.token_urlsafe(32)
     order_key=secrets.token_bytes(32)
+    demand_key=secrets.token_bytes(32)
 
     def is_cancel_total(edit):
         if not isinstance(edit,dict) or edit.get('col')!=ORDER_CANCEL_TOTAL:
@@ -239,6 +241,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,result)
                 # A preview can include both a full editor snapshot and encoded workbooks.
                 limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/module-import-preview') else 8
+                if path in ('/api/demand/preview','/api/demand/confirm'):
+                    limit_mb = 18
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
                             '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview',
@@ -248,6 +252,14 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
                 raw=self.rfile.read(size);path=self.route()
                 body=json.loads(raw)
+                if path in ('/api/demand/preview','/api/demand/confirm'):
+                    if not isinstance(body,dict):
+                        raise ValueError('要货计划请求格式无效')
+                    confirm = path == '/api/demand/confirm'
+                    owner = operation_owner(frame_user,body) if confirm or frame_user else ''
+                    return self.send(200,demand_refresh.refresh(
+                        rules.path,body,confirm=confirm,owner=owner,gateway=bool(proxy_secret),
+                        preview_key=demand_key))
                 if isinstance(body,dict) and isinstance(body.get('edits'),list):
                     for edit in body['edits']:
                         if isinstance(edit,dict) and 'adminTotal' in edit:

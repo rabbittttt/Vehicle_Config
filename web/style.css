@@ -681,6 +681,16 @@ footer #error-notice {
 .oa-partial, .oa-muted { background:var(--neutral-bg); color:var(--neutral-text); }
 .field-with-hint { display:grid; gap:4px; align-content:start; }
 .field-hint { font-variant-numeric:tabular-nums; }
+.demand-preview :is(th,td) { padding:10px clamp(6px,1vw,14px); min-width:0; }
+.demand-preview td:not(:first-child) { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.demand-preview :is(th,td):nth-child(n+3) { text-align:right; }
+@media (max-width:520px) {
+  table.demand-preview { table-layout:fixed; min-width:0; }
+  .demand-preview :is(th,td) { padding-inline:3px; font-size:12px; }
+  .demand-preview th:first-child { width:35%; }
+  .demand-preview th:nth-child(2) { width:23%; }
+  .demand-preview td:nth-child(n+3) { white-space:normal; overflow-wrap:anywhere; }
+}
 .diff td.diff-before { background:color-mix(in srgb, var(--error-bg) 70%, transparent); }
 .diff td.diff-after { background:color-mix(in srgb, var(--success-bg) 75%, transparent); }
 .campaign-form output { display:block;min-height:38px;padding:8px 0;color:var(--muted); }

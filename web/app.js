@@ -119,6 +119,7 @@ function flags() {
   const excelReady=tab==='schedule' && scheduleToolsAvailable
     ?campaignEditor.ready() && typeof productProfiles!=='undefined' && productProfiles.ready():ready;
   $('#import').disabled=history || readonly || !excelReady;
+  $('#demand-import').hidden=readonly || !csrf;
   $('#benefit-import').hidden=readonly || !scheduleToolsAvailable || typeof productProfiles==='undefined';
   $('#benefit-import').disabled=readonly || !campaignEditor.ready() || typeof productProfiles==='undefined' || !productProfiles.ready();
   $('#export').disabled=$('#template').disabled=history || !excelReady;
@@ -407,6 +408,7 @@ document.addEventListener('click',event=>{
   lastOpener=button.id?'#'+CSS.escape(button.id):attrs.map(name=>`[${name}="${CSS.escape(button.getAttribute(name))}"]`).join('');
 },true);
 $('#dialog').addEventListener('close',()=>{
+  if (!$('#dialog').open) confirmAction=null;
   if($('#dialog').open||document.activeElement!==document.body&&!$('#dialog').contains(document.activeElement))return;
   const opener=returnFocus&&$(returnFocus);
   (opener?.getClientRects().length&&!opener.disabled?opener:$('#view-tabs .active') || nav.querySelector('.active'))?.focus({preventScroll:true});
@@ -647,6 +649,46 @@ $('#export').onclick=()=>{
   run(excelTools(tab).openExport,'正在导出…');
 };
 $('#template').onclick=()=>run(excelTools(tab).template);
+$('#demand-import').onclick=()=>$('#demand-file').click();
+$('#demand-file').onchange=event=>{
+  const [file]=event.target.files;
+  event.target.value='';
+  if (!file || busy || readonly) return;
+  if (!/\.xlsx$/i.test(file.name) || file.name.startsWith('~$')) return notice('请选择 .xlsx 格式的要货计划表',true);
+  if (!file.size || file.size>12*1024*1024) return notice('请选择不超过 12 MB 的要货计划表',true);
+  run(async()=>{
+    await previewDemand({filename:file.name,content:await fileBase64(file)});
+  },'正在核对要货计划…');
+};
+
+async function previewDemand(workbook) {
+  const preview=await api('demand/preview',workbook);
+  if (!preview.imported && !preview.created) {
+    if ($('#dialog').open) $('#dialog').close();
+    notice('要货计划已是最新');
+    return;
+  }
+  const rows=preview.changes.map(row=>`<tr><td>${esc(row.brand)} ${esc(row.model)}</td>
+    <td>${esc(row.month)}</td><td>${esc(row.before ?? '—')}</td><td class="diff-after">${esc(row.after)}</td></tr>`).join('');
+  const range=preview.imported>preview.changes.length ? `（显示前 ${preview.changes.length} 项）` : '';
+  const models=preview.created ? `，新增 ${preview.created} 个 SOP 车型` : '';
+  const summary=`<div class="file-list"><span>${esc(workbook.filename)}</span></div>
+    <p>更新 ${preview.imported} 项月度要货量${range}${models}</p>`;
+  const table=rows ? `<div class="scroll"><table class="diff demand-preview"><thead><tr><th>车型</th><th>月份</th>
+    <th>刷新前</th><th>刷新后</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
+  writeModal('刷新要货计划',summary+table,async()=>{
+    try {
+      const result=await writeApi('demand/confirm',{...workbook,revision:preview.demand_revision,proof:preview.proof});
+      notice(result.replayed ? '本次要货计划已处理' : `要货计划已刷新 · 更新 ${result.imported} 项`);
+    } catch (error) {
+      if (error.status!==409) throw error;
+      await previewDemand(workbook);
+      if ($('#dialog').open) $('#dialog-error').textContent='要货计划已有更新，请核对最新差异。';
+      return false;
+    }
+  },'确认刷新');
+}
+
 $('#benefit-import').onclick=()=>{
   if (productProfiles.isDirty()) return notice('请先保存购车权益或竞品车型的未保存修改',true);
   $('#benefit-file').click();
