@@ -109,10 +109,15 @@ def check(browser):
             brands = brand.locator("option").all_text_contents()
             assert set(brands) == {"全部品牌", "问界", "智界", "其他"}
             page.locator("[data-view=benefits]").click()
-            assert brand.locator("option").all_text_contents() == brands
+            expect(brand.locator("option")).to_have_text(["全部品牌", "问界", "智界", "尊界", "其他"])
             assert "2029款" not in year.locator("option").all_text_contents()
-            expect(content).not_to_contain_text("历史权益")
             expect(content).not_to_contain_text("尚界 Z7")
+            brand.select_option(label="尊界")
+            expect(model.locator("option")).to_have_text(["全部车型", "尊界 S800 2024款"])
+            expect(year.locator("option")).to_have_text(["全部年款", "2024款"])
+            expect(content).to_contain_text("历史权益")
+            expect(content).not_to_contain_text("问界保养")
+            brand.select_option("")
             page.locator("[data-view=rivals]").click()
             assert set(brand.locator("option").all_text_contents()) == set(brands) | {"享界"}
             expect(content.get_by_label("享界 S9T的竞品车型")).to_have_value("竞品丙")
