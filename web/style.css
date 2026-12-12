@@ -93,7 +93,7 @@ main{padding:24px 28px 100px}
 label{display:grid;gap:6px;color:var(--muted);font-size:12px}
 input,select{border:1px solid var(--field-border);border-radius:8px;min-height:42px;padding:9px 12px;color:var(--text);background:var(--surface);max-width:100%;min-width:0}
 .muted{color:var(--muted);font-size:12px}
-.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--panel-radius);overflow:hidden}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:var(--panel-radius);box-shadow:0 2px 5px #0b0d1705;overflow:hidden}
 .scroll{overflow:auto}
 table{border-collapse:collapse;width:100%;white-space:nowrap;text-align:left}
 th{background:var(--table-head);color:var(--muted);font-weight:500;font-size:12px;padding:14px 22px}
@@ -281,8 +281,12 @@ header nav svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-lin
 /* Shared vertical rhythm of the embedded dashboards. */
 :root {
   --toolbar-height: 64px;
+  --page-gutter: 24px;
   --navigation-height: 57px;
   --dashboard-gap: 16px;
+}
+@media (max-width: 700px) {
+  :root { --page-gutter: 12px; }
 }
 @media (max-width: 640px) {
   :root { --dashboard-gap: 12px; }
@@ -292,7 +296,7 @@ header {
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 12px;
-  padding-block: 0;
+  padding: 0 var(--page-gutter);
   border-bottom: 0;
   box-shadow: inset 0 -1px var(--border);
 }
@@ -332,7 +336,7 @@ header .heading {
 }
 header nav {
   grid-area: 2 / 1;
-  margin-inline: -28px 0;
+  margin-inline: calc(-1 * var(--page-gutter)) 0;
   display: flex; flex-wrap: nowrap; gap: 2px;
   background: var(--surface); border-bottom: 1px solid var(--border);
   overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
@@ -355,7 +359,7 @@ header nav::-webkit-scrollbar { display: none; }
 #data-tools-panel button:focus-visible { outline-offset:-2px; }
 #owner-label { padding:6px 8px; }
 #owner { width:100%; min-width:8em; }
-main { padding-top: var(--dashboard-gap); }
+main { padding-inline: var(--page-gutter); padding-top: var(--dashboard-gap); }
 
 .heading h1, header nav :is(button, a), .view-tabs button {
   font-family: "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
@@ -410,7 +414,7 @@ main { padding-top: var(--dashboard-gap); }
   .toolbar-action { width:44px; }
   .toolbar-action, .save-actions button, .undo-actions button { min-height:44px; min-width:44px; }
   #actions { --action-height:36px; gap:8px; }
-  header nav { grid-area:2 / 1 / 3 / 3; margin-inline:-14px 0; }
+  header nav { grid-area:2 / 1 / 3 / 3; padding-inline:var(--page-gutter); }
   .mobile-filter-toggle {
     display: block;
     min-height: 44px;
@@ -577,7 +581,7 @@ dialog:not([open]) { pointer-events: none; }
 }
 
 @media (max-width: 700px) {
-  main { padding-inline: 12px; padding-bottom: calc(var(--dashboard-gap) + env(safe-area-inset-bottom)); }
+  main { padding-bottom: calc(var(--dashboard-gap) + env(safe-area-inset-bottom)); }
   footer { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   footer > div:first-child { flex-basis: 100%; grid-template-columns: minmax(0, 1fr) auto; }
   .pagination, .dialog-actions, .save-actions { flex-wrap: wrap; }
@@ -799,8 +803,9 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   .view-toolbar:has([data-view=businessTotals]):has(#actions:empty) .view-tabs { flex:2 1 0; }
 }
 @media (max-width:350px) {
-  header { padding-inline:8px; column-gap:4px; }
-  header nav { margin-inline-start:-8px; }
+  header { column-gap:4px; }
+  .product-title { gap:4px; }
+  .product-title > .title-icon { width:20px; height:20px; }
   .report-matrix tr > th:first-child {
     width:clamp(6.5rem,35vw,7.5rem); min-width:clamp(6.5rem,35vw,7.5rem); max-width:7.5rem; padding-inline:6px;
   }
@@ -812,6 +817,13 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   header nav { grid-area:2 / 1 / 3 / -1; }
   .top-actions { grid-area:3 / 1 / 4 / -1; padding-block:4px; }
   .mobile-filter-toggle[aria-expanded="true"] + .filters { grid-row:4; }
+}
+/* Without the standalone title icon, the actions still fit beside the heading. */
+@media (min-width:300px) and (max-width:319px) {
+  .planhub-embedded .top-actions { grid-area:1 / 2 / 2 / -1; padding-block:0; }
+  .planhub-embedded header nav { grid-area:2 / 1 / 3 / 3; }
+  .planhub-embedded .mobile-filter-toggle { grid-area:2 / 3; }
+  .planhub-embedded .mobile-filter-toggle[aria-expanded="true"] + .filters { grid-row:3; }
 }
 @media (max-width:300px) {
   .report-timeline { --report-model-width:92px; --report-actions-width:64px; }
@@ -945,16 +957,16 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 }
 
 /* Give the work area the vertical space. The title bar keeps its height. */
-main { padding-block: 8px; }
+main { padding-bottom: 8px; }
 .view-toolbar { padding: 2px 12px; }
 .view-tabs { padding-block: 2px; }
 .view-tabs button { min-height: 34px; padding: 6px 12px; }
 #report-priority { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .results-summary { padding-block: 3px; }
 .pagination button { min-height: 28px; padding-block: 2px; }
-footer { padding-block: 6px; }
+footer { padding: 6px var(--page-gutter); }
 @media (max-width: 700px) {
-  main { padding-block: 6px calc(6px + env(safe-area-inset-bottom)); }
+  main { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
   .view-toolbar { padding: 2px 6px; }
   .view-tabs button { min-height: 44px; padding: 6px 10px; }
   .results-summary { padding-block: 0; }
@@ -969,4 +981,10 @@ footer { padding-block: 6px; }
   #error-detail { grid-area: 2 / 2; justify-self: end; min-height: 32px; }
   .undo-actions { grid-area: 3 / 1; }
   footer > .save-actions { grid-area: 3 / 2; width: auto; flex-wrap: nowrap; justify-content: flex-end; }
+}
+@media (max-width: 340px) {
+  footer { grid-template-columns: minmax(0, 1fr) auto; }
+  #status { grid-area: 1 / 1; }
+  .undo-actions { grid-area: 1 / 2; }
+  footer > .save-actions { grid-area: 3 / 1 / 4 / -1; flex-wrap: wrap; }
 }
