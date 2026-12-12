@@ -10,9 +10,8 @@ from benefit_onepage import filename_period_key, parse_onepage
 class OnepageTests(unittest.TestCase):
     def workbook(self):
         book = Workbook()
-        book.active.title = '说明'
-        book.active['A1'] = '工作簿说明'
-        sheet = book.create_sheet('权益')
+        sheet = book.active
+        sheet.title = '权益'
         for row in [
             ['品牌', None, '问界', None, '智界'],
             ['车型', None, 'M9', None, 'R7'],
@@ -35,6 +34,22 @@ class OnepageTests(unittest.TestCase):
         book.save(data)
         book.close()
         return parse_onepage(data.getvalue(), filename=filename, reference_date=reference_date)
+
+    def test_only_first_sheet_even_when_another_is_active(self):
+        book, sheet = self.workbook()
+        archive = book.copy_worksheet(sheet)
+        archive.title = '历史权益'
+        archive['C7'] = '上期内容'
+        book.active = archive
+        rows = self.parse(book)
+        self.assertEqual(len(rows), 8)
+        self.assertEqual({r['details'] for r in rows if r['item'] == '选配金'}, {'权益甲\n含适用条件'})
+
+    def test_no_fallback_to_later_sheet(self):
+        book, _ = self.workbook()
+        book.create_sheet('说明', 0)['A1'] = '工作簿说明'
+        with self.assertRaisesRegex(ValueError, '第一张工作表.*没有可导入的权益'):
+            self.parse(book)
 
     def test_model_scopes_categories_and_merged_content(self):
         book, _ = self.workbook()

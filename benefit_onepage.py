@@ -211,26 +211,22 @@ def _parse_sheet(sheet, cached, batch, filename, reference_date):
 
 
 def parse_onepage(content, *, filename, reference_date):
-    """Return dated benefit records. reference_date is the source file's date."""
+    """Read benefits from the first tab in workbook order, regardless of the active tab."""
     batch = WorkbookBatch([{}])
-    book, cached = open_workbook_pair(content, select_sheets=lambda names: names)
+    book, cached = open_workbook_pair(content, select_sheets=lambda names: names[:1])
     groups = defaultdict(list)
     try:
-        for sheet in book.worksheets:
-            if sheet.sheet_state != 'visible':
-                continue
-            titles = {_compact(_text(row[0])) for row in sheet.iter_rows(
-                min_col=1, max_col=1, max_row=64, values_only=True)}
-            if '代际名' not in titles and not {'品牌','车型'} <= titles:
-                continue
-            for coordinate, row in _parse_sheet(sheet, cached[sheet.title], batch, filename, reference_date):
-                key = (row['model'], row['version'], row['category'], row['item'])
-                groups[key].append((coordinate, row))
+        if not book.worksheets:
+            raise ValueError('权益一页纸的第一张表不是可读取的工作表')
+        sheet = book.worksheets[0]
+        for coordinate, row in _parse_sheet(sheet, cached[sheet.title], batch, filename, reference_date):
+            key = (row['model'], row['version'], row['category'], row['item'])
+            groups[key].append((coordinate, row))
     finally:
         book.close()
         cached.close()
     if not groups:
-        raise ValueError('权益一页纸中没有可导入的权益，请核对表头、权益分类和内容')
+        raise ValueError(f'第一张工作表「{sheet.title}」没有可导入的权益，请核对表头、权益分类和内容')
     result = []
     for entries in groups.values():
         previous = None
