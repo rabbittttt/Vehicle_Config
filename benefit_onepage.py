@@ -8,7 +8,7 @@ from xml.etree.ElementTree import iterparse
 
 from openpyxl.utils import get_column_letter, range_boundaries
 
-from xlsx_input import WorkbookBatch
+from xlsx_input import WorkbookBatch, open_workbook_pair
 
 
 GROUPS = ('明补', '暗补', '其他权益')
@@ -213,7 +213,7 @@ def _parse_sheet(sheet, cached, batch, filename, reference_date):
 def parse_onepage(content, *, filename, reference_date):
     """Return dated benefit records. reference_date is the source file's date."""
     batch = WorkbookBatch([{}])
-    book, cached = batch.open_selected(content, select_sheets=lambda names: names)
+    book, cached = open_workbook_pair(content, select_sheets=lambda names: names)
     groups = defaultdict(list)
     try:
         for sheet in book.worksheets:

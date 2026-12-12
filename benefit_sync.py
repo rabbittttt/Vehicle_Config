@@ -13,7 +13,6 @@ from zipfile import BadZipFile
 from benefit_onepage import filename_period_key, parse_onepage
 from campaign_merge import MergeConflict
 import product_profiles
-from xlsx_input import MAX_BYTES
 
 
 def _json(value):
@@ -71,20 +70,20 @@ def _signature(path):
 
 
 def _parse_file(connect, path, signature):
-    with path.open('rb') as stream:
-        raw = stream.read(MAX_BYTES+1)
-    if len(raw) != signature[1] or signature != _signature(path):
-        raise ValueError('文件正在更新，稍后自动重试')
-    # A yearless period must not move to a different year after a file is copied
-    # or touched. Distinct periods named in otherwise identical files stay distinct.
-    key = (hashlib.sha256(raw).hexdigest(), filename_period_key(path.name))
-    with closing(connect()) as db, db:
+    with path.open('rb') as stream, closing(connect()) as db, db:
+        # Hash and parse the same open file without loading its attachments into memory.
+        digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        stream.seek(0)
+        # A copied file with a yearless period keeps its original reference date.
+        key = (digest, filename_period_key(path.name))
         db.execute("""CREATE TABLE IF NOT EXISTS benefit_import_files(
             digest TEXT NOT NULL, period_hint TEXT NOT NULL, reference_date TEXT NOT NULL,
             PRIMARY KEY(digest,period_hint))""")
         existing = db.execute('SELECT reference_date FROM benefit_import_files WHERE digest=? AND period_hint=?',key).fetchone()
         reference = date.fromisoformat(existing[0]) if existing else date.fromtimestamp(signature[0]//10**9)
-        result = _periods(parse_onepage(raw,filename=path.name,reference_date=reference))
+        result = _periods(parse_onepage(stream,filename=path.name,reference_date=reference))
+        if signature != _signature(path):
+            raise ValueError('文件正在更新，稍后自动重试')
         if not existing:
             db.execute('INSERT OR IGNORE INTO benefit_import_files VALUES(?,?,?)',(*key,reference.isoformat()))
     return result
@@ -146,8 +145,6 @@ class BenefitSync:
             try:
                 if path.suffix.lower()=='.xls':
                     raise ValueError('请将旧格式 .xls 另存为 .xlsx')
-                if signature[1] > MAX_BYTES:
-                    raise ValueError('文件超过 8 MB')
                 if path not in self._cached or self._cached[path][0] != signature:
                     self._cached[path] = (signature,_parse_file(self.connect,path,signature))
                 for period,rows in self._cached[path][1].items():

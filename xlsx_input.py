@@ -24,8 +24,10 @@ def _physical_rows(sheet, source):
 class _SelectedWorksheetReader(ExcelReader):
     """Filter the workbook directory before openpyxl opens each sheet for its dimensions."""
 
-    def __init__(self, raw, select_sheets, *, data_only):
-        super().__init__(io.BytesIO(raw), read_only=True, data_only=data_only, keep_links=False)
+    def __init__(self, source, select_sheets, *, data_only):
+        if isinstance(source, bytes):
+            source = io.BytesIO(source)
+        super().__init__(source, read_only=True, data_only=data_only, keep_links=False)
         self.select_sheets = select_sheets
 
     def read_workbook(self):
@@ -43,6 +45,17 @@ class _SelectedWorksheetReader(ExcelReader):
         except Exception:
             self.archive.close()
             raise
+
+
+def open_workbook_pair(source, select_sheets):
+    """Open formula and cached-value views of a seekable file or validated upload."""
+    book = _SelectedWorksheetReader(source, select_sheets, data_only=False).open()
+    try:
+        cached = _SelectedWorksheetReader(source, select_sheets, data_only=True).open()
+    except Exception:
+        book.close()
+        raise
+    return book, cached
 
 
 class WorkbookBatch:
@@ -109,13 +122,7 @@ class WorkbookBatch:
         self._check_archive(raw)
         if select_sheets is None:
             select_sheets = lambda names: filter(include_sheet, names)
-        book = _SelectedWorksheetReader(raw, select_sheets, data_only=False).open()
-        try:
-            cached = _SelectedWorksheetReader(raw, select_sheets, data_only=True).open()
-        except Exception:
-            book.close()
-            raise
-        return book, cached
+        return open_workbook_pair(raw, select_sheets)
 
     def count_row(self,number):
         self.rows+=1

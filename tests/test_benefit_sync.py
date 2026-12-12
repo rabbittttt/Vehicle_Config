@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from openpyxl import Workbook
 
@@ -35,6 +36,28 @@ class BenefitSyncTests(unittest.TestCase):
 
     def state(self):
         return read(self.connect)
+
+    def test_large_workbook_imports_once_even_with_large_embedded_parts(self):
+        path = self.file('权益一页纸 2026.12.1-2027.1.4.xlsx', '跨年购车礼')
+        # Include unrelated workbook parts beyond both upload limits, without
+        # turning the benefits sheet itself into a large table.
+        block = b' ' * (1024 * 1024)
+        with ZipFile(path, 'a') as archive:
+            for index, (compression, count) in enumerate([(ZIP_STORED, 9), (ZIP_DEFLATED, 32)], 1):
+                part = ZipInfo(f'customXml/item{index}.xml')
+                part.compress_type = compression
+                with archive.open(part, 'w') as output:
+                    output.write(b'<data>')
+                    for _ in range(count):
+                        output.write(block)
+                    output.write(b'</data>')
+        self.assertGreater(path.stat().st_size, 8 * 1024 * 1024)
+        self.assertEqual(self.sync.scan(), [])
+        state = self.state()
+        row, = state['draft']['benefits']
+        self.assertEqual((row['details'], row['start'], row['end']), ('跨年购车礼','2026-12-01','2027-01-04'))
+        self.assertEqual(BenefitSync(self.directory, self.connect).scan(), [])
+        self.assertEqual(self.state(), state)
 
     def test_renewal_preserves_earlier_period_manual_data_and_publication(self):
         original = dict(id='manual',model='问界',version='',start='2026-01-01',end='',details='手工录入')
