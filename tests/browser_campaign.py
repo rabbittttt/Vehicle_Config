@@ -1,6 +1,8 @@
 """Browser acceptance for separated configuration, rule and daily reporting views."""
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import json
+from urllib.parse import quote
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -826,8 +828,9 @@ def check_order_analysis_fill(browser):
             page.close()
 
 
-def check_daily_total_differences(browser):
-    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+def check_daily_total_differences(browser, *, admin=False):
+    secret = 'test-proxy' if admin else None
+    with TemporaryDirectory() as directory, isolated_server(directory, proxy_secret=secret) as (url, store, *_):
         model = '差额核对车型'
         edits = [dict(sheet='阶段汇总',row=2,col=col,value=value) for col,value in
                  [(1,model),(9,'2026-01-01'),(10,'2026-01-01'),(11,'2026-01-02'),(12,'2026-01-02'),(22,4)]]
@@ -842,13 +845,39 @@ def check_daily_total_differences(browser):
         source = BytesIO()
         book.save(source)
         book.close()
-        seed_saved_workbook(CampaignStore(store.root), source.getvalue())
+        campaign = CampaignStore(store.root)
+        seed_saved_workbook(campaign, source.getvalue())
         page = browser.new_page()
+        if admin:
+            identity = dict(account='z00523094',roleCode='0',roleName='测试')
+            page.set_extra_http_headers({'X-Config-Proxy-Key':secret,'X-Config-User':'TEST\\z00523094',
+                                         'Sop-Frame-Identity':quote(json.dumps(identity))})
         page.goto(url)
         ready(page)
-        fill_owner(page)
+        if not admin:
+            fill_owner(page)
         tab(page,'reporting')
         view(page,'businessTotals')
+        if admin:
+            for width,col,amount in [(1440,16,10),(390,17,3)]:
+                page.set_viewport_size({'width':width,'height':850})
+                action(page,'totals').click()
+                dialog = page.get_by_role('dialog')
+                expect(dialog.locator(f'[name=f{col-1}]')).to_have_value(str(amount))
+                correction = dialog.get_by_role('checkbox',name=f'纠正原填总计为 {amount}',exact=True)
+                expect(correction).to_be_visible()
+                correction.check()
+                confirm(page)
+                page.locator('#save').click()
+                ready(page)
+                page.locator('#publish').click()
+                confirm(page)
+                summary = campaign.published()['sheets'][0]
+                assert summary['importedTotals'][f'2:{col}']==amount
+                assert f'2:{col}' not in summary.get('adminTotals',[])
+                expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_count(4 if col==16 else 3)
+            page.close()
+            return
         for width in (1440,390):
             page.set_viewport_size({'width':width,'height':850})
             view(page,'launchCancellations')
@@ -864,6 +893,7 @@ def check_daily_total_differences(browser):
             action(page,'totals').click()
             dialog = page.get_by_role('dialog')
             expect(dialog.locator('.campaign-discrepancy')).to_have_count(5)
+            expect(dialog.get_by_role('checkbox',name='纠正原填总计')).to_have_count(0)
             expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
             expect(dialog.get_by_text('填报总计 4，逐日合计 3，逐日差额 +1',exact=True)).to_be_visible()
             assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
@@ -1241,6 +1271,7 @@ if __name__ == '__main__':
         check_no_bulk_paste(browser)
         check_order_analysis_fill(browser)
         check_daily_total_differences(browser)
+        check_daily_total_differences(browser,admin=True)
         check_review_backfill(browser)
         check_readonly(browser)
         check_module_imports(browser)

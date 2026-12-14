@@ -84,6 +84,7 @@ class Cell:
     secondary: str
     section: int
     field: str
+    original_total: bool = False
 
     @property
     def record(self):
@@ -91,7 +92,8 @@ class Cell:
 
     @property
     def id(self):
-        return json.dumps([*self.record,self.field],ensure_ascii=False,separators=(',',':'))
+        field = self.field+' · 原填总计' if self.original_total else self.field
+        return json.dumps([*self.record,field],ensure_ascii=False,separators=(',',':'))
 
 
 class Touches:
@@ -115,7 +117,7 @@ class Touches:
             head = _header(sheet,n)
             field = head[edit['col']-1]
             if name==SUMMARY:
-                self.summary[n,field] = None
+                self.summary[n,field,bool(edit.get('adminTotal') and edit.get('correctOriginal'))] = None
                 if field in (PRIMARY, SECONDARY):
                     old = _key(sheet['rows'][n-1], 1)
                     value = _text(edit['value']) if edit['value'] not in (None,'') else None
@@ -162,12 +164,14 @@ class Records:
             value = _get(row,columns.get(field,-1))
         if cell.sheet==SUMMARY:
             col = self.sheets[SUMMARY]['rows'][0].index(field)+1
+            if cell.original_total:
+                return self.sheets[SUMMARY].get('importedTotals',{}).get(f'{n}:{col}') if entry else None
             if col in BACKFILLED:
                 return {'value':value, 'manual':bool(entry and f'{n}:{col}' in self.manual)}
         return value
 
     def patch(self, cell, value):
-        extra = {}
+        extra = {'adminTotal':True,'correctOriginal':True} if cell.original_total else {}
         if isinstance(value,dict):
             extra['adminTotal'] = True
             value = value['value'] if value['manual'] else None
@@ -227,7 +231,7 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
     skipped = set()
     # Align local renames before comparing fields. Use the original business key
     # to find the shared row even after an import has moved it to a new position.
-    for n in dict.fromkeys(n for n,_ in touches.summary):
+    for n in dict.fromkeys(n for n,_,_ in touches.summary):
         old = _key(base_rows[n-1],1) if n<=len(base_rows) else (None,'')
         new = _key(local_rows[n-1],1)
         if not old[0] or old==new:
@@ -265,8 +269,8 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
 
     patch_shared, patch_visible = [], []
     cells = {}
-    for n,field in touches.summary:
-        cells[Cell(SUMMARY,*_key(local_rows[n-1],1),0,field)] = None
+    for n,field,original_total in touches.summary:
+        cells[Cell(SUMMARY,*_key(local_rows[n-1],1),0,field,original_total)] = None
     for cell,stage_row in touches.detail:
         if stage_row:
             key = _key(local_rows[stage_row-1],1)
@@ -302,6 +306,8 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
             if own==original:
                 continue
             display = Cell(*cell.record,'小订起止日期') if group else cell
+            if cell.original_total:
+                display = Cell(*cell.record,cell.field+' · 原填总计')
             choice = 'mine'
             if own!=remote and (original!=remote or display.id in resolutions):
                 choice = decide(display,original,remote,own,False)

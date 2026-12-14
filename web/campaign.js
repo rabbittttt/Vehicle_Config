@@ -394,6 +394,22 @@ const campaignEditor = (() => {
       control.closest('label').insertAdjacentHTML('beforeend',`<span id="${id}">${notes.map(note=>
         `<small class="${note.short?'campaign-discrepancy':'muted'}">${esc(note.detail)}</small>`).join('')}</span>`);
       control.setAttribute('aria-describedby',control.getAttribute('aria-describedby')+' '+id);
+      const address=row+':'+(index+1);
+      const daily=current.reviewDailyTotals?.[row]?.[index+1];
+      const original=info.importedTotals?.[address];
+      if (control.tagName==='INPUT' && index!==21 && !info.adminTotals?.includes(address) &&
+          Number.isFinite(original) && Number.isFinite(daily) && original!==daily) {
+        const label=control.closest('label');
+        const wrapper=document.createElement('div');
+        label.replaceWith(wrapper);
+        wrapper.append(label);
+        wrapper.insertAdjacentHTML('beforeend',`<label class="check-label"><input type="checkbox" name="correct${index}">纠正原填总计为 ${numericText(daily)}</label>`);
+        const checkbox=form.elements['correct'+index];
+        control.addEventListener('input',()=>{
+          checkbox.disabled=control.valueAsNumber!==daily;
+          if (checkbox.disabled) checkbox.checked=false;
+        });
+      }
     }
 
     form.insertAdjacentHTML('beforeend','<details class="campaign-rates wide"><summary>查看比例</summary><dl></dl></details>');
@@ -798,6 +814,10 @@ const campaignEditor = (() => {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
         if (noOrders && (i===5 || i===12)) continue;
         const raw = noOrders && (i===8 || i===9) ? 'NA' : String(values.get('f'+i)).trim();
+        if (adminTotal && values.has('correct'+i)) {
+          pending.push({sheet:info.name,row,col:i+1,value:current.reviewDailyTotals[row][i+1],adminTotal:true,correctOriginal:true});
+          continue;
+        }
         if (raw===original) continue;
         pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null,...(adminTotal?{adminTotal:true}:{})});
       }

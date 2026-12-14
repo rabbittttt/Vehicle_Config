@@ -1530,6 +1530,12 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
                 raise ValueError('无小订阶段不能核定小订指标')
             if value is not None and not _whole_count(value):
                 raise ValueError('核定总数须为非负整数')
+            if edit.get('correctOriginal'):
+                address = f'{n}:{col}'
+                if col not in BACKFILLED or address not in sheet.get('importedTotals', {}) or value is None:
+                    raise ValueError('没有可纠正的原填总计')
+                sheet['importedTotals'][address] = value
+                continue
             recalculate = {f'{n}:{rate}' for rate,inputs in RATIOS.items() if col in inputs}
             sheet['literalCells'] = [cell for cell in sheet['literalCells'] if cell not in recalculate]
             if col in BACKFILLED:

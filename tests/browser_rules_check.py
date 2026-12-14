@@ -47,14 +47,14 @@ def sample_rules():
 
 
 @contextmanager
-def isolated_server(directory, *, readonly=False, data=None):
+def isolated_server(directory, *, readonly=False, data=None, proxy_secret=None):
     root = Path(directory)
     store = SimpleNamespace(root=root / 'data')
     rules = RuleStore(store.root)
     if not rules.get()['history'] and rules.get()['draft']['revision'] == 0:
         with rules.db:
             rules.db.execute('UPDATE state SET data=?', (json.dumps(data if data is not None else sample_rules()),))
-    server = make_server(store.root, port=0, readonly=readonly, rules=rules)
+    server = make_server(store.root, port=0, readonly=readonly, rules=rules, proxy_secret=proxy_secret)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
