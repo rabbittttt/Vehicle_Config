@@ -72,7 +72,10 @@ const campaignEditor = (() => {
       if (value.every(date=>date==='NA')) return '无小订';
       return '开始 '+conflictValue(value[0])+'　结束 '+conflictValue(value[1]);
     }
-    if (typeof value==='object') return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）');
+    if (typeof value==='object') {
+      const original=Number.isFinite(value.original) ? '，原填总计 '+numericText(value.original) : '';
+      return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）')+original;
+    }
     return String(value);
   }
   function chooseConflicts(conflicts,previous,owner,retry) {
@@ -308,7 +311,7 @@ const campaignEditor = (() => {
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料', Boolean(query||brand||model||year));
   }
-  function totalChecks(info,row,index) {
+  function totalChecks(info,row,index,form=null) {
     const record=info.rows[row-1], notes=[];
     if (!readOnlyTotalColumns.includes(index) || (noSmallOrders(record) && smallOrderTotals.includes(index))) return notes;
     const compare=(label,reported,expected,detail)=>{
@@ -317,21 +320,33 @@ const campaignEditor = (() => {
       const short=`${label} ${delta>0?'+':'−'}${numericText(Math.abs(delta))}`;
       notes.push({short,detail:`${detail}，${short}`});
     };
-    const col=index+1, observed=current.reviewDailyTotals?.[row]?.[col];
-    const override=info.adminTotals?.includes(row+':'+col);
-    const reported=index===21 || override ? record[index] : info.importedTotals?.[row+':'+col];
+    const daily=current.reviewDailyTotals?.[row];
+    const changedInput=i=>{
+      const input=form?.elements['f'+i];
+      return input && input.value!==input.defaultValue ? input : null;
+    };
+    function amount(i) {
+      const input=changedInput(i);
+      if (!input) return record[i];
+      if (!input.value && i!==21) return daily?.[i+1];
+      return input.validity.valid ? input.valueAsNumber : null;
+    }
+    const col=index+1, observed=daily?.[col], input=changedInput(index);
+    const override=index!==21 && (input ? Boolean(input.value) : info.adminTotals?.includes(row+':'+col));
+    const original=form?.elements['correct'+index]?.checked ? observed : info.importedTotals?.[row+':'+col];
+    const reported=index===21 || override ? amount(index) : original;
     const source=override?'核定总计':index===21?'填报总计':'原填总计';
     compare('逐日差额',reported,observed,`${source} ${numericText(reported)}，逐日合计 ${numericText(observed)}`);
-    if (current.reviewDailyTotals && !Number.isFinite(observed) && (used(reported) || used(record[index]))) {
+    if (current.reviewDailyTotals && !Number.isFinite(observed) && (used(reported) || used(amount(index)))) {
       notes.push({detail:'缺少可核对的完整逐日明细'});
     } else if (Number.isFinite(observed) && !Number.isFinite(reported)) {
       notes.push({detail:`逐日合计 ${numericText(observed)}，无独立填报总计`});
     }
     if (index===18) {
-      const direct=record[19], converted=noSmallOrders(record)?0:record[16];
+      const direct=amount(19), converted=noSmallOrders(record)?0:amount(16);
       if (Number.isFinite(direct) && Number.isFinite(converted)) {
         const sum=direct+converted, parts=noSmallOrders(record)?'总直接大定':'小转大与直接大定合计';
-        compare('汇总差额',record[index],sum,`总大定 ${numericText(record[index])}，${parts} ${numericText(sum)}`);
+        compare('汇总差额',amount(index),sum,`总大定 ${numericText(amount(index))}，${parts} ${numericText(sum)}`);
       }
     }
     return notes;
@@ -386,14 +401,15 @@ const campaignEditor = (() => {
     const form=$('#dialog-body form');
     const readRate=summaryRateReader(info);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
+    const checks=new Map();
     for (const index of readOnlyTotalColumns) {
       const control=form.querySelector(`[aria-describedby="review-mode-${index}"]`);
       if (!control) continue;
-      const notes=totalChecks(info,row,index);
-      if (!notes.length) continue;
       const id='review-total-check-'+index;
-      control.closest('label').insertAdjacentHTML('beforeend',`<span id="${id}">${notes.map(note=>
-        `<small class="${note.short?'campaign-discrepancy':'muted'}">${esc(note.detail)}</small>`).join('')}</span>`);
+      const hint=document.createElement('span');
+      hint.id=id;
+      checks.set(index,hint);
+      control.closest('label').append(hint);
       control.setAttribute('aria-describedby',control.getAttribute('aria-describedby')+' '+id);
       const address=row+':'+(index+1);
       const daily=current.reviewDailyTotals?.[row]?.[index+1];
@@ -408,10 +424,20 @@ const campaignEditor = (() => {
         const checkbox=form.elements['correct'+index];
         control.addEventListener('input',()=>{
           checkbox.disabled=control.valueAsNumber!==daily;
-          if (checkbox.disabled) checkbox.checked=false;
+          checkbox.checked=!checkbox.disabled;
         });
       }
     }
+    function renderChecks() {
+      for (const [index,hint] of checks) {
+        const notes=totalChecks(info,row,index,form);
+        hint.hidden=!notes.length;
+        hint.innerHTML=notes.map(note=>
+          `<small class="${note.short?'campaign-discrepancy':'muted'}">${esc(note.detail)}</small>`).join('');
+      }
+    }
+    renderChecks();
+    form.addEventListener('input',renderChecks);
 
     form.insertAdjacentHTML('beforeend','<details class="campaign-rates wide"><summary>查看比例</summary><dl></dl></details>');
     const details=form.querySelector('.campaign-rates');

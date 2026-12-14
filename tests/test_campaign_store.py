@@ -252,6 +252,28 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(self.store.get()['revision'], 1)
         self.assertEqual(self.store.published()['revision'], 0)
 
+    def test_manual_total_and_original_correction_are_one_conflict(self):
+        state = self.store.save(0,[edit(1,'甲'),edit(11,'2026-01-01'),edit(12,'2026-01-01'),
+            dict(sheet='小转大进度',model='甲',day=1,value=17126)],'初始化')
+        state['sheets'][0]['importedTotals'] = {'2:17':16050}
+        with self.store._write() as db:
+            db.execute('UPDATE draft SET data=?',(encode({'sheets':state['sheets']}),))
+        correction = dict(edit(17,17126),adminTotal=True,correctOriginal=True)
+        manual = dict(edit(17,17127),adminTotal=True)
+        revision = state['revision']
+        self.store.save(revision,[manual],'甲',merge=True)
+        with self.assertRaises(MergeConflict) as problem:
+            self.store.save(revision,[correction],'乙',merge=True)
+        conflict, = problem.exception.details['conflicts']
+        self.assertEqual(conflict['current']['original'],17127)
+        self.assertEqual(conflict['local']['original'],17126)
+        self.store.save(revision,[correction],'乙',merge=True,
+                        resolutions={conflict['id']:dict(choice='mine',current=conflict['current'])})
+        summary = self.store.get()['sheets'][0]
+        self.assertEqual(summary['rows'][1][16],17126)
+        self.assertEqual(summary['importedTotals']['2:17'],17126)
+        self.assertNotIn('2:17',summary.get('adminTotals',[]))
+
     def test_simultaneous_nonoverlapping_saves_keep_the_editor_views_separate(self):
         start = self.store.save(0,self.edits,'初始化')
         barrier = Barrier(2)

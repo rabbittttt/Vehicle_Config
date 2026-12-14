@@ -862,10 +862,21 @@ def check_daily_total_differences(browser, *, admin=False):
                 page.set_viewport_size({'width':width,'height':850})
                 action(page,'totals').click()
                 dialog = page.get_by_role('dialog')
-                expect(dialog.locator(f'[name=f{col-1}]')).to_have_value(str(amount))
+                total = dialog.locator(f'[name=f{col-1}]')
+                expect(total).to_have_value(str(amount))
                 correction = dialog.get_by_role('checkbox',name=f'纠正原填总计为 {amount}',exact=True)
                 expect(correction).to_be_visible()
-                correction.check()
+                expect(correction).not_to_be_checked()
+                total.fill('')
+                total.fill(str(amount))
+                expect(correction).to_be_checked()
+                note = dialog.locator(f'#review-total-check-{col-1}')
+                expect(note).to_be_hidden()
+                if col==16:
+                    correction.uncheck()
+                    expect(note).to_contain_text('原填总计 9')
+                    correction.check()
+                assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
                 confirm(page)
                 page.locator('#save').click()
                 ready(page)
@@ -875,6 +886,24 @@ def check_daily_total_differences(browser, *, admin=False):
                 assert summary['importedTotals'][f'2:{col}']==amount
                 assert f'2:{col}' not in summary.get('adminTotals',[])
                 expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_count(4 if col==16 else 3)
+            action(page,'totals').click()
+            dialog.get_by_label('总直接大定',exact=True).fill('1')
+            expect(dialog.locator('#review-total-check-19')).to_have_text('核定总计 1，逐日合计 2，逐日差额 −1')
+            expect(dialog.locator('[name=correct19]')).to_be_disabled()
+            confirm(page)
+            page.locator('#publish').click()
+            confirm(page)
+            summary = campaign.published()['sheets'][0]
+            assert summary['importedTotals']['2:20']==summary['rows'][1][19]==1
+            assert summary['importedTotals']['2:19']==7
+            assert '2:20' in summary['adminTotals']
+            page.reload()
+            ready(page)
+            tab(page,'reporting')
+            view(page,'businessTotals')
+            action(page,'totals').click()
+            expect(dialog.locator('#review-total-check-19')).to_have_text('核定总计 1，逐日合计 2，逐日差额 −1')
+            expect(dialog.locator('[name=correct16]')).to_have_count(0)
             page.close()
             return
         for width in (1440,390):

@@ -62,6 +62,23 @@ class BackfillTests(unittest.TestCase):
         resumed = apply_edits(refreshed,[dict(header_edit(17,None),adminTotal=True)])
         self.assertEqual(review(resumed,17),5)
 
+    def test_manual_totals_replace_only_their_existing_comparison_values(self):
+        initial = apply_edits(empty_workbook(), schedule()+[
+            observation('小转大进度',1,17000), observation('小转大进度',2,126)])
+        sheet(initial,SUMMARY)['importedTotals'] = {'2:16':0,'2:17':16050,'2:19':27163,'2:20':11113}
+        manual = apply_edits(initial,[dict(header_edit(17,17127),adminTotal=True)])
+        self.assertEqual(sheet(manual,SUMMARY)['importedTotals'],
+                         {'2:16':0,'2:17':17127,'2:19':27163,'2:20':11113})
+        self.assertEqual(review_daily_totals(manual)[2][17],17126)
+        # Existing drafts may have saved only the manual override before the fix.
+        sheet(manual,SUMMARY)['importedTotals']['2:17'] = 16050
+        resumed = apply_edits(manual,[dict(header_edit(17,None),adminTotal=True)])
+        self.assertEqual(review(resumed,17),17126)
+        self.assertEqual(sheet(resumed,SUMMARY)['importedTotals']['2:17'],17127)
+        for col in (16,17,19,20):
+            zero = apply_edits(initial,[dict(header_edit(col,0),adminTotal=True)])
+            self.assertEqual(sheet(zero,SUMMARY)['importedTotals'][f'2:{col}'],0)
+
     def test_refund_review_sums_cumulative_launch_d1_and_subsequent_daily_counts(self):
         small, launch = '小订期退订进度', '首销期退订进度'
         data = apply_edits(empty_workbook(), schedule()+[header_edit(11,'2026-01-02'), header_edit(12,'2026-01-03'),

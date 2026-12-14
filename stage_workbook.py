@@ -1297,6 +1297,15 @@ def _reconcile_totals(sheets, previous=None):
     current = _observed_totals(sheets)
     historical_reports = set(summary.get('reportedTotals', ()))
     overrides = set(summary.get('adminTotals', ()))
+    # A confirmed manual total supersedes an imported comparison value, including
+    # on older drafts where only the override was saved. Never infer confirmation
+    # from an automatically calculated total.
+    originals = summary.get('importedTotals', {})
+    for address in overrides.intersection(originals):
+        n,col = map(int,address.split(':'))
+        confirmed = _get(summary['rows'][n-1],col-1)
+        if _whole_count(confirmed):
+            originals[address] = confirmed
     after_edit = previous is not None
     previous = previous or {}
     for n in previous.keys() | current.keys():
