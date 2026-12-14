@@ -778,9 +778,19 @@ footer #error-notice {
   body:has(.report-timeline) footer > div { gap:8px; }
   body:has(.report-timeline) footer > div:first-child { flex:1; min-width:0; }
 }
-.campaign-totals tbody td:not(.report-actions) { text-align:center; padding-inline:8px; }
+.campaign-totals tbody td:not(.report-actions) { text-align:center; padding-inline:5px; }
+.campaign-totals tr > :last-child {
+  position:sticky; right:0; background:var(--surface); box-shadow:-1px 0 var(--border); text-align:center;
+}
+.campaign-totals thead tr > :last-child { background:var(--table-head); z-index:3; }
+.campaign-totals .summary-rate { background:var(--table-head); }
+.campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; }
+.campaign-totals th.summary-rate { min-width:5em; }
+.campaign-totals td.summary-rate small { display:block; font-size:var(--type-note); color:var(--muted); }
 .review-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; }
-.campaign-totals thead .review-heading { flex-wrap:nowrap; justify-content:center; }
+.campaign-totals thead .review-heading { flex-wrap:nowrap; justify-content:center; gap:4px; }
+.campaign-totals thead .review-heading > :first-child,
+.campaign-totals th.summary-rate { white-space:normal; word-break:keep-all; line-height:1.35; }
 .review-mode {
   white-space:nowrap; border-radius:4px; padding:0 5px; font-size:var(--type-note);
   font-weight:400; line-height:1.4; color:var(--muted); background:var(--neutral-bg);
@@ -846,10 +856,6 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   .report-timeline .report-actions button { padding-inline:1px; }
 }
 @media (max-width:700px) {
-  .campaign-totals tr > :last-child {
-    position:sticky; right:0; background:var(--surface); box-shadow:-1px 0 var(--border); text-align:center;
-  }
-  .campaign-totals thead tr > :last-child { background:var(--table-head); }
   .schedule-list table, .schedule-list tbody { display:block; }
   .schedule-list thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
   .schedule-list tbody tr {

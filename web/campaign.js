@@ -236,19 +236,44 @@ const campaignEditor = (() => {
     const coord=row+':'+col;
     return derived.has(coord) || (info.computed.includes(col) && !literal.has(coord));
   }
+  // Allow long column names to wrap at a word boundary on smaller screens.
+  const summaryHeading = label => esc(label).replace(/^(小订及首销期|小订后|小订|首销期|总直接|直接大定|留存大定|大定到)/,'$1<wbr>');
   function reviewHeading(label,index,noteId='') {
     const manual = canReviewTotals || !readOnlyTotalColumns.includes(index);
     const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'只读'}</span>`;
-    return `<span class="review-heading">${esc(label)}${note}</span>`;
+    const name=noteId ? esc(label) : `<span>${summaryHeading(label)}</span>`;
+    return `<span class="review-heading">${name}${note}</span>`;
   }
   // Zero-based summary columns: ratio, numerator, denominator.
   const reviewRates = [[17,16,15],[20,19,18],[22,21,15],[26,25,15],[28,27,25],[29,27,18]];
-  function summaryRows(query, columns) {
+  const rateColumns = new Map(reviewRates.map(rate=>[rate[0],rate]));
+  // Same order as the reporting export. Only quantities belong in the editing form.
+  const summaryColumns = [15,16,17,19,18,20,21,22,25,26,27,28,29];
+  const rateFormat = new Intl.NumberFormat('zh-CN',{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2});
+  const rateText = value => Number.isFinite(value) ? rateFormat.format(value) : '—';
+  function summaryRateReader(info) {
+    const historical=new Set(info.literalCells);
+    const zeroFallback=new Set(info.zeroFallbackCells);
+    return (row,[rate,numerator,denominator],quantity=i=>info.rows[row-1][i])=>{
+      const record=info.rows[row-1], address=row+':'+(rate+1);
+      const top=quantity(numerator), bottom=quantity(denominator);
+      const independent=historical.has(address) && Number.isFinite(record[rate]);
+      let computed=null;
+      if (Number.isFinite(top) && Number.isFinite(bottom)) {
+        if (bottom>0) computed=top/bottom;
+        else if (bottom===0 && zeroFallback.has(address)) computed=0;
+      }
+      const applicable=!noSmallOrders(record) || denominator!==15 || used(record[rate]);
+      const value=independent ? record[rate] : applicable ? computed : null;
+      return {top,bottom,computed,independent,value,applicable};
+    };
+  }
+  function summaryRows(query, columns, extraMatch) {
     const info = sheet(summaryName);
     const matchesName=identitySearch(query);
     return info.rows.map((r,i)=>({r,row:i+1,release:dateKey(r[10])})).slice(1)
-      .filter(({r})=>r[0] && matchesModelAndYear(r[0],r[1]) &&
-        (matchesName(r[0],r[1]) || matched(columns.map(index=>r[index]),query) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
+      .filter(({r,row})=>r[0] && matchesModelAndYear(r[0],r[1]) &&
+        (matchesName(r[0],r[1]) || matched(columns.map(index=>r[index]),query) || extraMatch?.(row) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
       .sort(byRelease);
   }
   function stageLabel(primary,secondary) {
@@ -315,14 +340,21 @@ const campaignEditor = (() => {
   function renderTotals(query) {
     $('#actions').innerHTML = !readonly && !stages().length ? action('new-stage','新增发布日程') : '';
     const info=sheet(summaryName), labels=info.rows[0].map(fieldLabel);
-    const entries=summaryRows(query,[0,1,...totalColumns]).map(({r,row})=>({
+    const readRate=summaryRateReader(info);
+    const matchesRate=row=>reviewRates.some(rate=>rateText(readRate(row,rate).value).includes(query));
+    const entries=summaryRows(query,[0,1,...totalColumns],matchesRate).map(({r,row})=>({
       r,row,model:r[0],secondary:r[1] || '',
     }));
     const visible=entries.slice(...paginator(entries.length));
     $('#count').textContent='';
     const body=visible.map(stage=>{
       const {r,row}=stage;
-      const cells=totalColumns.map(index=>{
+      const cells=summaryColumns.map(index=>{
+        const rate=rateColumns.get(index);
+        if (rate) {
+          const {value,independent}=readRate(row,rate);
+          return `<td class="summary-rate">${rateText(value)}${independent?'<small>历史值</small>':''}</td>`;
+        }
         const differences=totalChecks(info,row,index).filter(note=>note.short).map(note=>
           `<small class="campaign-discrepancy" title="${esc(note.detail)}">${esc(note.short)}</small>`).join('');
         return `<td>${esc(numericText(r[index]))}${differences}</td>`;
@@ -333,7 +365,12 @@ const campaignEditor = (() => {
       $('#content').innerHTML=empty(query||brand||model||year?'没有匹配的车型':'暂无可核对的车型', Boolean(query||brand||model||year));
       return;
     }
-    const headings=totalColumns.map(i=>`<th scope="col">${reviewHeading(labels[i],i)}</th>`).join('');
+    const headings=summaryColumns.map(i=>{
+      const rate=rateColumns.get(i);
+      if (!rate) return `<th scope="col">${reviewHeading(labels[i],i)}</th>`;
+      const [,numerator,denominator]=rate;
+      return `<th scope="col" class="summary-rate" title="${esc(labels[numerator]+' ÷ '+labels[denominator])}">${summaryHeading(labels[i])}</th>`;
+    }).join('');
     $('#content').innerHTML=`<div class="report-matrix scroll campaign-totals"><table><thead><tr>
       <th scope="col">车型与阶段<span class="report-count">（${entries.length}）</span></th>${headings}<th scope="col">操作</th>
       </tr></thead><tbody>${body}</tbody></table></div>`;
@@ -346,7 +383,7 @@ const campaignEditor = (() => {
       .filter(([,cols])=>cols.length) : totalsGroups;
     rowForm(info,row,totalColumns,subject+' · '+viewLabels.businessTotals,groups);
     const form=$('#dialog-body form');
-    const historical=new Set(info.literalCells || []);
+    const readRate=summaryRateReader(info);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
     for (const index of readOnlyTotalColumns) {
       const control=form.querySelector(`[aria-describedby="review-mode-${index}"]`);
@@ -367,16 +404,12 @@ const campaignEditor = (() => {
       return input.validity.valid && Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
     }
     function renderRates() {
-      const applicable=reviewRates.filter(([rate,,denominator])=>!noOrders || denominator!==15 || used(record[rate]));
-      details.querySelector('dl').innerHTML=applicable.map(([rate,numerator,denominator])=>{
-        const top=quantity(numerator), bottom=quantity(denominator);
-        const computed=Number.isFinite(top) && bottom>0 ? top/bottom : null;
-        const stored=record[rate];
-        // Imported exceptions retain their reported value when the quantities change.
-        const independent=historical.has(row+':'+(rate+1)) && Number.isFinite(stored);
-        const value=independent ? stored : computed;
+      details.querySelector('dl').innerHTML=reviewRates.map(definition=>{
+        const [rate,numerator,denominator]=definition;
+        const {top,bottom,computed,independent,value,applicable}=readRate(row,definition,quantity);
+        if (!applicable) return '';
         const formula=`${labels[numerator]} ${numericText(top)} ÷ ${labels[denominator]} ${numericText(bottom)}`;
-        const note=independent ? `<small>历史值${computed!==null && percentage(computed)!==percentage(stored) ? '，按数量计算 '+esc(percentage(computed)) : ''}</small>` : '';
+        const note=independent ? `<small>历史值${computed!==null && percentage(computed)!==percentage(value) ? '，按数量计算 '+esc(percentage(computed)) : ''}</small>` : '';
         return `<div><dt>${esc(labels[rate])}</dt><dd><output aria-label="${esc(labels[rate])}">${esc(percentage(value))}</output>${note}<small>${esc(formula)}</small></dd></div>`;
       }).join('');
     }

@@ -148,6 +148,19 @@ def check_summary_layout(page):
     expect(action(page, 'batch')).to_have_count(0)
     assert priority and fill and fill['x'] >= priority['x'] + priority['width']
     assert priority['y'] < fill['y'] + fill['height'] and fill['y'] < priority['y'] + priority['height']
+    grid = page.locator('.campaign-totals')
+    assert grid.evaluate('''el => {
+        const row = el.querySelector('tbody tr'), [first, last] = [row.cells[0], row.lastElementChild];
+        const before = first.getBoundingClientRect().left, right = last.getBoundingClientRect().right;
+        el.scrollLeft = el.scrollWidth;
+        const finalRate = row.cells[row.cells.length-2].getBoundingClientRect();
+        const ok = Math.abs(first.getBoundingClientRect().left-before)<1 &&
+            Math.abs(last.getBoundingClientRect().right-right)<1 &&
+            finalRate.right <= last.getBoundingClientRect().left+1 &&
+            finalRate.left >= first.getBoundingClientRect().right-1;
+        el.scrollLeft = 0;
+        return ok && document.documentElement.scrollWidth <= innerWidth;
+    }''')
     assert page.locator('.campaign-totals thead .review-heading').evaluate_all('''headings =>
         headings.length && headings.every(heading => {
             const text = document.createRange();
@@ -159,14 +172,21 @@ def check_summary_layout(page):
 
 def check_stage_summary(page):
     expect(page.locator('#content')).not_to_contain_text('小订待转单')
-    expect(page.locator('#content')).not_to_contain_text('小订转化率')
     check_summary_layout(page)
     metrics = {name:'只读' for name in ('总小订','总小转大','总直接大定','总大定','小订及首销期退订总数')}
     metrics.update(dict.fromkeys(('首销期留存大定','首销期锁单'),'手动填报'))
-    headings = page.locator('.campaign-totals thead th')
-    for i, (metric, mode) in enumerate(metrics.items(), 1):
+    headings = page.locator('.campaign-totals thead th:has(.review-heading)')
+    for i, (metric, mode) in enumerate(metrics.items()):
         expect(headings.nth(i)).to_contain_text(metric)
         expect(headings.nth(i).locator('.review-mode')).to_have_text(mode)
+    rate_labels = ['小订转化率', '直接大定占比', '小订后退定占比', '净大定率', '留存大定到锁单率', '大定到锁单率']
+    expect(page.locator('.campaign-totals th.summary-rate')).to_have_text(rate_labels)
+    cells = page.locator('.campaign-totals td.summary-rate')
+    expect(cells).to_have_text(['37.50%', '25.97%', '3.13%', '46.00%历史值', '75.00%', '38.96%'])
+    expect(cells.locator('input')).to_have_count(0)
+    page.locator('#search').fill('37.50%')
+    expect(cells).to_have_count(6)
+    page.locator('#search').fill('')
     action(page, 'totals').click()
     dialog = page.locator('#dialog')
     expect(dialog.get_by_role('heading')).to_contain_text('阶段汇总')
@@ -181,7 +201,7 @@ def check_stage_summary(page):
     expect(toggle).to_be_visible()
     assert not rates.evaluate('el => el.open')
     toggle.click()
-    for rate in ['小订转化率', '直接大定占比', '小订后退定占比', '净大定率', '留存大定到锁单率', '大定到锁单率']:
+    for rate in rate_labels:
         expect(rates.get_by_text(rate, exact=True)).to_be_visible()
     expect(rates.locator('input')).to_have_count(0)
     net_rate = rates.locator('div').filter(has=page.get_by_text('净大定率', exact=True))
@@ -202,6 +222,8 @@ def check_stage_summary(page):
     page.get_by_label('首销期锁单', exact=True).fill('32')
     confirm(page)
     expect(page.locator('.campaign-totals tbody').get_by_role('cell', name='32', exact=True)).to_be_visible()
+    expect(cells.nth(4)).to_have_text('80.00%')
+    expect(cells.nth(5)).to_have_text('41.56%')
 
 
 def edit_day(page, day, value):
@@ -874,6 +896,8 @@ def check_review_backfill(browser):
             for day, value in enumerate(values, 1):
                 edit_day(page, day, value)
         view(page, 'businessTotals')
+        rates = report_row(page, model).locator('td.summary-rate')
+        expect(rates).to_have_text(['25.00%', '—', '—', '—', '—', '—'])
         action(page, 'totals').click()
         for label, expected in [('总小订', '12'), ('总小转大', '3'), ('总直接大定', '—'), ('总大定', '—')]:
             expect(page.get_by_label(label, exact=True)).to_have_text(expected)
@@ -890,6 +914,7 @@ def check_review_backfill(browser):
         expect(details.get_by_text('大定进度', exact=True)).to_have_count(0)
         confirm(page)
         view(page, 'businessTotals')
+        expect(rates).to_have_text(['25.00%', '57.14%', '—', '—', '—', '—'])
         action(page, 'totals').click()
         expect(page.get_by_label('总直接大定', exact=True)).to_have_text('4')
         expect(page.get_by_label('总大定', exact=True)).to_have_text('7')
