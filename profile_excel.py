@@ -1,4 +1,4 @@
-"""Excel round trips for the two product-profile views."""
+"""Excel round trips for product profiles."""
 from collections import defaultdict
 from contextlib import closing
 from copy import deepcopy
@@ -11,17 +11,19 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.styles import Alignment
+from openpyxl.styles.numbers import is_datetime
 from openpyxl.utils import get_column_letter
 
 from excel_style import style_header
-from product_profiles import (BENEFIT_CATEGORIES, benefit_targets, manual_series_name,
+from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, benefit_targets, event_time, manual_series_name,
                               normalize_benefit_category, series_members, series_profiles, validate)
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
 COLUMNS = {
-    'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '权益项目', '编号')),
     'rivals': ('竞品车型', ('车系', '竞品车型')),
+    'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '权益项目', '编号')),
+    'events': ('营销事件', (*EVENT_LABELS.values(), '编号')),
 }
 BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'category', 'item', 'id')
 PREVIOUS_BENEFIT_FIELDS = (*BENEFIT_FIELDS[:5], 'id')
@@ -65,7 +67,7 @@ def add_rival_names(grouped, model, names):
 
 def layout(scope):
     if scope not in COLUMNS:
-        raise ValueError('请选择购车权益或竞品车型')
+        raise ValueError('请选择有效的车型资料工作表')
     return COLUMNS[scope]
 
 
@@ -93,10 +95,12 @@ def append_profile_sheet(book, scope, rows, template=False):
         rows = []
         if scope=='benefits':
             headers = BENEFIT_TEMPLATE_HEADERS
+        elif scope=='events':
+            headers = headers[:-1]
     sheet = book.create_sheet(title)
     sheet.freeze_panes = 'B2'
     for i, header in enumerate(headers, 1):
-        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','适用车型','车系','竞品车型','权益内容','编号') else 20
+        sheet.column_dimensions[get_column_letter(i)].width = 36 if header in ('车型','适用车型','车系','竞品车型','权益内容','编号','事件名称','相关车型') else 20
         if header == '编号':
             sheet.column_dimensions[get_column_letter(i)].hidden = True
     if scope == 'benefits':
@@ -130,8 +134,10 @@ def category_workbook(schedule, rows, models, template=False):
     book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models,'template':template})
     book.active.title = '车型与日程'
     try:
-        for scope in ('rivals', 'benefits'):
-            append_profile_sheet(book, scope, [] if template else rows[scope], template)
+        if not isinstance(rows, dict):
+            raise ValueError('车型资料导出格式无效')
+        for scope in COLUMNS:
+            append_profile_sheet(book, scope, [] if template else rows.get(scope, []), template)
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -163,10 +169,15 @@ def sheet_records(scope, book, cached, batch):
             if cell.data_type in ('f','e'):
                 raise ValueError(f'{title} 第 {i} 行请填写值')
             if isinstance(value, datetime):
-                value = value.date()
+                if scope == 'events' and not values and (value.time() != datetime.min.time() or is_datetime(cell.number_format) == 'datetime'):
+                    value = value.isoformat(' ')
+                else:
+                    value = value.date()
             values.append(value.isoformat() if isinstance(value,date) else str(value).strip() if value is not None else '')
         if i == 1:
-            if tuple(values) == headers:
+            if scope == 'events' and tuple(values) in (headers, headers[:-1]):
+                fields = (*EVENT_LABELS, 'id')[:len(values)]
+            elif tuple(values) == headers:
                 fields = BENEFIT_FIELDS if scope == 'benefits' else ('series','rivals')
             elif scope == 'rivals' and tuple(values) == LEGACY_RIVAL_HEADERS:
                 fields = ('model','rivals')
@@ -299,6 +310,67 @@ def merge_benefits(rows, incoming, allowed, display_names):
     return changes
 
 
+def merge_events(rows, incoming, allowed, display_names):
+    def key(name):
+        return ''.join(name.split()).casefold()
+
+    def label(row):
+        return ' · '.join([row['time'], row['name'], '、'.join(row['models'])])
+
+    known = {}
+    for model in allowed:
+        name = display_names.get(model, model)
+        known[key(name)] = name
+    by_id = {row['id']:row for row in rows}
+    by_event = {(row['time'],row['name'].casefold()):row for row in rows}
+    changes, seen = [], set()
+    for i, record in incoming:
+        ident = record.get('id')
+        old = by_id.get(ident)
+        raw_time = record['time'] or (old or {}).get('time','')
+        name = record['name'] or (old or {}).get('name','')
+        if not raw_time or not name:
+            raise ValueError(f'第 {i} 行请填写事件时间和事件名称')
+        try:
+            stamp = event_time(raw_time)
+        except ValueError as exc:
+            raise ValueError(f'第 {i} 行{exc}') from exc
+        if not ident:
+            old = by_event.get((stamp,name.casefold()))
+        ident = ident or (old['id'] if old else str(uuid4()))
+        if ident in seen:
+            raise ValueError(f'第 {i} 行营销事件重复，请将同一场事件的车型合并到一行')
+        seen.add(ident)
+        previous = old['models'] if old else []
+        models = previous
+        if record['models']:
+            # Keep existing references intact even if their schedule has since changed.
+            existing = {key(display_names.get(m,m)):m for m in previous}
+            picked = {}
+            for part in re.split(r'[、,，;；\r\n]+', record['models']):
+                model = part.strip()
+                if not model:
+                    continue
+                target = key(display_names.get(model,model))
+                if target not in known and target not in existing:
+                    raise ValueError(f'第 {i} 行相关车型「{model}」不在车型与日程中')
+                picked[target] = existing.get(target) or known[target]
+            if picked.keys() != existing.keys():
+                models = list(picked.values())
+        if not models:
+            raise ValueError(f'第 {i} 行请选择相关车型')
+        row = dict(id=ident, time=stamp, name=name, models=models)
+        if row == old:
+            continue
+        by_event[stamp,name.casefold()] = row
+        changes.append(['营销事件', label(old) if old else '', label(row)])
+        if old:
+            old.update(row)
+        else:
+            rows.append(row)
+    return changes
+
+
 def preview(scope, file, data, models, *, display_names=None):
     return preview_rows(scope, import_rows(scope,file), data, models, display_names=display_names)
 
@@ -370,9 +442,10 @@ def preview_rows(scope, incoming, data, models, *, display_names=None):
             data['rivalSeries'] = registered + added
             changes[:0] = [[name,'','新增车系'] for name in added]
     else:
-        data = {**data, scope:deepcopy(data[scope])}
-        rows = data['benefits']
-        changes = merge_benefits(rows, incoming, models, display_names or {})
+        rows = deepcopy(data.get(scope, []))
+        data = {**data, scope:rows}
+        merge = merge_events if scope == 'events' else merge_benefits
+        changes = merge(rows, incoming, models, display_names or {})
     validate(data)
     result = {'rows':rows,'changes':changes}
     if scope == 'rivals' and added:
@@ -459,7 +532,7 @@ def category_preview(base, file, data, models, *, display_names=None):
     book, cached = batch.open_selected(raw, includes)
     with closing(book), closing(cached):
         if not book.sheetnames:
-            raise ValueError('车型资料文件需要车型与日程、竞品车型或购车权益工作表')
+            raise ValueError('车型资料文件需要车型与日程、竞品车型、购车权益或营销事件工作表')
         edits = []
         if any(title not in profile_titles for title in book.sheetnames):
             edits = module_import_edits(base, raw, 'schedule', display_names=display_names)
@@ -468,12 +541,13 @@ def category_preview(base, file, data, models, *, display_names=None):
         stages = next(sheet for sheet in base['sheets'] if sheet['name']==SUMMARY)
         scheduled = {row[0] for row in stages['rows'][1:] if row and row[0]}
         profiles = {}
-        for scope in ('rivals','benefits'):
+        for scope in COLUMNS:
             title = layout(scope)[0]
             if title not in book.sheetnames:
                 continue
-            if not isinstance(models,dict) or not isinstance(models.get(scope),list) or any(
-                    not isinstance(n,str) for n in models[scope]):
+            # Event choices come from the post-import schedule, including newly added models.
+            if scope != 'events' and (not isinstance(models,dict) or not isinstance(models.get(scope),list)
+                                      or any(not isinstance(n,str) for n in models[scope])):
                 raise ValueError('车型列表无效')
             allowed = list(scheduled)
             incoming = sheet_records(scope,book,cached,batch)

@@ -68,7 +68,7 @@ def check(browser):
                     page.locator('#confirm').click()
             book=load_workbook(BytesIO(event.value.path().read_bytes()))
             assert book.active.title=='车型与日程'
-            assert set(book.sheetnames)=={'车型与日程','购车权益','竞品车型'}
+            assert set(book.sheetnames)=={'车型与日程','购车权益','竞品车型','营销事件'}
             return book
 
         def upload(book):
@@ -446,6 +446,103 @@ def check_schedule_roster(browser):
             page.close()
 
 
+def check_marketing_events(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        a, b = '问界 M9 2026款', '智界 RX 2027款'
+        names = [a,b,*(f'其他车型{i}' for i in range(8))]
+        campaign.save(0,[dict(sheet='阶段汇总',row=i,col=1,value=name)
+                         for i,name in enumerate(names,2)], '验收', publish=True)
+        page = browser.new_page(viewport={'width':1440,'height':900})
+        errors = []
+        page.on('pageerror',lambda exc:errors.append(str(exc)))
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        page.locator('[data-view=events]').click()
+        expect(page.locator('#content')).to_contain_text('暂无营销事件')
+        page.locator('#model').select_option(a)
+        page.get_by_role('button',name='新增事件').click()
+        dialog = page.get_by_role('dialog')
+        expect(dialog.get_by_label(a)).to_be_checked()
+        dialog.get_by_label('事件时间').fill('2026-12-14')
+        dialog.get_by_label('时分').fill('19:30')
+        dialog.get_by_label('事件名称').fill('冬季发布会')
+        dialog.get_by_label('搜索相关车型').fill('智界RX')
+        dialog.get_by_label(b).check()
+        page.locator('#confirm').click()
+        grid = page.locator('.event-table')
+        expect(grid.locator('tbody th')).to_have_text('冬季发布会')
+        expect(grid.locator('.rival-tile')).to_have_text([a,b])
+        expect(grid.locator('time')).to_have_text('2026-12-14 19:30')
+        assert grid.locator('time').evaluate('el=>el.getClientRects().length===1')
+        page.locator('#model').select_option('')
+        page.locator('#brand').select_option('问界')
+        page.locator('#year').select_option('2026')
+        expect(grid).to_be_visible()
+        page.locator('#brand').select_option('')
+        page.locator('#year').select_option('2027')
+        expect(grid).to_be_visible()
+        page.locator('#search').fill('其他')
+        expect(grid).to_have_count(0)
+        page.locator('[data-clear]').click()
+        page.locator('#save').click()
+        ready(page)
+        expect(page.locator('#save')).to_be_disabled()
+        assert not read(campaign.connect)['published'].get('events')
+        page.reload()
+        ready(page)
+        page.set_viewport_size({'width':390,'height':844})
+        page.locator('[data-view=events]').click()
+        expect(grid).to_be_visible()
+        assert grid.evaluate('el=>el.scrollWidth<=el.parentElement.clientWidth')
+        grid.get_by_text('编辑').click()
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
+        dialog.get_by_label('时分').fill('')
+        dialog.get_by_label(a).uncheck()
+        dialog.get_by_label(b).uncheck()
+        page.locator('#confirm').click()
+        expect(page.locator('#dialog-error')).to_have_text('请选择相关车型')
+        dialog.get_by_label(b).check()
+        page.locator('#confirm').click()
+        expect(grid.locator('time')).to_have_text('2026-12-14')
+        expect(grid.locator('.rival-tile')).to_have_text(b)
+        grid.get_by_text('移除').click()
+        page.locator('#confirm').click()
+        expect(grid).to_have_count(0)
+        page.locator('#undo').click()
+        expect(grid).to_be_visible()
+        with page.expect_download() as download:
+            page.locator('#export').click()
+            page.locator('#confirm').click()
+        book = load_workbook(BytesIO(download.value.path().read_bytes()))
+        sheet = book['营销事件']
+        assert [cell.value for cell in sheet[2]][:3] == ['2026-12-14','冬季发布会',b]
+        sheet['B2'] = '冬季新品发布会'
+        raw = BytesIO()
+        book.save(raw)
+        book.close()
+        with page.expect_file_chooser() as chooser:
+            page.locator('#import').click()
+        chooser.value.set_files({'name':'车型资料.xlsx','mimeType':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','buffer':raw.getvalue()})
+        expect(dialog).to_contain_text('冬季新品发布会')
+        page.locator('#confirm').click()
+        expect(grid.locator('tbody th')).to_have_text('冬季新品发布会')
+        assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+        page.locator('#publish').click()
+        expect(dialog).to_contain_text('冬季新品发布会')
+        page.locator('#confirm').click()
+        ready(page)
+        published = read(campaign.connect)['published']['events']
+        assert len(published)==1 and published[0]['models']==[b] and published[0]['name']=='冬季新品发布会'
+        page.locator('[data-tab=history]').click()
+        page.locator('[data-history-source=profiles]').first.click()
+        expect(dialog).to_contain_text('相关车型')
+        expect(dialog).to_contain_text('冬季新品发布会')
+        assert not errors, errors
+        page.close()
+
+
 def check_concurrent_benefits(browser):
     with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory) as (url, store, *_):
         lock_fixture(directory, '长续航版')
@@ -629,6 +726,7 @@ if __name__=='__main__':
         check_benefit_matching(browser)
         check_onepage_display(browser)
         check_concurrent_benefits(browser)
+        check_marketing_events(browser)
         check_new_rival_series(browser)
         check_schedule_roster(browser)
         browser.close()

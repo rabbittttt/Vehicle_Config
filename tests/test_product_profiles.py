@@ -11,6 +11,35 @@ from product_profiles import benefit_targets, history_changes, read, save, serie
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_event_revision_conflicts_legacy_draft_and_removal(self):
+        with TemporaryDirectory() as directory:
+            connect = CampaignStore(directory).connect
+            empty = dict(benefits=[], rivals=[])
+            row = dict(id='e', time='2026-12-12 19:30', name='发布会', models=['甲','乙'])
+            initial = dict(empty, events=[row])
+            save(connect, initial, 0, '甲', True)
+            self.assertEqual({change[3] for change in history_changes(connect,1)},
+                             {'事件时间','事件名称','相关车型'})
+            self.assertEqual(save(connect, empty, 1, '旧客户端', False)['draft'],initial)
+            def edited(**fields):
+                return dict(empty, events=[dict(row,**fields)])
+            save(connect,edited(time='2026-12-13'),1,'甲',False)
+            merged = save(connect,edited(name='新品发布会'),1,'乙',False,resolutions={})
+            self.assertEqual(merged['draft'],edited(time='2026-12-13',name='新品发布会'))
+            with self.assertRaises(MergeConflict) as conflict:
+                save(connect,edited(time='2026-12-15'),1,'乙',False,resolutions={})
+            self.assertEqual(conflict.exception.details['conflicts'][0]['field'],'事件时间')
+            removed = save(connect,dict(empty,events=[]),3,'甲',False)
+            self.assertFalse(removed['draft'].get('events'))
+            self.assertEqual(removed['published'],initial)
+            self.assertEqual(next(history_changes(connect,4))[:3],['营销事件','新品发布会','移除'])
+            for fields in [dict(time='2026-02-29'),dict(time='2026-12-12 24:30'),
+                           dict(name=''),dict(models=[]),dict(models=['甲','甲']),dict(models='甲')]:
+                with self.subTest(fields=fields), self.assertRaises(ValueError):
+                    save(connect,edited(**fields),4,'甲',False)
+            with self.assertRaisesRegex(ValueError,'同名营销事件'):
+                save(connect,dict(empty, events=[row,dict(row,id='e2')]),4,'甲',False)
+
     def test_benefit_split_preserves_order_source_and_published_single_target(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)

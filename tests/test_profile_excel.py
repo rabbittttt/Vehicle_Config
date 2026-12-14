@@ -1,4 +1,5 @@
-from datetime import date
+from contextlib import closing
+from datetime import date, datetime
 from io import BytesIO
 from unittest import TestCase
 
@@ -26,6 +27,43 @@ def schedule(*names):
 
 
 class ProfileExcelTests(TestCase):
+    def test_event_template_dates_aliases_export_and_reimport(self):
+        headers = ['事件时间','事件名称','相关车型']
+        aliases = {'车型旧名':'车型 甲'}
+        def read(file, events=None):
+            data = dict(benefits=[],rivals=[],events=events or [])
+            result = category_preview(schedule('车型旧名','乙'), file, data, {'events':[]}, display_names=aliases)
+            return result['profiles']['events']
+        incoming = legacy_file('营销事件',headers,[
+            [datetime(2026,12,12,18,30),'发布会','车型旧名、乙'],
+            [date(2026,12,13),'体验日','乙'],
+            ['2026/1/3 0:00','开售','车型甲']])
+        events = read(incoming)['rows']
+        self.assertEqual([e['time'] for e in events],['2026-12-12 18:30','2026-12-13','2026-01-03 00:00'])
+        self.assertEqual(events[0]['models'],['车型 甲','乙'])
+        self.assertEqual(read(incoming,events)['changes'],[])
+        duplicate = ['2026-12-12 09:00','同一场','乙']
+        with self.assertRaisesRegex(ValueError,'第 3 行营销事件重复'):
+            read(legacy_file('营销事件',headers,[duplicate,duplicate]))
+        row = events[0]
+        exported = workbook('events',[[row['time'],row['name'],'乙、车型 甲',row['id']]])
+        self.assertEqual(read({'raw':exported},events)['changes'],[])
+        with closing(load_workbook(BytesIO(exported))) as book:
+            self.assertTrue(book.active.column_dimensions['D'].hidden)
+            book.active['A2'] = datetime(2026,12,20,0,0)
+            book.active['C2'] = None
+            updated = BytesIO()
+            book.save(updated)
+        result = read({'raw':updated.getvalue()},events)
+        self.assertEqual(result['rows'],[dict(row,time='2026-12-20 00:00'),*events[1:]])
+        self.assertEqual(len(result['changes']),1)
+        for cells, message in [
+            (['2026-12-01','发布会','未知车型'],'第 2 行相关车型'),
+            (['2026-12-01','发布会',''],'第 2 行请选择相关车型'),
+            (['2026-02-30','体验日','乙'],'第 2 行事件时间')]:
+            with self.subTest(cells=cells), self.assertRaisesRegex(ValueError,message):
+                read(legacy_file('营销事件',headers,[cells]),events)
+
     def test_template_one_source_updates_only_its_own_targets_without_ids(self):
         source = '尊界 V800/V680 2026款'
         targets = ['尊界 V680 2026款', '尊界 V800 2026款']

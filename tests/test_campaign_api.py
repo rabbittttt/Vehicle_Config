@@ -104,25 +104,27 @@ class CampaignApiTests(unittest.TestCase):
                 return load_workbook(BytesIO(response.read()))
 
         book = download(template=True)
-        self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益'])
+        self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益','营销事件'])
         self.assertEqual(book.active.max_column,12)
         self.assertNotIn('编号',next(book['购车权益'].values))
         model = '问界 M9 2026款'
         book.active.append([model,'首销','高配'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
         book['购车权益'].append([model,'明补','随车礼包','购车礼','','2026-12-01'])
+        book['营销事件'].append(['2026-12-12 14:30','冬季发布会',model])
         raw = BytesIO()
         book.save(raw)
         book.close()
         empty = {'benefits':[], 'rivals':[]}
         preview_body = dict(revision=0,edits=[],merge=True,name='资料.xlsx',
-                            content=base64.b64encode(raw.getvalue()).decode(), data=empty, models=empty)
+                            content=base64.b64encode(raw.getvalue()).decode(), data=empty, models=dict(empty,events=[]))
         with self.post('profile-import-preview',preview_body) as response:
             result = json.load(response)
         self.assertEqual(self.draft()['revision'],0)
         data = {scope:value['rows'] for scope,value in result['profiles'].items()}
         self.assertEqual([r['name'] for r in data['rivals']],['竞品甲','竞品乙'])
         self.assertEqual(data['benefits'][0]['model'],model)
+        self.assertEqual(data['events'][0]['models'],[model])
         edits = result['edits']
         for source, expected_name in [('editor',model),('draft',None),('published',None)]:
             book = download(source=source,revision=0,edits=edits,campaignRevision=0,profileRevision=0)

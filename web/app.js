@@ -3,14 +3,14 @@ const $ = s => document.querySelector(s);
 const frameAccount = window.vehicleConfigFrameAccount;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sections = {
-  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule','rivals','benefits'],
+  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule',...productProfiles.scopes],
   generation: ['gen_names', 'merge_groups'],
   options: ['battery_rules', 'option_names', 'option_prices'],
   reporting: ['businessTotals', ...Object.keys(campaignEditor.reportMetrics)],
   history: ['history'],
 };
 const viewLabels = {
-  schedule:'车型与日程', benefits:'购车权益', rivals:'竞品车型', ...orderRules.titles,
+  schedule:'车型与日程', benefits:'购车权益', rivals:'竞品车型', events:'营销事件', ...orderRules.titles,
   ...campaignEditor.reportMetrics, businessTotals:campaignEditor.summaryName,
   launchCancellations:'首销期退订进度（仅小订退订）',
 };
@@ -25,7 +25,7 @@ const queries={};
 const searchScope=()=>isProfileView()?view:tab;
 const searchValue=()=>queries[searchScope()] || '';
 const isReportingView=()=>tab==='reporting';
-const isProfileView=()=>view==='benefits' || view==='rivals';
+const isProfileView=()=>tab==='schedule' && view!=='schedule';
 const isCampaignView=()=>view==='schedule' || isReportingView();
 const isRuleView=()=>Object.hasOwn(orderRules.titles,view);
 const activeEditor=()=>isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
@@ -45,7 +45,7 @@ function excelTools(group) {
 const publishGroups = [
   {title:'车型与日程、小订首销填报', editor:campaignEditor},
   {title:'代际规则、电池与选配', editor:orderRules},
-  ...(typeof productProfiles==='undefined'?[]:[{title:'购车权益与竞品车型', editor:productProfiles}]),
+  ...(typeof productProfiles==='undefined'?[]:[{title:'竞品车型、购车权益、营销事件', editor:productProfiles}]),
 ];
 const modelYear=name=>String(name ?? '').match(/(?:19|20)\d{2}(?=\s*款)/)?.[0] || '';
 // Use the same brand order and name matching as the order and forecast reports.
@@ -189,6 +189,7 @@ function allProductNames() {
   const names=campaignEditor.modelNames();
   if (view==='rivals') return productProfiles.filterNames(names);
   if (view==='benefits') return productProfiles.benefitModelNames(names);
+  if (view==='events') return productProfiles.namesFor('events',undefined,names);
   if (isRuleView()) names.push(...orderRules.modelNames());
   return [...new Set(names.map(campaignEditor.displayName))];
 }
@@ -690,7 +691,7 @@ async function previewDemand(workbook) {
 }
 
 $('#benefit-import').onclick=()=>{
-  if (productProfiles.isDirty()) return notice('请先保存购车权益或竞品车型的未保存修改',true);
+  if (productProfiles.isDirty()) return notice('请先保存车型资料草稿',true);
   $('#benefit-file').click();
 };
 $('#benefit-file').onchange=e=>{

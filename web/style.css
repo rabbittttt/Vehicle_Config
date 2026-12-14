@@ -905,6 +905,41 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
   .rival-table :is(th,td) { padding-inline:12px; }
   .rival-cell { margin:0; padding:2px 0; }
 }
+.event-table thead th:first-child, .event-table .operation { width:1%; }
+.event-table time { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.event-table tbody :is(th,td) { padding-block:7px; }
+.event-table tbody th {
+  position:static; width:30%; background:transparent; color:var(--text); border-top:1px solid var(--border);
+  white-space:normal; overflow-wrap:anywhere; font:inherit; font-weight:600;
+}
+.event-time { display:grid; grid-template-columns:minmax(0,1.3fr) minmax(0,1fr); gap:10px; }
+.event-time label, .event-models { min-width:0; }
+.event-models { padding:0; margin:0; border:0; }
+.event-models legend { padding:0 0 8px; font-size:13px; color:var(--muted); }
+.event-models legend::before { content:'*' / ''; color:var(--red); margin-inline:-10px 4px; }
+.event-models output { margin-inline-start:6px; color:var(--blue); }
+.event-models input[type=search] { width:100%; margin-bottom:10px; }
+.event-models .members {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,210px),1fr));
+  max-height:min(35dvh, max(160px, 65dvh - 300px)); overflow:auto; padding:3px;
+}
+.event-models .members label { min-width:0; overflow-wrap:anywhere; }
+.event-models input[type=checkbox] { flex:none; }
+@media (max-width:700px) {
+  .form.event-form { grid-template-columns:minmax(0,1fr); gap:12px; }
+  .event-table, .event-table tbody { display:block; }
+  .event-table thead { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .event-table tbody tr {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; padding:4px 12px 12px;
+    grid-template-areas:"date actions" "name name" "cars cars";
+  }
+  .event-table tbody tr + tr { border-top:1px solid var(--border); }
+  .event-table tbody :is(th,td) { padding:0; border:0; width:auto; }
+  .event-table tbody td:first-child { grid-area:date; color:var(--muted); font-size:var(--type-note); padding-block:8px; }
+  .event-table tbody th { grid-area:name; padding-bottom:6px; }
+  .event-table .event-cars { grid-area:cars; }
+  .event-table .operation { grid-area:actions; min-width:0; }
+}
 .profile-table tbody th {
   position:static; background:transparent; color:var(--text); border-top:1px solid var(--border);
   white-space:normal; overflow-wrap:anywhere;

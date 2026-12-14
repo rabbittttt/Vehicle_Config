@@ -1,6 +1,6 @@
-"""Versioned product benefits and reusable competitor models."""
+"""Versioned benefits, competitor models and marketing events."""
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 import json
@@ -21,7 +21,10 @@ LOCK_WORKBOOK = '鸿蒙智行锁单选配比例分析.xlsx'
 FIELDS = {
     'benefits': ('model', 'version', 'start', 'end', 'details'),
     'rivals': ('name', 'version', 'price'),
+    'events': ('time', 'name', 'models'),
 }
+PROFILE_TITLES = {'benefits':'购车权益', 'rivals':'竞品车型', 'events':'营销事件'}
+EVENT_LABELS = {'time':'事件时间', 'name':'事件名称', 'models':'相关车型'}
 
 MODEL_YEAR = re.compile(r'(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])')
 BRAND = re.compile(r'^(问界|智界|享界|尊界|尚界)\s*(.*)$')
@@ -121,8 +124,21 @@ def benefit_targets(value):
     return (value,) if value else ()
 
 
+def event_time(value):
+    # Keep date-only events distinct from events scheduled for midnight.
+    parts = re.fullmatch(r'(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{2})(?::00)?)?', value)
+    if parts:
+        try:
+            stamp = datetime(*map(int, parts.groups('0')))
+            return stamp.isoformat(' ', timespec='minutes') if parts[4] else stamp.date().isoformat()
+        except ValueError:
+            pass
+    raise ValueError('事件时间请填写有效的日期或日期和时分')
+
+
 def validate(data):
-    if not isinstance(data, dict) or data.keys() - {'rivalSeries','benefitModelMatches'} != FIELDS.keys():
+    if (not isinstance(data, dict) or not EMPTY.keys() <= data.keys()
+            or data.keys() - FIELDS.keys() - {'rivalSeries','benefitModelMatches'}):
         raise ValueError('车型资料格式无效')
     if 'benefitModelMatches' in data:
         matches = data['benefitModelMatches']
@@ -146,7 +162,7 @@ def validate(data):
             raise ValueError('车系列表有重复名称')
         data = {**data, 'rivalSeries': normalized}
     for table, fields in FIELDS.items():
-        rows = data[table]
+        rows = data.get(table, [])
         if not isinstance(rows, list) or len(rows) > 10000:
             raise ValueError('车型资料条数无效')
         ids, names = set(), set()
@@ -156,7 +172,7 @@ def validate(data):
             keys = {'id', *fields}
             if table == 'rivals':
                 keys.add('models')
-            else:
+            elif table == 'benefits':
                 row = normalize_benefit_category(row)
                 keys.update(row.keys() & {'name','category','item'})
                 if 'sourceId' in row or 'sourceModel' in row:
@@ -177,7 +193,23 @@ def validate(data):
             if not row['id'] or row['id'] in ids:
                 raise ValueError('记录编号不能为空或重复')
             ids.add(row['id'])
-            if table == 'benefits':
+            if table == 'events':
+                if not row['name'] or re.search(r'[\x00-\x1f\x7f]', row['name']):
+                    raise ValueError('请填写有效的事件名称')
+                if event_time(row['time']) != row['time']:
+                    raise ValueError('事件时间格式无效')
+                key = (row['time'], row['name'].casefold())
+                if key in names:
+                    raise ValueError('同一时间已有同名营销事件，请编辑已有事件的相关车型')
+                names.add(key)
+                models = row['models']
+                if (not isinstance(models, list) or not models or
+                        any(not isinstance(m, str) or not m or m != m.strip() or len(m) > 256
+                            or re.search(r'[\x00-\x1f\x7f]', m) for m in models)
+                        or len(models) != len({''.join(m.split()).casefold() for m in models})
+                        or len('、'.join(models)) > 32767):
+                    raise ValueError('请选择有效的相关车型，不能重复或超出 Excel 单元格限制')
+            elif table == 'benefits':
                 if 'sourceId' in row and (not row['sourceId'] or not row['sourceModel']):
                     raise ValueError('权益来源编号和车型不能为空')
                 if row.get('category') and row['category'] not in BENEFIT_CATEGORIES:
@@ -276,9 +308,9 @@ def history_changes(connect, ident):
         yield ['竞品车型', series, '移除', '车系', series, None]
     labels = {'model':'适用车型','version':'适用版本','start':'生效日期','end':'结束日期','details':'权益内容','category':'权益分类','item':'权益项目',
               'name':'名称','models':'关联车型','price':'指导价'}
-    for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
-        old = {r['id']:r for r in before[table]}
-        new = {r['id']:r for r in after[table]}
+    for table, title in PROFILE_TITLES.items():
+        old = {r['id']:r for r in before.get(table, [])}
+        new = {r['id']:r for r in after.get(table, [])}
         if table == 'benefits':
             old = {key:normalize_benefit_category(row) for key,row in old.items()}
             new = {key:normalize_benefit_category(row) for key,row in new.items()}
@@ -289,13 +321,14 @@ def history_changes(connect, ident):
             row = b or a
             item = (row['model'] + ' · ' + (row['details'] or row.get('name',''))) if table == 'benefits' else row['name']
             action = '新增' if not a else '移除' if not b else '修改'
-            for field in labels:
+            fields = EVENT_LABELS if table == 'events' else labels
+            for field in fields:
                 left, right = a.get(field), b.get(field)
                 if field == 'version' and table == 'benefits':
                     left = (left or '全部版本') if a else None
                     right = (right or '全部版本') if b else None
                 if left != right and (left or right):
-                    label = '版本' if field == 'version' and table == 'rivals' else labels[field]
+                    label = '版本' if field == 'version' and table == 'rivals' else fields[field]
                     yield [title, item, action, label, left, right]
 
 
@@ -346,7 +379,8 @@ def _merge_draft(base, current, local, resolutions):
                 return remote
         conflicts.append(dict(id=key, profileTable=table, sheet=title, model=row.get('model') or row.get('name'),
                               secondary=(row.get('details') or row.get('name')) if table=='benefits' else '',
-                              field=labels.get(field,field), base=before, current=remote, local=mine))
+                              field=(EVENT_LABELS if table=='events' else labels).get(field,field),
+                              base=before, current=remote, local=mine))
         return remote
 
     result = dict(current)
@@ -370,8 +404,10 @@ def _merge_draft(base, current, local, resolutions):
                 if remote and mine and remote != mine and remote != before:
                     model_choices[before or ident, remote, mine] = selected
         result['benefitModelMatches'] = merged
-    for table, title in [('benefits','购车权益'), ('rivals','竞品车型')]:
-        original, latest, edited = ({r['id']:r for r in data[table]} for data in (base,current,local))
+    for table, title in PROFILE_TITLES.items():
+        if table not in local:
+            continue  # Older clients and benefits-only imports do not edit events.
+        original, latest, edited = ({r['id']:r for r in data.get(table, [])} for data in (base,current,local))
         merged = latest.copy()
         for ident in dict.fromkeys([*original,*edited]):
             before, remote, mine = original.get(ident), latest.get(ident), edited.get(ident)
@@ -433,7 +469,7 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
         data.setdefault('benefitModelMatches', base.get('benefitModelMatches', {}))
         data = _merge_draft(base,current['draft'],data,resolutions)
     # Keep decisions unknown to older editors, but allow explicit removal.
-    for field in ('rivalSeries','benefitModelMatches'):
+    for field in ('rivalSeries','benefitModelMatches','events'):
         if field not in data and current['draft'].get(field):
             data[field] = current['draft'][field]
         elif field in data and not data[field]:
