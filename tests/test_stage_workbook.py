@@ -373,6 +373,8 @@ class CampaignWorkbookTests(unittest.TestCase):
     def test_old_editor_names_only_alias_the_sheet_keys(self):
         edits = [
             {'sheet':'车型汇总','row':2,'col':1,'value':'小订by天'},
+            # Reporting export maps dates to D1 using the scheduled start.
+            {'sheet':'车型汇总','row':2,'col':9,'value':'2026-06-01'},
             {'sheet':'小订by天','model':'小订by天','date':'2026-06-01','value':0},
         ]
         data = apply_edits(empty_workbook(),edits)

@@ -184,7 +184,7 @@ def check_stage_summary(page):
     rate_labels = ['小订转化率', '直接大定占比', '小订后退定占比', '净大定率', '留存大定到锁单率', '大定到锁单率']
     expect(page.locator('.campaign-totals th.summary-rate')).to_have_text(rate_labels)
     cells = page.locator('.campaign-totals td.summary-rate')
-    expect(cells).to_have_text(['37.50%', '25.97%', '3.13%', '46.00%历史值', '75.00%', '38.96%'])
+    expect(cells).to_have_text(['37.50%', '25.97%', '3.13%', '51.95%', '75.00%', '38.96%'])
     expect(cells.locator('input')).to_have_count(0)
     page.locator('#search').fill('37.50%')
     expect(cells).to_have_count(6)
@@ -207,9 +207,8 @@ def check_stage_summary(page):
         expect(rates.get_by_text(rate, exact=True)).to_be_visible()
     expect(rates.locator('input')).to_have_count(0)
     net_rate = rates.locator('div').filter(has=page.get_by_text('净大定率', exact=True))
-    expect(net_rate.locator('output')).to_have_text('46%')
-    expect(net_rate).to_contain_text('历史值，按数量计算 25%')
-    expect(net_rate).to_contain_text('首销期留存大定 40 ÷ 总小订 160')
+    expect(net_rate.locator('output')).to_have_text('51.948052%')
+    expect(net_rate).to_contain_text('首销期留存大定 40 ÷ 总大定 77')
     for rate, formula in [('留存大定到锁单率', '首销期锁单 30 ÷ 首销期留存大定 40'),
                           ('大定到锁单率', '首销期锁单 30 ÷ 总大定 77')]:
         entry = rates.locator('div').filter(has=page.get_by_text(rate, exact=True))
@@ -303,7 +302,7 @@ def check_reporting(page):
     assert '小订进度' in complete and '小订by天' not in complete
     headers, row = complete['阶段汇总']
     result = dict(zip(headers, row))
-    assert '小订待转单' not in result and result['净大定率']==.46
+    assert '小订待转单' not in result and '净大定率' not in result
     curve = complete['小转大进度']
     assert curve[-1][curve[0].index('D1')] == 8
     page.locator('#export').click()
@@ -501,7 +500,7 @@ def check_stage_matrix(browser):
         totals.locator('[data-campaign-action=totals]').click()
         expect(page.get_by_label('总大定', exact=True)).to_have_text('82')
         page.locator('.campaign-rates summary').click()
-        expect(page.get_by_label('净大定率', exact=True)).to_have_text('25%')
+        expect(page.get_by_label('净大定率', exact=True)).to_have_text('48.780488%')
         page.locator('#cancel').click()
         view(page, 'dailyOrders')
         row = report_row(page, '矩阵车型', '标准')
@@ -527,7 +526,7 @@ def check_stage_matrix(browser):
         ready(page)
         expect(page.locator('#save')).to_be_disabled()
         sheets = {sheet['name']: sheet['rows'] for sheet in campaign.get()['sheets']}
-        assert sheets['阶段汇总'][2][26] == .25
+        assert sheets['阶段汇总'][2][26] == 40/82
         observed = {}
         for record in sheets['小订进度']:
             if record[0] == '代际名':

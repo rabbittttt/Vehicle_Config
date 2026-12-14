@@ -245,8 +245,6 @@ const campaignEditor = (() => {
     return `<span class="review-heading">${name}${note}</span>`;
   }
   // Zero-based summary columns: ratio, numerator, denominator.
-  const reviewRates = [[17,16,15],[20,19,18],[22,21,15],[26,25,15],[28,27,25],[29,27,18]];
-  const rateColumns = new Map(reviewRates.map(rate=>[rate[0],rate]));
   // Same order as the reporting export. Only quantities belong in the editing form.
   const summaryColumns = [15,16,17,19,18,20,21,22,25,26,27,28,29];
   const rateFormat = new Intl.NumberFormat('zh-CN',{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2});
@@ -257,11 +255,12 @@ const campaignEditor = (() => {
     return (row,[rate,numerator,denominator],quantity=i=>info.rows[row-1][i])=>{
       const record=info.rows[row-1], address=row+':'+(rate+1);
       const top=quantity(numerator), bottom=quantity(denominator);
-      const independent=historical.has(address) && Number.isFinite(record[rate]);
+      const hasQuantities=Number.isFinite(top) && Number.isFinite(bottom);
+      const independent=historical.has(address) && Number.isFinite(record[rate]) && !(rate===26 && hasQuantities);
       let computed=null;
-      if (Number.isFinite(top) && Number.isFinite(bottom)) {
+      if (hasQuantities) {
         if (bottom>0) computed=top/bottom;
-        else if (bottom===0 && zeroFallback.has(address)) computed=0;
+        else if (bottom===0 && rate!==26 && zeroFallback.has(address)) computed=0;
       }
       const applicable=!noSmallOrders(record) || denominator!==15 || used(record[rate]);
       const value=independent ? record[rate] : applicable ? computed : null;
@@ -341,6 +340,8 @@ const campaignEditor = (() => {
     $('#actions').innerHTML = !readonly && !stages().length ? action('new-stage','新增发布日程') : '';
     const info=sheet(summaryName), labels=info.rows[0].map(fieldLabel);
     const readRate=summaryRateReader(info);
+    const reviewRates=current.summaryRates;
+    const rateColumns = new Map(reviewRates.map(rate=>[rate[0],rate]));
     const matchesRate=row=>reviewRates.some(rate=>rateText(readRate(row,rate).value).includes(query));
     const entries=summaryRows(query,[0,1,...totalColumns],matchesRate).map(({r,row})=>({
       r,row,model:r[0],secondary:r[1] || '',
@@ -420,7 +421,7 @@ const campaignEditor = (() => {
       return input.validity.valid && Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
     }
     function renderRates() {
-      details.querySelector('dl').innerHTML=reviewRates.map(definition=>{
+      details.querySelector('dl').innerHTML=current.summaryRates.map(definition=>{
         const [rate,numerator,denominator]=definition;
         const {top,bottom,computed,independent,value,applicable}=readRate(row,definition,quantity);
         if (!applicable) return '';

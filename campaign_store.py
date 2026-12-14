@@ -12,7 +12,7 @@ from catalog import Conflict, now, read_history_page
 import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
-    DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RATIOS, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook,
     anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
@@ -465,6 +465,7 @@ class CampaignStore:
         return {
             **data,
             'reviewDailyTotals': review_daily_totals(data),
+            'summaryRates': [[rate-1, top-1, bottom-1] for rate,(top,bottom) in RATIOS.items()],
             'available': True,
             'generationDisplayNames': row['display_names'],
             'revision': row['revision'],

@@ -32,6 +32,24 @@ def review(data,col):
 
 
 class BackfillTests(unittest.TestCase):
+    def test_rates_follow_their_business_totals_and_repair_old_net_rate(self):
+        data = apply_edits(empty_workbook(),schedule()+[
+            dict(header_edit(col,value),adminTotal=True)
+            for col,value in [(16,200),(17,60),(19,100),(20,40),(22,10)]
+        ]+[header_edit(26,40),header_edit(28,30)])
+        summary = sheet(data,SUMMARY)
+        summary['rows'][1][26] = .2
+        summary['literalCells'].append('2:27')
+        refreshed = backfill_totals(data)
+        self.assertNotIn('2:27',sheet(refreshed,SUMMARY)['literalCells'])
+        def rates(book):
+            return [review(book,col) for col in (18,21,23,27,29,30)]
+        self.assertEqual(rates(refreshed),[.3,.4,.05,.4,.75,.3])
+        adjusted = apply_edits(refreshed,[dict(header_edit(19,80),adminTotal=True)])
+        self.assertEqual(rates(adjusted),[.3,.5,.05,.5,.75,.375])
+        empty = apply_edits(adjusted,[dict(header_edit(19,0),adminTotal=True)])
+        self.assertEqual(rates(empty),[.3,None,.05,None,.75,None])
+
     def test_admin_totals_survive_refresh_and_keep_daily_evidence(self):
         initial = apply_edits(empty_workbook(), schedule()+[
             observation('小转大进度',1,2), observation('小转大进度',2,3)])

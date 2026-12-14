@@ -37,7 +37,7 @@ PROGRESS_SHEETS = ('小订期退订进度', CONVERTED, DIRECT, '首销期退订�
 DATE_FIELDS = {'留资', '小订开始日期', '小订结束日期', '开始大定日期', '首销结束日期'}
 PREORDER_DATES = ('小订开始日期', '小订结束日期')
 NO_PREORDER = 'NA'
-RATIOS = {18:(17,16), 21:(20,19), 23:(22,16), 27:(26,16), 29:(28,26), 30:(28,19)}
+RATIOS = {18:(17,16), 21:(20,19), 23:(22,16), 27:(26,19), 29:(28,26), 30:(28,19)}
 SUMMARY_INPUTS = {13:(9,10), 14:(11,12), **RATIOS}
 COMPUTED = sorted(SUMMARY_INPUTS)
 RATE_FIELDS = {'小订转化率', '直接大定占比', '小订后退定占比', '净大定率',
@@ -1003,7 +1003,7 @@ def _calculated_summary_value(row, col, *, zero_fallback=False):
     amount,total = values
     if total:
         return amount/total
-    return 0 if zero_fallback else None
+    return 0 if zero_fallback and col != 27 else None
 
 
 def _summary_calculate(sheet, n, changed):
@@ -1317,6 +1317,18 @@ def _reconcile_totals(sheets, previous=None):
                 _put(row,col-1,after.get(col))
                 changed.add(col)
         _summary_calculate(summary,n,changed)
+    # Older drafts used preorder volume as the denominator. Refresh even without an edit.
+    historical_rates = set(summary['literalCells'])
+    for n,row in enumerate(summary['rows'][1:],2):
+        address = f'{n}:27'
+        if address in historical_rates:
+            if any(_get(row,col-1) is None for col in RATIOS[27]):
+                continue
+            historical_rates.remove(address)
+        rate = _calculated_summary_value(row,27)
+        if _get(row,26) != rate:
+            _put(row,26,rate)
+    summary['literalCells'] = [cell for cell in summary['literalCells'] if cell in historical_rates]
     if historical_reports:
         summary['reportedTotals'] = sorted(historical_reports)
     else:
