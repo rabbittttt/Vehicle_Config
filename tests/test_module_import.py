@@ -54,22 +54,26 @@ class ModuleImportTests(unittest.TestCase):
         ]
         self.data = apply_edits(empty_workbook(), edits)
 
-    def test_off_schedule_dates_export_losslessly_and_reimport_as_read_only(self):
-        selection = {'scope':'reporting','sheets':[DAILY]}
+    def test_reporting_export_round_trips_writable_columns_only(self):
+        selection = {'scope':'reporting','sheets':[SUMMARY,DAILY]}
         raw = export_workbook(self.data,selection)
-        with BytesIO(raw) as stream:
-            book = load_workbook(stream)
-            sheet = book['小订进度']
-            column = next(cell.column for cell in sheet[1] if cell.value=='只读日期 2026-11-01')
-            cell = sheet.cell(3,column)
-            self.assertEqual(cell.value,12)
-            cell.value = 10
-            output = BytesIO()
-            book.save(output)
-            book.close()
+        book = load_workbook(BytesIO(raw))
+        self.addCleanup(book.close)
+        self.assertEqual(next(book[SUMMARY].values),('代际名','二级代际名','首销期留存大定','首销期锁单'))
+        self.assertEqual(list(book[SUMMARY].values)[1],('测试车型','一期',28,None))
+        self.assertTrue(all(cell.value.startswith('D') for cell in book[DAILY][1][2:]))
+        self.assertEqual(book[DAILY].max_row,2)
+        self.assertEqual(book[DAILY]['C2'].value,8)
         self.assertEqual(module_import_edits(self.data,raw,'reporting'),[])
+        changed = change_export(self.data,selection,[(SUMMARY,'C2',0),(SUMMARY,'D2',5)])
+        self.assert_import_matches_edits(changed,'reporting',[summary_cell(2,26,0),summary_cell(2,28,5)])
+
+    def test_old_read_only_dates_can_only_be_reimported_unchanged(self):
+        def old_file(value):
+            return quantity_workbook({DAILY:[['代际名','二级代际名','只读日期 2026-11-01'],['测试车型','二期',value]]})
+        self.assertEqual(module_import_edits(self.data,old_file(12),'reporting'),[])
         with self.assertRaisesRegex(ValueError,'只读日期'):
-            module_import_edits(self.data,output.getvalue(),'reporting')
+            module_import_edits(self.data,old_file(10),'reporting')
 
     def assert_import_matches_edits(self, raw, scope, expected_edits):
         edits = module_import_edits(self.data, raw, scope)

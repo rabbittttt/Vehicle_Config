@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from openpyxl import Workbook, load_workbook
 from pathlib import Path
 from server import make_server
-from stage_workbook import DAILY, PROGRESS_SHEETS, REPORT_COLUMN_ORDER, REPORT_LABELS, SUMMARY, SUMMARY_FIELDS
+from stage_workbook import DAILY, PROGRESS_SHEETS, SUMMARY, SUMMARY_FIELDS
 
 
 def stage_field(row, col, value):
@@ -324,6 +324,7 @@ class CampaignApiTests(unittest.TestCase):
 
     def test_publish_versions_and_custom_export_without_excel_source(self):
         edits = [{'sheet':'阶段汇总','row':2,'col':1,'value':'测试车型'},
+                 {'sheet':'阶段汇总','row':2,'col':9,'value':'2026-11-25'},
                  {'sheet':'小订进度','model':'测试车型','date':'2026-11-25','value':0},
                  {'sheet':'小订进度','model':'测试车型','date':'2026-11-26','value':12},
                  {'sheet':'小转大进度','model':'测试车型','day':1,'value':0},

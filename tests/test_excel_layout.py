@@ -58,6 +58,7 @@ class ExcelLayoutTests(TestCase):
                             self.assertTrue(cell.font.bold)
                 if '小订进度' in blank:
                     self.assertIn('D90', next(blank['小订进度'].values))
-                    self.assertIn('只读日期 2026-01-01', next(filled['小订进度'].values))
+                    for sheet in blank:
+                        self.assertEqual(next(sheet.values), next(filled[sheet.title].values))
                 if '购车权益' in blank:
                     self.assertIn('B2', blank['购车权益'].data_validations.dataValidation[0])

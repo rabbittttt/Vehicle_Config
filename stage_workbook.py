@@ -1057,8 +1057,6 @@ BACKFILLED = {16, 17, 19, 20}
 REPORT_INPUTS = {26, 28}
 ORDER_CANCEL_TOTAL = 22
 REVIEW_COLUMNS = BACKFILLED | REPORT_INPUTS | {ORDER_CANCEL_TOTAL}
-REPORT_LABELS = {17:'总小转大', 20:'总直接大定', 19:'总大定', ORDER_CANCEL_TOTAL:'小订及首销期退订总数'}
-REPORT_COLUMN_ORDER = (1, 2, 16, 17, 18, 20, 19, 21, 22, 23, 26, 27, 28, 29, 30)
 PREORDER_TOTAL_COLUMNS = {16,17,22}
 
 
@@ -1661,23 +1659,17 @@ def reporting_workbook(data, selection, template=False):
             continue
         ws = book.create_sheet(name)
         if name == SUMMARY:
-            cols = [c-1 for c in REPORT_COLUMN_ORDER if not template or c in (1,2) or c in REPORT_INPUTS]
-            labels = {**REPORT_LABELS,26:'首销期留存大定'} if template else REPORT_LABELS
-            ws.append([labels.get(i+1, SUMMARY_FIELDS[i]) for i in cols])
-            for j, col in enumerate(cols, 1):
-                if col+1 in RATIOS:
-                    ws.column_dimensions[get_column_letter(j)].number_format = '0.00%'
+            cols = (1, 2, *sorted(REPORT_INPUTS))
+            ws.append(['首销期留存大定' if col==26 else SUMMARY_FIELDS[col-1] for col in cols])
             row_number = 1
             for row in (() if template else summary):
                 if _get(row,0) and (not models or models.intersection(_key(row,1))):
                     row_number += 1
-                    ws.append([_get(row,i) for i in cols])
-                    for j,col in enumerate(cols,1):
+                    ws.append([_get(row,col-1) for col in cols])
+                    for j in range(1,len(cols)+1):
                         cell = ws.cell(row_number,j)
                         if isinstance(cell.value,str):
                             cell.data_type = 's'
-                        elif col+1 in RATIOS:
-                            cell.number_format = '0.00%'
             remaining -= ws.max_row*len(cols)
         else:
             records = {}
@@ -1698,7 +1690,9 @@ def reporting_workbook(data, selection, template=False):
                                 continue
                             anchor = starts.get(key)
                             offset = (date.fromisoformat(axis)-date.fromisoformat(anchor)).days+1 if _is_date(anchor) else 0
-                            day = offset if 1<=offset<=MAX_COLUMNS-20 else REFERENCE_DATE+axis
+                            if not 1<=offset<=MAX_COLUMNS-20:
+                                continue
+                            day = offset
                         else:
                             day = int(axis[1:])
                         if day in values:
@@ -1706,13 +1700,12 @@ def reporting_workbook(data, selection, template=False):
                                 continue
                             raise ValueError(f'{key[0]} {key[1]} 在「{ws.title}」存在重复的 D{day}')
                         values[day] = value
-                        if not template or isinstance(day,int):
-                            days.add(day)
-            axis = sorted(day for day in days if isinstance(day,int)) + sorted(day for day in days if isinstance(day,str))
+                        days.add(day)
+            axis = sorted(days)
             remaining -= (sum(bool(values) for values in records.values())+1)*(2+len(axis))
             if remaining < 0 or len(axis)+2 > MAX_COLUMNS:
                 raise ValueError('导出范围过大，请缩小车型或日期范围')
-            ws.append([PRIMARY,SECONDARY,*(f'D{day}' if isinstance(day,int) else day for day in axis)])
+            ws.append([PRIMARY,SECONDARY,*(f'D{day}' for day in axis)])
             row_number = 1
             for key,values in records.items():
                 if values:
