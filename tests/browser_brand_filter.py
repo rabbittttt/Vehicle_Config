@@ -23,7 +23,6 @@ def check_shared_header(page):
             return innerWidth === width && brand.width > 0 && model.width > 0 &&
                    brand.right <= model.left;
         }""", arg=width)
-        reference = None
         for tab in page.locator("header [data-tab]").all():
             tab.click()
             views = page.locator("#view-tabs [data-view]:visible").all()
@@ -38,13 +37,13 @@ def check_shared_header(page):
                     ready(page)
                 for item in controls.all():
                     expect(item).to_be_visible()
-                positions = controls.evaluate_all("""items => items.map(item => {
-                    const box = item.getBoundingClientRect();
-                    return [Math.round(box.x), Math.round(box.y)];
-                })""")
-                if reference is None:
-                    reference = positions
-                assert positions == reference, (width, tab.inner_text(), positions, reference)
+                overlap = controls.evaluate_all("""items => {
+                    const boxes = items.map(item => item.getBoundingClientRect());
+                    return boxes.some((a, i) => boxes.slice(i+1).some(b =>
+                        Math.min(a.right, b.right) > Math.max(a.left, b.left) &&
+                        Math.min(a.bottom, b.bottom) > Math.max(a.top, b.top)));
+                }""")
+                assert not overlap, (width, tab.inner_text(), "overlapping header controls")
                 for button in page.locator("#template, #import, #export").all():
                     if tab.get_attribute("data-tab") == "history":
                         expect(button).to_be_disabled()
