@@ -25,12 +25,12 @@ class BenefitSyncTests(unittest.TestCase):
         self.directory = Path(temp.name)/'shared'/'权益'
         self.connect = CampaignStore(Path(temp.name)/'database'/'vehicle-config').connect
 
-    def file(self, name, details, *, year=2026, month=12, day=1, item='选配金'):
+    def file(self, name, details, *, year=2026, month=12, day=1, item='选配金', version='All'):
         path = self.source/name
         book = Workbook()
         sheet = book.active
         for row in [('车型',None,'M9'), ('品牌',None,'问界'), ('代际名',None,'M9 2026款'),
-                    ('版本',None,'All'), ('明补',item,details)]:
+                    ('版本',None,version), ('明补',item,details)]:
             sheet.append(row)
         book.save(path)
         book.close()
@@ -124,6 +124,37 @@ class BenefitSyncTests(unittest.TestCase):
         self.assertEqual(len(state['draft']['benefits']), 2)
         self.assertIn(dict(edited, details='终版'), state['draft']['benefits'])
         self.assertEqual(state['published'], confirmed)
+
+    def test_confirmed_versions_reused_by_generation_preserve_overrides_and_source(self):
+        name='权益一页纸 12.1-1.4.xlsx'
+        raw='Max/Max+/Ultra'
+        selected=['后驱 Max','四驱 Max+','四驱 Ultra']
+        state=self.upload(self.file(name,'初版',version=raw))['state']
+        original,=state['draft']['benefits']
+        first,second=original['model'],'问界 M9 Ultimate 2026款'
+        linked=dict(original,sourceId=original['id'],sourceModel=first,sourceVersion=raw)
+        data=dict(rivals=[],benefits=[dict(linked,version=selected),
+                  dict(linked,id='next',model=second,version='专属版')],
+                  benefitModelMatches={first:[first,second]},
+                  benefitVersionMatches={first:{raw:selected},second:{raw:'专属版'}})
+        saved=save(self.connect,data,state['revision'],'甲',True)
+        saved['draft']['benefits'][0]['version']='本期手工核定'
+        save(self.connect,saved['draft'],saved['revision'],'乙',False)
+        revised=self.upload(self.file(name,'修订版',day=2,version=raw))['state']
+        self.assertEqual([(r['version'],r['details']) for r in revised['draft']['benefits']],
+                         [('本期手工核定','修订版'),('专属版','修订版')])
+        path=self.file('权益一页纸 1.5-2.3.xlsx','新周期',year=2027,month=1,version=raw)
+        latest=self.upload(path)['state']
+        self.assertEqual(self.upload(path)['state'],latest)
+        self.assertEqual(latest['published'],data)
+        new=[r for r in latest['draft']['benefits'] if r['details']=='新周期']
+        self.assertEqual([(r['model'],r['version'],r['sourceVersion']) for r in new],
+                         [(first,selected,raw),(second,'专属版',raw)])
+        with closing(self.connect()) as db:
+            for stored, in db.execute('SELECT data FROM benefit_import_periods'):
+                source,=json.loads(stored)
+                self.assertEqual(source['version'],raw)
+                self.assertNotIn('sourceVersion',source)
 
     def test_large_workbook_imports_once_even_with_large_embedded_parts(self):
         path = self.file('权益一页纸 2026.12.1-2027.1.4.xlsx', '跨年购车礼')

@@ -103,17 +103,38 @@ def _model(brand, series, generation):
     return ' '.join(filter(None, (brand, generation)))
 
 
-def _version(radar, version, generation):
-    # Repeated generation names are descriptive. Other radar/trim headings
-    # distinguish columns even when the 版本 cell reads "All".
-    labels = []
-    for part in (radar, version):
+def _column_scope(meta):
+    """Both lower header rows can refine the generation or restrict the version."""
+    brand, series, generation = (meta.get(k, '') for k in ('品牌','车型','代际名'))
+    def key(value):
+        return _compact(unicodedata.normalize('NFKC',value)).casefold()
+
+    base = _model(brand, series, generation) if generation not in EMPTY else ''
+    names, labels = {}, {}
+    for field in ('主激光雷达', '版本'):
+        part = meta.get(field, '')
         part = ' '.join(part.split())
-        if (part in EMPTY or part.casefold() in {'all', '全部', '全系', '全部版本'}
-                or _compact(part) == _compact(generation) or part in labels):
+        token = key(part)
+        if part in EMPTY or token in {'all','全部','全系','全部版本',key(generation),key(base)}:
             continue
-        labels.append(part)
-    return ' · '.join(labels)
+        # A radar code like D3P is a version constraint even when the trim reads All.
+        stem = token.removeprefix(key(brand))
+        has_year = re.search(r'(?:19|20)\d{2}年?款',stem)
+        has_model = re.match(r'(?:全新|焕新|新)?(?:[a-z]+\d+|rx)',stem)
+        same_series = series and stem.startswith(key(series)) and stem != key(series)
+        if has_model and (has_year or same_series) and not re.fullmatch(r'd\d+[a-z]+',stem):
+            name = _model(brand,'',part)
+            names.setdefault(key(name),name)
+        else:
+            labels.setdefault(token,part)
+    if not names and not base:
+        raise ValueError('缺少代际名')
+    model = ' / '.join(names.values()) or base
+    # Keep different source names separate until the operator confirms the target.
+    result = dict(model=model, version=' · '.join(labels.values()))
+    if names:
+        result['baseModel'] = base or _model(brand,'',series or model)
+    return result
 
 
 def _worksheet(sheet, cached, batch):
@@ -218,7 +239,7 @@ def _parse_sheet(sheet, cached, batch, filename, reference_date):
         meta = {field:values.get((r, col), '') for field,r in header.items()}
         location = f'{sheet.title} 第 {get_column_letter(col)} 列'
         try:
-            model = _model(meta.get('品牌',''), meta.get('车型',''), meta['代际名'])
+            scope = _column_scope(meta)
             raw_period = meta.get('活动周期', '')
             if raw_period not in EMPTY:
                 period = _period(raw_period, file_anchor)
@@ -230,13 +251,12 @@ def _parse_sheet(sheet, cached, batch, filename, reference_date):
                 raise ValueError('表内与文件名均缺少有效的活动周期')
         except ValueError as exc:
             raise ValueError(f'{location}：{exc}') from exc
-        version = _version(meta.get('主激光雷达',''), meta.get('版本',''), meta['代际名'])
         for r, category, details in entries:
             item = values.get((r, item_col), '')
             coordinate = f'{sheet.title}!{get_column_letter(col)}{r}'
             if item in EMPTY:
                 raise ValueError(f'{sheet.title}!{get_column_letter(item_col)}{r} 缺少权益项目')
-            result.append((coordinate, dict(model=model, version=version, start=period[0], end=period[1],
+            result.append((coordinate, dict(**scope, start=period[0], end=period[1],
                                             category=category, item=item, details=details)))
     return result
 

@@ -42,6 +42,7 @@ def _periods(rows):
 def _mapped_rows(source, draft):
     """Project both sides of an import diff using identical per-generation IDs."""
     matches = draft.get('benefitModelMatches', {})
+    version_matches = draft.get('benefitVersionMatches', {})
     existing = {(row.get('sourceId', row['id']), row['model']):row for row in draft['benefits']}
     used_ids = {row['id'] for row in draft['benefits']}
     projected = []
@@ -61,6 +62,11 @@ def _mapped_rows(source, draft):
                 item['id'] = 'onepage-copy-' + hashlib.sha256(_json([ident,target]).encode()).hexdigest()
             if (prior and 'sourceId' in prior) or (not prior and (len(targets)>1 or target!=name)):
                 item.update(sourceId=ident, sourceModel=name)
+            raw = row['version']
+            if isinstance(raw, str) and raw:
+                selected = version_matches.get(target,{}).get(raw)
+                if selected or (prior and prior.get('sourceVersion')==raw):
+                    item.update(sourceVersion=raw, version=selected or raw)
             projected.append(item)
     return projected
 

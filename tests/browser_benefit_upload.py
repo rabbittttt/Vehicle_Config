@@ -9,7 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
-from product_profiles import read
+from product_profiles import LOCK_WORKBOOK, read
 
 
 SOURCE = '尊界 V800/V680 2026款'
@@ -203,6 +203,124 @@ def check_upload(browser, directory, width):
         viewer.close()
 
 
+def check_version_matching(browser, directory, width):
+    root = Path(directory)
+    report = Workbook()
+    models = ['智界 S7 2026款', '问界 M9 2026款', '问界 M9 Ultimate 2026款']
+    trims = ['后驱 Max', '四驱 Max+', '四驱 Ultra']
+    report.remove(report.active)
+    for name in models:
+        sheet = report.create_sheet(name+'by月')
+        sheet.append(['指标','统计类型','分类'])
+        for version in (trims if name!=models[1] else ['其他车型版本']):
+            sheet.append(['版本','数量',version])
+    report.save(root/LOCK_WORKBOOK)
+    report.close()
+    selected = root/'权益一页纸 2026.12.1-2027.1.4.xlsx'
+    book = Workbook()
+    sheet = book.active
+    for i, heading in enumerate(('品牌','车型','代际名','主激光雷达','版本'),2):
+        sheet[f'B{i}'] = heading
+        sheet.merge_cells(f'B{i}:C{i}')
+    for i, text in enumerate(('智界','S7','新S7 2026款'),2):
+        sheet[f'U{i}'] = text
+        sheet.merge_cells(f'U{i}:V{i}')
+    sheet['U5'], sheet['U6'], sheet['V5'], sheet['V6'] = 'D3P', 'Max/Max+/Ultra', 'D5M', 'All'
+    for i, text in enumerate(('问界','M9','M9 2026款','Max+','M9 Ultimate 2026款'),2):
+        sheet[f'W{i}'] = text
+    sheet['B9'], sheet['C9'] = '明补','选配金'
+    sheet.merge_cells('B9:B13')
+    sheet['U9'], sheet['V9'], sheet['W9'] = '测试组合版','测试雷达版','测试专属版'
+    book.save(selected)
+    book.close()
+    with patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory) as (url,store,*_):
+        campaign = CampaignStore(store.root)
+        campaign.save(0,[dict(sheet='阶段汇总',row=i,col=1,value=name) for i,name in enumerate(models,2)],
+                      '验收',publish=True)
+        page = browser.new_page(viewport={'width':width,'height':844})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        choose_file(page,selected)
+        confirm = page.locator('#confirm')
+        confirm.click()
+        ready(page)
+        dialog = page.locator('#dialog')
+        expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+        for name in (models[0],models[2]):
+            expect(dialog.get_by_role('checkbox',name=name,exact=True)).to_be_checked()
+        expect(dialog).to_contain_text('表头代际名 · '+models[1])
+        confirm.click()
+        ready(page)
+        expect(page.locator('#dialog-title')).to_have_text('确认购车权益版本匹配')
+        raw = 'D3P · Max/Max+/Ultra'
+        first = dialog.get_by_role('group', name=models[0]+' '+raw, exact=True)
+        for trim in trims:
+            expect(first.get_by_role('checkbox', name=trim,exact=True)).to_be_checked()
+        radar = dialog.get_by_role('group', name=models[0]+' D5M',exact=True)
+        expect(radar.get_by_role('checkbox', name='保留原名')).to_be_checked()
+        plus = dialog.get_by_role('group', name=models[2]+' Max+',exact=True)
+        expect(plus.get_by_role('checkbox', name=trims[1],exact=True)).to_be_checked()
+        expect(plus.locator('input:checked')).to_have_count(1)
+        expect(plus).not_to_contain_text('其他车型版本')
+        expect(confirm).to_be_in_viewport()
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth')
+        page.locator('#cancel').click()
+        expect(dialog).to_be_hidden()
+        assert 'benefitVersionMatches' not in read(campaign.connect)['draft']
+        page.locator('[data-profile-action=match-versions]').click()
+        ready(page)
+        first.get_by_role('checkbox',name='保留原名').check()
+        expect(first.locator('input:checked')).to_have_count(1)
+        for trim in trims:
+            first.get_by_role('checkbox', name=trim,exact=True).check()
+        confirm.click()
+        ready(page)
+        expect(dialog).to_be_hidden()
+        page.locator('#save').click()
+        ready(page)
+        saved = read(campaign.connect)
+        assert not saved['published']['benefits']
+        by_item = {r['details']:r for r in saved['draft']['benefits']}
+        assert by_item['测试组合版']['version']==trims
+        assert by_item['测试组合版']['sourceVersion']==raw
+        assert by_item['测试雷达版']['version']=='D5M'
+        assert by_item['测试专属版']['version']==trims[1]
+        assert by_item['测试专属版']['model']==models[2]
+        page.reload()
+        ready(page)
+        page.locator('[data-view=benefits]').click()
+        ready(page)
+        expect(dialog).to_be_hidden()
+        page.locator('#publish').click()
+        ready(page)
+        expect(dialog).to_contain_text(raw+' → '+'、'.join(trims))
+        confirm.click()
+        ready(page)
+        assert read(campaign.connect)['published']==saved['draft']
+        # The next workbook uses the same names across periods and must reuse both decisions.
+        next_file = root/'权益一页纸 2027.1.5-2.3.xlsx'
+        next_file.write_bytes(selected.read_bytes())
+        choose_file(page,next_file)
+        confirm.click()
+        ready(page)
+        expect(dialog).to_be_hidden()
+        current = read(campaign.connect)
+        assert len(current['draft']['benefits'])==6
+        assert current['published']==saved['draft']
+        # A removed candidate must not silently carry forward or alter the saved scope.
+        report[models[0]+'by月']['C4']='后驱 Pro'
+        report.save(root/LOCK_WORKBOOK)
+        page.locator('#reload').click()
+        ready(page)
+        expect(page.locator('#dialog-title')).to_have_text('确认购车权益版本匹配')
+        expect(dialog).to_contain_text('清单已移除 · 四驱 Ultra')
+        expect(dialog.get_by_role('checkbox',name='四驱 Ultra',exact=True)).to_have_count(0)
+        page.locator('#cancel').click()
+        assert read(campaign.connect)==current
+        page.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='msedge')
@@ -210,5 +328,8 @@ if __name__ == '__main__':
             with TemporaryDirectory() as directory, patch.dict(
                     os.environ, SHARED_DATA_ROOT=str(Path(directory) / 'shared')):
                 check_upload(browser, directory, width)
+            with TemporaryDirectory() as directory, patch.dict(
+                    os.environ, SHARED_DATA_ROOT=str(Path(directory) / 'shared')):
+                check_version_matching(browser, directory, width)
         browser.close()
     print('One-page benefits upload, archive, draft, matching and readonly checks passed.')

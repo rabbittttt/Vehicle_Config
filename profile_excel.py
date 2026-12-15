@@ -38,9 +38,10 @@ BENEFIT_LABELS = {**dict(zip(BENEFIT_FIELDS, COLUMNS['benefits'][1])), 'name':'æ
 
 
 def benefit_export_row(row):
-    if isinstance(row, dict) and {'sourceId', 'sourceModel'} <= row.keys():
+    metadata = {'sourceId','sourceModel','sourceVersion','baseModel'}
+    if isinstance(row, dict) and metadata.intersection(row):
         # The exported ID identifies this target's row, not the entire source group.
-        row = {k:v for k,v in row.items() if k not in ('sourceId','sourceModel')}
+        row = {k:v for k,v in row.items() if k not in metadata}
         row.setdefault('category', '')
         if isinstance(row.get('version'), list) and all(isinstance(v, str) for v in row['version']):
             row['version'] = '\n'.join(row['version'])

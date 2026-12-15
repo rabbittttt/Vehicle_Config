@@ -162,10 +162,12 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,runtime_info(root,path_sources or {}))
                 if path=='/api/profiles/state':
                     return self.send(200,product_profiles.read(campaigns.connect))
-                if path=='/api/profiles/benefit-versions':
+                if path in ('/api/profiles/benefit-versions','/api/profiles/benefit-version-catalog'):
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
                     source = lock_workbook_path(root)
                     try:
+                        if path.endswith('/benefit-version-catalog'):
+                            return self.send(200,{'catalog':product_profiles.benefit_version_catalog(source)})
                         versions = product_profiles.benefit_versions(source, model)
                     except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
                         print(f'购车权益版本来源 {source}: {exc}',file=sys.stderr)

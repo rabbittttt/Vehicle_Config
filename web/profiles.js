@@ -60,7 +60,8 @@ const productProfiles = (() => {
       const previous=data.benefitModelMatches?.[name];
       if (!includeAll) {
         const targets=targetNames(previous || name);
-        if (previous===name || targets.every(t=>exact.has(modelKey(campaignEditor.displayName(t))))) continue;
+        const needsConfirmation=row.baseModel && !previous;
+        if (previous===name || (!needsConfirmation && targets.every(t=>exact.has(modelKey(campaignEditor.displayName(t)))))) continue;
       }
       if (!groups.has(name)) groups.set(name,new Set());
       groups.get(name).add(row.sourceId || row.id);
@@ -89,7 +90,13 @@ const productProfiles = (() => {
         // Preserve edits on each surviving generation. A new target gets a
         // separate row; the first match of an unassigned row inherits its ID.
         const id=prior?.id || (i===0 && !targets.some(t=>byName.has(t)) ? first.id : newId());
-        benefits.push({...(prior || first),id,model:target,sourceId,sourceModel});
+        const copy={...(prior || first),id,model:target,sourceId,sourceModel};
+        const raw=onepageVersion(first);
+        if (!prior && raw) {
+          copy.sourceVersion=raw;
+          copy.version=versionDecision(data,target,raw) ?? raw;
+        }
+        benefits.push(copy);
       }
     }
     if (benefits.length>10000) throw Error('匹配后的购车权益超过 10000 条');
@@ -106,12 +113,19 @@ const productProfiles = (() => {
     }
     const canonical=name=>names.get(modelKey(campaignEditor.displayName(name)));
     const targets=[...names.values()].map(name=>({name,parts:matchParts(name)}));
+    const bases=new Map(data.benefits.filter(r=>r.baseModel).map(r=>[sourceOf(r),r.baseModel]));
     const groups=rows.map(([source,count],i)=>{
       const parts=matchParts(campaignEditor.displayName(source));
-      const ranked=targets.map(t=>({name:t.name,score:matchScore(parts,t.parts)}))
-        .sort((a,b)=>b.score-a.score);
+      const base=canonical(bases.get(source) || '');
+      const ranked=targets.map(t=>{
+        let score=matchScore(parts,t.parts);
+        // M9 Ultimate 2026款 先行者 is closer to M9 Ultimate than to the parent M9.
+        if (base && score===3 && t.name!==base && t.parts.parts!==t.parts.codes.join('&')
+            && parts.parts.startsWith(t.parts.parts)) score=3.5;
+        return {name:t.name,score};
+      }).sort((a,b)=>b.score-a.score);
       const best=ranked[0];
-      const suggested=best?.score>=3 && best.score!==ranked[1]?.score ? best.name : '';
+      const suggested=best?.score>=(bases.has(source)?3.5:3) && best.score!==ranked[1]?.score ? best.name : '';
       const previous=targetNames(data.benefitModelMatches?.[source]);
       const selected=new Set(previous.length ? previous.map(canonical).filter(Boolean) : [canonical(source) || suggested].filter(Boolean));
       const check=(value,label,checked)=>`<label><input name="match-${i}" type="checkbox" value="${esc(value)}" ${checked?'checked':''}>${esc(label)}</label>`;
@@ -119,11 +133,12 @@ const productProfiles = (() => {
       if (!canonical(source)) primary.push(check('','保留原名',!selected.size));
       for (const t of ranked) {
         const checked=selected.has(t.name);
-        (checked || t.score ? primary : others).push(check(t.name,t.name,checked));
+        (checked || t.score || base===t.name ? primary : others).push(check(t.name,t.name,checked));
       }
       const extra=others.length?`<details ${!primary.length?'open':''}><summary>其他代际（${others.length}）</summary>${others.join('')}</details>`:'';
       return `<div class="benefit-match-row">
-        <div><span class="muted">权益原名 · ${count} 条</span><strong>${esc(source)}</strong></div>
+        <div><span class="muted">权益原名 · ${count} 条</span><strong>${esc(source)}</strong>
+          ${bases.has(source)?`<small>表头代际名 · ${esc(bases.get(source))}</small>`:''}</div>
         <fieldset aria-label="${esc(source)} 对应代际"><legend>车型与日程 · 可多选</legend>${primary.join('')}${extra}</fieldset></div>`;
     });
     modal('确认购车权益车型匹配',`<form class="benefit-matches">${groups.join('')}</form>`,async values=>{
@@ -134,7 +149,7 @@ const productProfiles = (() => {
         const previous=targetNames(data.benefitModelMatches?.[source]);
         const selected=picked.map(name=>name || source);
         const ordered=[...previous.filter(t=>selected.includes(t)),...selected.filter(t=>!previous.includes(t))];
-        if (same(ordered,previous) || (!previous.length && selected.length===1 && selected[0]===canonical(source))) continue;
+        if (same(ordered,previous) || (!previous.length && !bases.has(source) && selected.length===1 && selected[0]===canonical(source))) continue;
         choices.set(source,ordered);
       }
       if (!choices.size) return;
@@ -142,7 +157,12 @@ const productProfiles = (() => {
       if (apply) return apply(next);
       if (view==='benefits' && choices.has(model)) model=choices.get(model).length===1?choices.get(model)[0]:'';
       replace(next);
+      if (await reviewBenefitVersions()) return false;
     },'确认匹配');
+    bindMatchChoices();
+    return true;
+  }
+  function bindMatchChoices() {
     $('#dialog-body form').onchange=e=>{
       const box=e.target;
       if (!box.checked) return;
@@ -150,6 +170,106 @@ const productProfiles = (() => {
         if (other!==box && (!other.value || !box.value)) other.checked=false;
       }
     };
+  }
+  function onepageVersion(row) {
+    if (!(row.sourceId || row.id).startsWith('onepage-')) return '';
+    return row.sourceVersion || (typeof row.version==='string' ? row.version : '');
+  }
+  function versionDecision(data,model,raw) {
+    const choices=data.benefitVersionMatches?.[model];
+    return choices && Object.hasOwn(choices,raw) ? choices[raw] : undefined;
+  }
+  const versionKey=text=>modelKey(text.normalize('NFKC')).replace(/(max|pro)plus/g,'$1+');
+  function suggestVersions(raw, names) {
+    // Keep '+' inside the trim token. A radar constrains the candidates, never implies All.
+    const parts=[...new Set(raw.normalize('NFKC').split(/[·/、,;|&\n]+/).map(versionKey).filter(Boolean))];
+    const radar=parts.find(p=>/^d\d+[a-z]+$/.test(p));
+    const trims=parts.filter(p=>p!==radar);
+    const candidates=names.map(name=>{
+      const key=versionKey(name);
+      const sensor=key.match(/d\d+[a-z](?!\d)/)?.[0];
+      const tokens=key.replace(sensor || '','').match(/[a-z]+\d*\+?/g) || [];
+      return {name,key,sensor,tokens};
+    }).filter(c=>!radar || !c.sensor || c.sensor===radar);
+    const recommended=new Set(), related=new Set();
+    let complete=true;
+    for (const part of (trims.length?trims:[radar])) {
+      const found=candidates.filter(c=>c.key===part || (part===radar ? c.sensor===radar :
+        c.tokens.includes(part) || c.key.replace(c.sensor || '','')===part));
+      found.forEach(c=>related.add(c.name));
+      const scoped=radar ? found.filter(c=>c.sensor===radar) : [];
+      const best=scoped.length ? scoped : found;
+      if (best.length===1) recommended.add(best[0].name);
+      else complete=false;
+    }
+    return {related, suggested:complete ? [...recommended] : []};
+  }
+  async function reviewBenefits(options={}) {
+    return reviewBenefitModels(options) || reviewBenefitVersions(options);
+  }
+  async function reviewBenefitVersions({data=draft, includeAll=false, apply}={}) {
+    if (readonly || !data || !campaignEditor.ready()) return false;
+    const groups=new Map();
+    for (const row of data.benefits) {
+      const raw=onepageVersion(row);
+      if (!raw) continue;
+      const key=JSON.stringify([row.model,raw]);
+      if (!groups.has(key)) groups.set(key,{model:row.model,raw,rows:[]});
+      groups.get(key).rows.push(row);
+    }
+    if (!groups.size) return false;
+    const {catalog={},error}=await api('profiles/benefit-version-catalog');
+    const matches=data.benefitVersionMatches || {};
+    const pending=[], blocks=[];
+    for (const group of groups.values()) {
+      const {model,raw,rows}=group, name=campaignEditor.displayName(model);
+      const known=Object.hasOwn(catalog,modelKey(name)) ? catalog[modelKey(name)] : [];
+      const previous=targetNames(versionDecision(data,model,raw));
+      const kept=previous.length===1 && previous[0]===raw;
+      const obsolete=kept || !known.length ? [] : previous.filter(v=>!known.includes(v));
+      if (!includeAll && (previous.length ? !obsolete.length : known.includes(raw))) continue;
+      const {related,suggested}=suggestVersions(raw,known);
+      const selected=new Set(previous.length ? previous : known.includes(raw)?[raw]:suggested);
+      const i=pending.length;
+      pending.push({...group,previous});
+      const check=(value,label,checked)=>`<label><input name="version-${i}" type="checkbox" value="${esc(value)}" ${checked?'checked':''}>${esc(label)}</label>`;
+      const primary=[], others=[];
+      if (!known.includes(raw)) primary.push(check('','保留原名',kept || !selected.size));
+      for (const version of (known.length ? known : previous)) {
+        if (version===raw && !known.includes(raw)) continue;
+        const current=known.includes(version);
+        const checked=selected.has(version) && (current || !known.length);
+        (checked || related.has(version) || !related.size ? primary : others)
+          .push(check(version,current?version:version+'（原匹配）',checked));
+      }
+      const more=others.length?`<details><summary>其他版本（${others.length}）</summary>${others.join('')}</details>`:'';
+      blocks.push(`<div class="benefit-match-row">
+        <div><span class="muted">${esc(name)} · ${rows.length} 条</span><strong>${esc(raw)}</strong>
+          ${obsolete.length?`<small>清单已移除 · ${esc(obsolete.join('、'))}</small>`:''}</div>
+        <fieldset aria-label="${esc(name+' '+raw)}"><legend>${known.length?'适用版本 · 可多选':'暂无版本清单'}</legend>${primary.join('')}${more}</fieldset></div>`);
+    }
+    if (!pending.length) return false;
+    modal('确认购车权益版本匹配',`<form class="benefit-matches">${blocks.join('')}</form>`,async values=>{
+      const updates=new Map(), decisions=structuredClone(matches);
+      for (const [i,{model,raw,rows,previous}] of pending.entries()) {
+        const picked=values.getAll('version-'+i).map(v=>v || raw);
+        if (!picked.length) throw Error('请确认「'+model+' · '+raw+'」的适用版本');
+        if (picked.length===previous.length && previous.every(v=>picked.includes(v))) continue;
+        const selected=picked.length===1?picked[0]:picked;
+        decisions[model]={...decisions[model],[raw]:selected};
+        for (const row of rows) {
+          // An individual period may have a manually edited scope. Keep that exception.
+          if (row.sourceVersion && !same(row.version,versionDecision(data,model,raw) ?? raw)) continue;
+          updates.set(row.id,{...row,sourceVersion:raw,version:selected});
+        }
+      }
+      const next={...data,benefitVersionMatches:decisions,benefits:data.benefits.map(row=>updates.get(row.id) || row)};
+      if (same(next,data)) return;
+      if (apply) return apply(next);
+      replace(next);
+    },'确认匹配');
+    if (error) $('#dialog-error').textContent=error;
+    bindMatchChoices();
     return true;
   }
   function benefitModelNames(known,data=draft,display=campaignEditor.displayName) {
@@ -242,6 +362,13 @@ const productProfiles = (() => {
     for (const [source,target] of Object.entries(draft.benefitModelMatches || {})) {
       if (!same(state.published.benefitModelMatches?.[source],target)) {
         changes.push('购车权益 · 车型匹配 · '+source+' → '+(source===target?'保留原名':targetNames(target).join('、')));
+      }
+    }
+    for (const [name,choices] of Object.entries(draft.benefitVersionMatches || {})) {
+      for (const [source,target] of Object.entries(choices)) {
+        if (!same(state.published.benefitVersionMatches?.[name]?.[source],target)) {
+          changes.push('购车权益 · 版本匹配 · '+name+' · '+source+' → '+(source===target?'保留原名':targetNames(target).join('、')));
+        }
       }
     }
     const beforeSeries=new Set(state.published.rivalSeries || []);
@@ -677,6 +804,7 @@ const productProfiles = (() => {
     actions.innerHTML=`<label class="profile-date">有效日期<input aria-label="有效日期" type="date" value="${esc(onDate)}" ${allDates?'disabled':''}></label><label class="profile-all"><input type="checkbox" ${allDates?'checked':''}>全部日期</label>`;
     if (!readonly && campaignEditor.ready()) {
       if (draft.benefits.length) actions.insertAdjacentHTML('beforeend','<button class="quiet" data-profile-action="match">车型匹配</button>');
+      if (draft.benefits.some(onepageVersion)) actions.insertAdjacentHTML('beforeend','<button class="quiet" data-profile-action="match-versions">版本匹配</button>');
     }
     actions.querySelector('[type=date]').onchange=e=>{onDate=e.target.value || localDate();page=1;render();};
     actions.querySelector('[type=checkbox]').onchange=e=>{allDates=e.target.checked;page=1;render();};
@@ -731,6 +859,7 @@ const productProfiles = (() => {
     if (view==='rivals' && action==='remove-series') return removeRivalSeries(b.dataset.model);
     if (view!=='benefits') return;
     if (action==='match') return reviewBenefitModels({missing:missingModels(draft,campaignEditor.modelNames(),true)});
+    if (action==='match-versions') return run(()=>reviewBenefits({includeAll:true}),'正在读取权益版本…');
     if (action==='new') return run(()=>editBenefit(b.dataset.model));
     const row=draft.benefits.find(r=>r.id===b.dataset.id);
     if (!row) return;
@@ -739,7 +868,7 @@ const productProfiles = (() => {
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除',{danger:true});
   }
   return {scopes,ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,refreshBenefits,save:()=>save(),conflictText,preparePublish,
-    namesFor,eventBrands,benefitModelNames,reviewBenefitModels,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
+    namesFor,eventBrands,benefitModelNames,reviewBenefitModels,reviewBenefits,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     hasLocalFilter:()=>Boolean(rivalSeries),resetLocalFilters:()=>{rivalSeries='';},
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};

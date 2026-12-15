@@ -114,6 +114,22 @@ class OnepageTests(unittest.TestCase):
                 models = {r['model'] for r in self.parse(book) if r['item'] == '选配金'}
                 self.assertEqual(models, {'尊界 ' + generation.removeprefix('尊界 ')})
 
+    def test_refined_generation_and_version_in_either_header(self):
+        name='M9 Ultimate 2026款'
+        for radar, trim in [(name,'Max/Max+/Ultra'), ('Max/Max+/Ultra','问界 '+name)]:
+            with self.subTest(radar=radar):
+                book,sheet = self.workbook()
+                sheet['C4'],sheet['C5'] = radar,trim
+                rows = [r for r in self.parse(book) if r['details']=='权益甲\n含适用条件']
+                refined, = [r for r in rows if 'baseModel' in r]
+                self.assertEqual(refined['model'],'问界 '+name)
+                self.assertEqual(refined['baseModel'],'问界 M9 2026款')
+                self.assertEqual(refined['version'],'Max/Max+/Ultra')
+        book,sheet = self.workbook()
+        sheet['C4'],sheet['C5']='问界 M9 2026款','All'
+        self.assertTrue(any(r['model']=='问界 M9 2026款' and r['version']=='' and 'baseModel' not in r
+                            for r in self.parse(book)))
+
     def test_different_combined_series_are_not_folded(self):
         for generation in ['V800/V780 2026款', 'V800 2026款', '问界 V800/V680 2026款']:
             with self.subTest(generation=generation):

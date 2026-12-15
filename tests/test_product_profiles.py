@@ -11,6 +11,29 @@ from product_profiles import benefit_targets, history_changes, read, save, serie
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_benefit_version_decisions_are_scoped_validated_and_merged(self):
+        with TemporaryDirectory() as directory:
+            connect = CampaignStore(directory).connect
+            model='智界 S7 2026款'
+            raw='D3P · Max/Max+/Ultra'
+            targets=['后驱 Max','四驱 Max+','四驱 Ultra']
+            old=dict(benefits=[],rivals=[])
+            def data(choices):
+                return dict(old,benefitVersionMatches={model:choices})
+            decision=data({raw:targets})
+            save(connect,decision,0,'甲',True)
+            self.assertEqual(list(history_changes(connect,1)),
+                             [['购车权益',model+' · '+raw,'新增','版本匹配',None,targets]])
+            self.assertEqual(save(connect,old,1,'乙',False)['draft'],decision)
+            both=save(connect,data({'D5M':'D5M'}),0,'乙',False,resolutions={})
+            self.assertEqual(both['draft'],data({raw:targets,'D5M':'D5M'}))
+            self.assertEqual(both['published'],decision)
+            with self.assertRaises(Conflict):
+                save(connect,data({raw:raw}),0,'丙',False,resolutions={})
+            for invalid in ('',[],['a'],['a','a'],[2,'x'],['后驱 Max','']):
+                with self.assertRaises(ValueError):
+                    save(connect,data({raw:invalid}),both['revision'],'乙',False)
+
     def test_event_publication_keeps_the_most_general_selected_targets(self):
         with TemporaryDirectory() as directory:
             connect = CampaignStore(directory).connect
