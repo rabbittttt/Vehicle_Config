@@ -8,7 +8,7 @@ from shared_rules import RuleStore, validate as validate_rules
 from rules_excel import rules_excel, preview_rules_import
 import profile_excel
 import product_profiles
-from benefit_sync import import_onepage
+from benefit_sync import clear_benefits, import_onepage
 import demand_refresh
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
@@ -95,12 +95,6 @@ def requested_stage_keys(body):
 
 
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None):
-    # The local workbench launches the source service with its own log directory.
-    # A frame account or a typed owner alone cannot enable this mode.
-    log_dir = os.environ.get('PLANHUB_APP_LOG_DIR')
-    local_workbench = (not proxy_secret and not origins and host in ('127.0.0.1','::1')
-                       and ROOT.name != 'payload' and bool(log_dir)
-                       and Path(log_dir).resolve() == Path(root).resolve().parent.parent/'logs'/'vehicle-config')
     token=secrets.token_urlsafe(32)
     order_key=secrets.token_bytes(32)
     demand_key=secrets.token_bytes(32)
@@ -155,8 +149,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if path=='/healthz':return self.send(200,{'ok':True,'app':'vehicle-config','public_prefix':prefix})
                 identity = self.request_identity(required=path.startswith('/api/') and path != '/api/session')
                 if path=='/api/session':
+                    admin = bool(self.portal_admin(identity))
                     return self.send(200, {'csrf':token, 'readonly':readonly, 'mode':'gateway' if proxy_secret else 'console',
-                                           'user':identity.get('account'), **identity, 'canReviewTotals':self.can_review_totals(identity),
+                                           'user':identity.get('account'), **identity, 'canReviewTotals':admin, 'canClearBenefits':admin,
                                            'canWrite':not readonly and (not proxy_secret or bool(identity))})
                 if path=='/api/runtime':
                     return self.send(200,runtime_info(root,path_sources or {}))
@@ -218,20 +213,19 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
             except (ValueError,KeyError) as e:self.send(400,{'error':str(e)})
             except Exception as e:
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'读取失败，请检查服务日志'})
-        def can_review_totals(self, identity):
-            if readonly or not identity:
-                return False
-            if not proxy_secret:
-                return local_workbench and identity['account']=='local-debug'
+        def portal_admin(self, identity):
+            # request_identity has already authenticated the proxy. Only its access
+            # policy can grant admin rights, never the embedded page's role or owner.
+            if readonly or not proxy_secret or not identity or self.headers.get_all('X-Config-Admin', []) != ['1']:
+                return None
             actors = self.headers.get_all('X-Config-User', [])
-            def account(value):
-                return value.rsplit('\\',1)[-1].split('@',1)[0].casefold()
-            return len(actors)==1 and account(actors[0])==account(identity['account'])=='z00523094'
+            return actors[0] if len(actors)==1 and valid_identity_text(actors[0]) else None
 
         def do_POST(self):
             try:
                 self.check_host()
                 frame_user = self.request_identity(required=True)
+                admin = self.portal_admin(frame_user)
                 origin=self.headers.get('Origin')
                 allowed=set(origins)|{'http://'+self.headers.get('Host','')}
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
@@ -262,6 +256,13 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
                 raw=self.rfile.read(size);path=self.route()
                 body=json.loads(raw)
+                if path=='/api/profiles/clear-benefits':
+                    if not admin:
+                        raise PermissionError('仅工作台管理员可清空购车权益')
+                    if not isinstance(body,dict) or body.get('confirm') is not True:
+                        raise ValueError('请确认清空购车权益')
+                    return self.send(200,clear_benefits(campaigns.connect,actor=admin,revision=body.get('revision'),
+                                                        clear_matches=body.get('clearMatches',False)))
                 if path in ('/api/demand/preview','/api/demand/confirm'):
                     if not isinstance(body,dict):
                         raise ValueError('要货计划请求格式无效')
@@ -273,8 +274,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if isinstance(body,dict) and isinstance(body.get('edits'),list):
                     for edit in body['edits']:
                         if isinstance(edit,dict) and 'adminTotal' in edit:
-                            if not self.can_review_totals(frame_user):
-                                raise PermissionError('仅授权账号可核定阶段汇总')
+                            if not admin:
+                                raise PermissionError('仅工作台管理员可核定阶段汇总')
                             if (edit['adminTotal'] is not True or edit.get('sheet')!=SUMMARY
                                     or edit.get('col') not in BACKFILLED | {ORDER_CANCEL_TOTAL}):
                                 raise ValueError('核定字段无效')
@@ -303,7 +304,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if path in ('/api/profiles/save','/api/profiles/publish'):
                     return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
                                          operation_owner(frame_user, body),path.endswith('/publish'),
-                                         resolutions=body.get('resolutions')))
+                                         resolutions=body.get('resolutions'),can_clear_benefits=bool(admin)))
                 if path.startswith('/api/campaign/'):
                     if not isinstance(body,dict):raise ValueError('小订与首销请求格式无效')
                     if path=='/api/campaign/template':
@@ -329,6 +330,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                                     view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
                                     resolutions=body.get('resolutions'),
                                     profiles={'data':body['profileData'],'revision':body['profileRevision'],
+                                              'can_clear_benefits':bool(admin),
                                               'resolutions':body.get('resolutions') if body.get('profileMerge') is True else None})
                         return self.send(200,result)
                     if path=='/api/campaign/module-import-preview':

@@ -22,6 +22,25 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(',', ':'))
 
 
+def clear_benefits(connect, *, actor, revision, clear_matches=False):
+    """Reset all periods and their import baselines in one administrator draft save."""
+    if type(revision) is not int or revision < 0 or type(clear_matches) is not bool:
+        raise ValueError('车型资料版本或清空选项无效')
+    with closing(connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        current = product_profiles.state(db)
+        if revision != current['revision']:
+            raise Conflict('车型资料已更新，请重新载入草稿后再清空')
+        draft = {**current['draft'], 'benefits':[]}
+        if clear_matches:
+            draft.update(benefitModelMatches={}, benefitVersionMatches={})
+        # Created lazily on the first upload. Originals and prior versions stay intact.
+        for table in ('benefit_import_periods', 'benefit_import_files'):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
+                db.execute(f'DELETE FROM {table}')
+        return product_profiles.save_in_transaction(db, draft, revision, actor, can_clear_benefits=True)
+
+
 def _periods(rows):
     periods = defaultdict(dict)
     for row in rows:

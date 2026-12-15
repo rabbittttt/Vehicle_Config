@@ -1,15 +1,17 @@
 """Exercise the one-page file picker and model review against a temporary shared root."""
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+from urllib.parse import quote
 
 from openpyxl import Workbook
 from playwright.sync_api import expect, sync_playwright
 
 from browser_rules_check import fill_owner, isolated_server, ready
 from campaign_store import CampaignStore
-from product_profiles import LOCK_WORKBOOK, read
+from product_profiles import LOCK_WORKBOOK, read, save
 
 
 SOURCE = '尊界 V800/V680 2026款'
@@ -321,10 +323,73 @@ def check_version_matching(browser, directory, width):
         page.close()
 
 
+def check_clear(browser, directory, width):
+    secret = 'test-proxy'
+    with isolated_server(directory, proxy_secret=secret) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        rows = [dict(id=str(i),model=TARGET,version='',start=f'2026-0{i}-01',end=f'2026-0{i}-15',
+                     details='历史权益') for i in (1,2)]
+        original = dict(benefits=rows,rivals=[],benefitModelMatches={SOURCE:TARGET},
+                        benefitVersionMatches={TARGET:{'Max':'后驱 Max'}})
+        before = save(campaign.connect,original,0,'维护人',True)
+        def open_page(admin):
+            identity = dict(account='测试',roleName='管理员',roleCode='admin')
+            page = browser.new_page(viewport={'width':width,'height':844},extra_http_headers={
+                'X-Config-Proxy-Key':secret,'X-Config-Admin':'1' if admin else '0',
+                'X-Config-User':'manager' if admin else 'member','Sop-Frame-Identity':quote(json.dumps(identity))})
+            page.set_default_timeout(6000)
+            page.goto(url)
+            ready(page)
+            page.locator('#data-tools').click()
+            return page
+
+        member = open_page(False)
+        expect(member.locator('#benefit-import')).to_be_visible()
+        expect(member.locator('#benefit-clear')).to_be_hidden()
+        member.close()
+        page = open_page(True)
+        button = page.get_by_role('button',name='清空购车权益',exact=True)
+        expect(button).to_be_in_viewport()
+        button.click()
+        ready(page)
+        expect(page.locator('#dialog-body')).to_contain_text('2 条')
+        expect(page.locator('#clear-benefit-matches')).not_to_be_checked()
+        expect(page.locator('#confirm')).to_be_in_viewport()
+        assert page.locator('#dialog').evaluate('d=>d.scrollWidth<=d.clientWidth')
+        page.locator('#cancel').click()
+        assert read(campaign.connect)==before
+
+        page.locator('#data-tools').click()
+        button.click()
+        ready(page)
+        if width<600:
+            page.locator('#clear-benefit-matches').check()
+        page.get_by_role('button',name='确认清空').click()
+        ready(page)
+        expect(page.locator('#dialog')).to_be_hidden()
+        expect(page.locator('[data-view=benefits]')).to_have_attribute('aria-pressed','true')
+        cleared = read(campaign.connect)
+        expected = dict(benefits=[],rivals=[]) if width<600 else {**original,'benefits':[]}
+        assert cleared['draft']==expected and cleared['published']==original
+        page.reload()
+        ready(page)
+        page.locator('#publish').click()
+        ready(page)
+        expect(page.locator('#dialog-body')).to_contain_text('历史权益')
+        if width<600:
+            expect(page.locator('#dialog-body')).to_contain_text('移除 · 购车权益 · 版本匹配')
+        page.locator('#confirm').click()
+        ready(page)
+        assert read(campaign.connect)['published']==expected
+        page.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='msedge')
         for width in (1440, 390):
+            with TemporaryDirectory() as directory:
+                check_clear(browser, directory, width)
             with TemporaryDirectory() as directory, patch.dict(
                     os.environ, SHARED_DATA_ROOT=str(Path(directory) / 'shared')):
                 check_upload(browser, directory, width)

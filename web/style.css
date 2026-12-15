@@ -368,6 +368,8 @@ header nav::-webkit-scrollbar { display: none; }
 }
 #data-tools-panel button { text-align:start; white-space:nowrap; border:0; border-radius:6px; }
 #data-tools-panel button:focus-visible { outline-offset:-2px; }
+#benefit-clear { color:var(--red); }
+#benefit-clear:hover:not(:disabled) { background:var(--error-bg); }
 #owner-label { padding:6px 8px; }
 #owner { width:100%; min-width:8em; }
 main { padding-inline: var(--page-gutter); padding-top: var(--dashboard-gap); }

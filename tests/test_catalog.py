@@ -1,5 +1,6 @@
 import json, tempfile, threading, unittest, urllib.request, urllib.error
 import os
+from contextlib import closing
 from unittest.mock import patch
 from urllib.parse import quote
 from pathlib import Path
@@ -30,6 +31,7 @@ class ServiceTests(unittest.TestCase):
                 req=urllib.request.Request(base+'/api/campaign/save',data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0}).encode(),headers={'Origin':origin,'X-CSRF-Token':token})
                 with self.assertRaises(urllib.error.HTTPError) as ctx:urllib.request.urlopen(req)
                 self.assertEqual(ctx.exception.code,403)
+                ctx.exception.close()
             def save_local(owner):
                 return urllib.request.urlopen(urllib.request.Request(base+'/api/campaign/publish',
                     data=json.dumps({'edits':[dict(sheet='阶段汇总',row=2,col=1,value='甲')],'revision':0,'owner':owner}).encode(),
@@ -44,26 +46,26 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(json.load(urllib.request.urlopen(base+'/api/change-history'))['history'][0]['actor'], '本地编辑')
             self.assertEqual(urllib.request.urlopen(base+'/vehicle-config/app.js').status,200)
         finally:server.shutdown();server.server_close();thread.join()
-    def test_debug_can_review_only_in_writable_local_workbench(self):
+    def test_admin_requires_authenticated_portal_decision_for_every_request(self):
         root = Path(self.tmp.name)
         log_dir = str(root/'logs'/'vehicle-config')
         data_dir = root/'database'/'vehicle-config'
-        for log, readonly, proxy, account, permitted in [
-            (log_dir,False,None,'local-debug',True),
-            (log_dir,False,None,'other',False),
-            (log_dir,False,None,None,False),
-            ('',False,None,'local-debug',False),
-            (log_dir,True,None,'local-debug',False),
-            (log_dir,False,'gateway-secret','local-debug',False),
+        for readonly, proxy, account, decision, permitted in [
+            (False,None,'local-debug','1',False),
+            (False,None,None,'1',False),
+            (False,'gateway-secret','local-debug','1',True),
+            (False,'gateway-secret','local-debug','0',False),
+            (True,'gateway-secret','local-debug','1',False),
+            (False,'gateway-secret','manager','true',False),
         ]:
-            with self.subTest(log=log,readonly=readonly,proxy=bool(proxy),account=account):
-                with patch.dict(os.environ,PLANHUB_APP_LOG_DIR=log):
+            with self.subTest(readonly=readonly,proxy=bool(proxy),account=account,decision=decision):
+                with patch.dict(os.environ,PLANHUB_APP_LOG_DIR=log_dir):
                     server = make_server(data_dir,port=0,readonly=readonly,proxy_secret=proxy)
                 thread = threading.Thread(target=server.serve_forever,daemon=True)
                 thread.start()
                 try:
                     base = 'http://127.0.0.1:'+str(server.server_port)+'/api/'
-                    headers = {}
+                    headers = {'X-Config-Admin':decision, 'X-Config-User':'local-debug'}
                     if account:
                         identity = dict(account=account,roleCode='debug',roleName='本地调试')
                         headers['Sop-Frame-Identity'] = quote(json.dumps(identity))
@@ -72,6 +74,7 @@ class ServiceTests(unittest.TestCase):
                     with urllib.request.urlopen(urllib.request.Request(base+'session',headers=headers)) as response:
                         session = json.load(response)
                     self.assertEqual(session['canReviewTotals'],permitted)
+                    self.assertEqual(session['canClearBenefits'],permitted)
                     edits = [dict(sheet='阶段汇总',row=2,col=1,value='甲')]
                     edits.extend(dict(sheet='阶段汇总',row=2,col=i,value=4,adminTotal=True)
                                  for i in (16,17,19,20,22))
@@ -91,6 +94,59 @@ class ServiceTests(unittest.TestCase):
                     server.shutdown()
                     server.server_close()
                     thread.join()
+
+    def test_only_portal_admin_may_empty_benefits_even_through_other_save_paths(self):
+        from campaign_store import CampaignStore
+        import product_profiles
+        root = Path(self.tmp.name)
+        store = CampaignStore(root)
+        row = dict(id='b',model='车型甲',version='',start='2026-12-01',end='',details='选配金')
+        before = product_profiles.save(store.connect,dict(benefits=[row],rivals=[]),0,'甲',True)
+        empty = dict(benefits=[],rivals=[])
+        secret = 'test-secret'
+        server = make_server(root,port=0,proxy_secret=secret)
+        thread = threading.Thread(target=server.serve_forever,daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        base = f'http://127.0.0.1:{server.server_port}/api/'
+        identity = dict(account='manager',roleName='管理员',roleCode='admin')
+        headers = {'X-Config-Proxy-Key':secret,'Sop-Frame-Identity':quote(json.dumps(identity))}
+        with urllib.request.urlopen(urllib.request.Request(base+'session',headers=headers)) as response:
+            headers['X-CSRF-Token'] = json.load(response)['csrf']
+
+        def post(path, body, *, admin=False, expected=403):
+            actor = 'portal-admin' if admin else 'member'
+            req = urllib.request.Request(base+path,data=json.dumps(body).encode(),
+                headers={**headers,'X-Config-User':actor,'X-Config-Admin':'1' if admin else '0'})
+            try:
+                response = urllib.request.urlopen(req)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                self.assertEqual(response.code,expected)
+                return json.load(response)
+
+        clear = dict(revision=1,confirm=True,owner='manager',canClearBenefits=True)
+        post('profiles/clear-benefits',clear)
+        post('profiles/clear-benefits',dict(clear,confirm=False),admin=True,expected=400)
+        post('profiles/clear-benefits',dict(clear,revision=0),admin=True,expected=409)
+        for action in ('save','publish'):
+            post('profiles/'+action,dict(clear,data=empty))
+        post('campaign/profile-save',dict(revision=0,profileRevision=1,profileData=empty,
+             edits=[dict(sheet='阶段汇总',row=2,col=1,value='车型甲')],canClearBenefits=True))
+        self.assertEqual(store.get()['revision'],0)
+        self.assertEqual(product_profiles.read(store.connect),before)
+        after = post('profiles/clear-benefits',clear,admin=True,expected=200)
+        self.assertEqual(after['draft'],empty)
+        self.assertEqual(after['published'],before['published'])
+        with closing(store.connect()) as db:
+            self.assertEqual(db.execute('SELECT actor FROM profile_versions WHERE id=2').fetchone()[0],'portal-admin')
+        draft_state = product_profiles.read(store.connect)
+        post('profiles/publish',dict(revision=2,data=empty))
+        self.assertEqual(product_profiles.read(store.connect),draft_state)
+        post('profiles/publish',dict(revision=2,data=empty),admin=True,expected=200)
 
     def test_proxy_identity(self):
         server=make_server(Path(self.tmp.name),port=0,proxy_secret='test-secret');thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
@@ -136,11 +192,16 @@ class ServiceTests(unittest.TestCase):
             with get('/api/session', headers) as response:
                 session = json.load(response)
             self.assertTrue(session['canWrite'])
-            admin_identity = encoded({**identity,'account':'z00523094'})
-            for actor, permitted in [('DOMAIN\\other',False),('DOMAIN\\Z00523094',True),('z00523094@example.test',True)]:
-                actor_headers = {**headers,'X-Config-User':actor,'Sop-Frame-Identity':admin_identity}
+            claimed_admin = encoded({**identity,'account':'manager','roleName':'管理员','roleCode':'admin'})
+            for actor, decision, permitted in [('DOMAIN\\manager',None,False),('DOMAIN\\manager','0',False),
+                                               ('DOMAIN\\manager','1',True),('other@example.test','1',True)]:
+                actor_headers = {**headers,'X-Config-User':actor,'Sop-Frame-Identity':claimed_admin}
+                if decision:
+                    actor_headers['X-Config-Admin']=decision
                 with get('/api/session',actor_headers) as response:
-                    self.assertEqual(json.load(response)['canReviewTotals'],permitted)
+                    permissions = json.load(response)
+                    self.assertEqual(permissions['canReviewTotals'],permitted)
+                    self.assertEqual(permissions['canClearBenefits'],permitted)
                 body = {'revision':0,'edits':[dict(sheet='阶段汇总',row=2,col=1,value='测试车型'),
                     dict(sheet='阶段汇总',row=2,col=16,value=3,adminTotal=True)]}
                 request = urllib.request.Request(base+'/api/campaign/preview',data=json.dumps(body).encode(),

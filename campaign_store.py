@@ -629,6 +629,7 @@ class CampaignStore:
             token = None if visible==merged else remember_base(db,row['revision'],visible,private=True)
             if profiles is not None:
                 profile_state = product_profiles.save_in_transaction(db,profiles['data'],profiles['revision'],actor,
+                                                                     can_clear_benefits=profiles.get('can_clear_benefits',False),
                                                                      resolutions=profiles.get('resolutions'))
         error = self._project() if self._needs_projection(row) else ''
         result = self._response(row,visible,error,shared=merged)

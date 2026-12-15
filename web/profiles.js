@@ -358,7 +358,20 @@ const productProfiles = (() => {
       accept(latest);
     }
     if (!pending()) return null;
+    if (!canClearBenefits && !draft.benefits.length && (state.draft.benefits.length || state.published.benefits.length)) {
+      throw Error('仅工作台管理员可发布清空购车权益的变更');
+    }
     const changes=[];
+    for (const source of Object.keys(state.published.benefitModelMatches || {})) {
+      if (!Object.hasOwn(draft.benefitModelMatches || {},source)) changes.push('移除 · 购车权益 · 车型匹配 · '+source);
+    }
+    for (const [name,choices] of Object.entries(state.published.benefitVersionMatches || {})) {
+      for (const source of Object.keys(choices)) {
+        if (!Object.hasOwn(draft.benefitVersionMatches?.[name] || {},source)) {
+          changes.push('移除 · 购车权益 · 版本匹配 · '+name+' · '+source);
+        }
+      }
+    }
     for (const [source,target] of Object.entries(draft.benefitModelMatches || {})) {
       if (!same(state.published.benefitModelMatches?.[source],target)) {
         changes.push('购车权益 · 车型匹配 · '+source+' → '+(source===target?'保留原名':targetNames(target).join('、')));
@@ -430,8 +443,9 @@ const productProfiles = (() => {
     return [...new Set(records.map(row=>runs.get(row)))];
   }
   function benefitActions(row) {
+    const last=!canClearBenefits && state.draft.benefits.length && draft.benefits.length===1;
     return `<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(row.id)}">编辑</button>
-      <button class="link danger" data-profile-action="remove" data-id="${esc(row.id)}">移除</button></span>`;
+      <button class="link danger" data-profile-action="remove" data-id="${esc(row.id)}" ${last?'disabled title="仅工作台管理员可清空购车权益"':''}>移除</button></span>`;
   }
   function showBenefitPeriods(periods) {
     const first=periods[0];

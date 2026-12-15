@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 
 from openpyxl import Workbook
 
-from benefit_sync import import_onepage
+from benefit_sync import clear_benefits, import_onepage
 from campaign_store import CampaignStore
 from catalog import Conflict
 from product_profiles import read, save
@@ -55,6 +55,46 @@ class BenefitSyncTests(unittest.TestCase):
             data = {table:[tuple(r) for r in db.execute(f'SELECT * FROM {table} ORDER BY rowid')]
                     for table in ('benefit_import_files','benefit_import_periods','profile_versions')}
         return files, data
+
+    def test_clear_all_periods_and_reimport_preserving_published_profiles_and_originals(self):
+        file = self.file('权益一页纸 12.1-1.4.xlsx','本期',version='Max')
+        self.upload(file)
+        state = self.upload(self.file('权益一页纸 1.5-2.3.xlsx','下期',year=2027,month=1))['state']
+        source = state['draft']['benefits'][0]['model']
+        target = '问界 M9 2026款 先行者'
+        other = dict(events=[dict(id='a',name='活动',time='2026-12-15',models=['问界'])],
+                     rivals=[dict(id='b',name='竞品',version='',price='',models=['问界 M9'])])
+        matches = dict(benefitModelMatches={source:target},benefitVersionMatches={target:{'Max':'后驱 Max'}})
+        before = save(self.connect,{**state['draft'],**other,**matches},state['revision'],'甲',True)
+        archive, db = self.snapshot()
+        cleared = clear_benefits(self.connect,actor='管理员',revision=before['revision'])
+        self.assertEqual(cleared['draft'],dict(benefits=[],**other,**matches))
+        self.assertEqual(cleared['published'],before['published'])
+        originals, after = self.snapshot()
+        self.assertEqual(originals,archive)
+        self.assertEqual(after['benefit_import_files'],[])
+        self.assertEqual(after['benefit_import_periods'],[])
+        self.assertEqual(after['profile_versions'][:-1],db['profile_versions'])
+        again = self.upload(file)['state']
+        row, = again['draft']['benefits']
+        self.assertEqual((row['model'],row['version']),(target,'后驱 Max'))
+        reset = clear_benefits(self.connect,actor='管理员',revision=again['revision'],clear_matches=True)
+        self.assertEqual(reset['draft'],dict(benefits=[],**other))
+        row, = self.upload(file)['state']['draft']['benefits']
+        self.assertEqual((row['model'],row['version']),(source,'Max'))
+        self.assertEqual(self.snapshot()[0],archive)
+
+    def test_clear_rejects_stale_revision_and_rolls_back_import_reset_on_save_failure(self):
+        file = self.file('权益一页纸 12.1-1.4.xlsx','本期')
+        state = self.upload(file)['state']
+        before = self.snapshot()
+        for revision, option, error in [(0,False,Conflict),(True,False,ValueError),(1,'false',ValueError)]:
+            with self.assertRaises(error):
+                clear_benefits(self.connect,actor='管理员',revision=revision,clear_matches=option)
+        with patch('benefit_sync.product_profiles.save_in_transaction',side_effect=ValueError('保存失败')):
+            with self.assertRaisesRegex(ValueError,'保存失败'):
+                clear_benefits(self.connect,actor='管理员',revision=state['revision'])
+        self.assertEqual(self.snapshot(),before)
 
     def test_confirmed_model_is_reused_without_changing_source_ids_or_published_data(self):
         name = '权益一页纸 12.1-1.4.xlsx'

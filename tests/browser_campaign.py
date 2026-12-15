@@ -846,8 +846,8 @@ def check_daily_total_differences(browser, *, admin=False):
         seed_saved_workbook(campaign, source.getvalue())
         page = browser.new_page()
         if admin:
-            identity = dict(account='z00523094',roleCode='0',roleName='测试')
-            page.set_extra_http_headers({'X-Config-Proxy-Key':secret,'X-Config-User':'TEST\\z00523094',
+            identity = dict(account='manager',roleCode='0',roleName='测试')
+            page.set_extra_http_headers({'X-Config-Proxy-Key':secret,'X-Config-User':'TEST\\manager','X-Config-Admin':'1',
                                          'Sop-Frame-Identity':quote(json.dumps(identity))})
         page.goto(url)
         ready(page)

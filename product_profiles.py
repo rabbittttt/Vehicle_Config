@@ -521,13 +521,14 @@ def _merge_draft(base, current, local, resolutions):
     return validate(result)
 
 
-def save(connect, data, revision, actor, publish, *, resolutions=None):
+def save(connect, data, revision, actor, publish, *, resolutions=None, can_clear_benefits=False):
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
-        return save_in_transaction(db,data,revision,actor,publish,resolutions=resolutions)
+        return save_in_transaction(db,data,revision,actor,publish,resolutions=resolutions,
+                                   can_clear_benefits=can_clear_benefits)
 
 
-def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions=None):
+def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions=None, can_clear_benefits=False):
     data = series_profiles(validate(data))
     current = state(db)
     if current['revision'] != revision:
@@ -540,6 +541,11 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
         # An older editor omitting matches did not change its own baseline.
         data.setdefault('benefitModelMatches', base.get('benefitModelMatches', {}))
         data = _merge_draft(base,current['draft'],data,resolutions)
+    # Check the final merged snapshot under the write lock, including combined
+    # schedule/profile saves and publication of a previously cleared draft.
+    if not can_clear_benefits and not data['benefits'] and (
+            current['draft']['benefits'] or (publish and current['published']['benefits'])):
+        raise PermissionError('仅工作台管理员可清空购车权益或发布清空结果')
     # Keep decisions unknown to older editors, but allow explicit removal.
     for field in ('rivalSeries','benefitModelMatches','benefitVersionMatches','events'):
         if field not in data and current['draft'].get(field):

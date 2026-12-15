@@ -17,6 +17,7 @@ const viewLabels = {
 let tab='schedule', view=sections.schedule[0], csrf='', readonly=true, busy=false, confirmAction=null;
 let sessionUser = '';
 let canReviewTotals = false;
+let canClearBenefits = false;
 let readonlyStatus = '维护中 · 只读';
 let page=1, brand='', model='', year='';
 let scheduleToolsAvailable=false;
@@ -122,6 +123,8 @@ function flags() {
   $('#demand-import').hidden=readonly || !csrf;
   $('#benefit-import').hidden=readonly || !scheduleToolsAvailable || typeof productProfiles==='undefined';
   $('#benefit-import').disabled=readonly || !campaignEditor.ready() || typeof productProfiles==='undefined' || !productProfiles.ready();
+  $('#benefit-clear').hidden=!canClearBenefits || $('#benefit-import').hidden;
+  $('#benefit-clear').disabled=$('#benefit-clear').hidden || $('#benefit-import').disabled;
   $('#export').disabled=$('#template').disabled=history || !excelReady;
   $('#clear-filters').disabled=!hasActiveFilters();
   $('#undo').disabled=readonly || history || !editor.canUndo();
@@ -577,6 +580,7 @@ document.addEventListener('click',e=>{
     showDataTools(false);
     toolsButton.focus({preventScroll:true});
   }
+  if(b.id==='benefit-clear' && canClearBenefits) return run(confirmClearBenefits,'正在核对权益草稿…');
   if(b.hasAttribute('data-runtime'))return run(async()=>{
     const info=await api('runtime');
     const rows=[['数据目录',info.data_dir,info.sources.data_dir],
@@ -693,6 +697,25 @@ async function previewDemand(workbook) {
   },'确认刷新');
 }
 
+async function confirmClearBenefits() {
+  if (productProfiles.isDirty()) throw Error('请先保存车型资料草稿');
+  await productProfiles.refreshBenefits();
+  const revision=productProfiles.revision(), draft=productProfiles.editing();
+  const matches=Object.keys(draft.benefitModelMatches || {}).length +
+    Object.values(draft.benefitVersionMatches || {}).reduce((count,entries)=>count+Object.keys(entries).length,0);
+  modal('清空购车权益？',`<p>将清空所有周期的 <strong>${draft.benefits.length} 条</strong>草稿权益及一页纸导入记录。</p>
+    <p class="muted">已发布版本、历史记录和 Excel 原件保留。</p>
+    ${matches?`<label class="check-label"><input id="clear-benefit-matches" type="checkbox">同时清除车型和版本匹配关系（${matches} 条）</label>`:''}`,
+    async()=>{
+      const clearMatches=$('#clear-benefit-matches')?.checked===true;
+      const next=await writeApi('profiles/clear-benefits',{revision,clearMatches,confirm:true});
+      productProfiles.accept(next);
+      switchView('schedule','benefits',{refresh:false});
+      notice('已清空购车权益及导入记录 · 草稿已保存');
+    },'确认清空',{danger:true});
+  $('#cancel').focus();
+}
+
 $('#benefit-import').onclick=()=>{
   if (productProfiles.isDirty()) return notice('请先保存车型资料草稿',true);
   $('#benefit-file').click();
@@ -759,6 +782,7 @@ async function start() {
       throw Error('门户账号与服务端会话不一致。');
     sessionUser=typeof session.user==='string'?session.user.trim():'';
     canReviewTotals=session.canReviewTotals===true;
+    canClearBenefits=session.canClearBenefits===true;
     if (session.mode==='gateway' && !sessionUser) throw Error('请从计划工作台打开「车型配置」，以当前门户账号进入。');
     const owner=$('#owner');
     owner.readOnly=Boolean(sessionUser);
