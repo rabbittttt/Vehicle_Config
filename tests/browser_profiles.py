@@ -446,6 +446,105 @@ def check_schedule_roster(browser):
             page.close()
 
 
+def check_event_scopes(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url,store,*_):
+        campaign = CampaignStore(store.root)
+        page = browser.new_page(viewport={'width':1440,'height':900})
+        page.set_default_timeout(6000)
+        errors = []
+        page.on('pageerror',lambda exc:errors.append(str(exc)))
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        form = page.locator('.event-form')
+        grid = page.locator('.event-table')
+        def choice(name):
+            return form.get_by_role('checkbox',name=name,exact=True)
+        def add(title,*names):
+            page.get_by_role('button',name='新增事件').click()
+            form.get_by_label('事件名称').fill(title)
+            for name in names:
+                choice(name).check()
+            page.locator('#confirm').click()
+            expect(form).to_be_hidden()
+        def titles(*names):
+            expect(grid.locator('tbody th')).to_have_text(list(names))
+
+        page.locator('[data-view=events]').click()
+        add('全系活动','鸿蒙智行')
+        add('品牌活动','问界')
+        labels = ['鸿蒙智行','问界','智界','享界','尊界','尚界']
+        assert page.locator('#brand option').all_text_contents()==['全部品牌',*labels[1:]]
+        assert page.locator('#model option').all_text_contents()==['全部车型']
+        page.locator('#save').click()
+        ready(page)
+        assert [r['models'] for r in read(campaign.connect)['draft']['events']]==[['鸿蒙智行'],['问界']]
+
+        # Later additions qualify dynamically, without editing the existing events.
+        a,b,c,d = '问界 M9 2026款','问界 M8 2027款','智界 RX 2027款','其他车型'
+        campaign.save(0,[dict(sheet='阶段汇总',row=i,col=1,value=name)
+                         for i,name in enumerate([a,b,c,d],2)],'日程维护人',publish=True)
+        page.reload()
+        ready(page)
+        page.locator('[data-view=events]').click()
+        assert page.locator('#model option').count()==5
+        for name in (a,b,c,d):
+            page.locator('#model').select_option(name)
+            if name in (a,b):
+                titles('全系活动','品牌活动')
+            else:
+                titles('全系活动')
+        page.locator('#clear-filters').click()
+        page.locator('#brand').select_option('智界')
+        page.locator('#year').select_option('2027')
+        titles('全系活动')
+        page.locator('#clear-filters').click()
+        page.locator('#search').fill('问界M8')
+        titles('全系活动','品牌活动')
+        page.locator('#clear-filters').click()
+        add('联动活动','问界','享界',c)
+        page.locator('#model').select_option(c)
+        titles('全系活动','联动活动')
+        page.locator('#export').click()
+        page.locator('.campaign-export-models summary').click()
+        page.locator('.campaign-export').get_by_label(c,exact=True).check()
+        with page.expect_download() as download:
+            page.locator('#confirm').click()
+        book = load_workbook(BytesIO(download.value.path().read_bytes()))
+        assert [r[1:3] for r in list(book['营销事件'].values)[1:]]==[
+            ('全系活动','鸿蒙智行'),('联动活动','问界、享界、'+c)]
+        book.close()
+        page.locator('#clear-filters').click()
+        page.set_viewport_size({'width':390,'height':844})
+        page.get_by_role('button',name='新增事件').click()
+        expect(form.locator('.event-scopes label')).to_have_text(labels)
+        assert form.evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+        form.get_by_label('事件名称').fill('指定车型')
+        choice(a).check()
+        choice('问界').check()
+        expect(choice(b)).to_be_checked()
+        expect(choice(a)).to_be_disabled()
+        choice('鸿蒙智行').check()
+        expect(choice('问界')).to_be_disabled()
+        expect(choice(d)).to_be_checked()
+        choice('鸿蒙智行').uncheck()
+        expect(choice('问界')).to_be_checked()
+        expect(choice(c)).not_to_be_checked()
+        choice('问界').uncheck()
+        expect(choice(a)).to_be_checked()
+        expect(choice(b)).not_to_be_checked()
+        page.locator('#confirm').click()
+        expect(grid.locator('tr').filter(has_text='指定车型').locator('.rival-tile')).to_have_text(a)
+        page.locator('#publish').click()
+        expect(page.locator('#dialog')).to_contain_text('联动活动')
+        page.locator('#confirm').click()
+        ready(page)
+        rows = read(campaign.connect)['published']['events']
+        assert [r['models'] for r in rows]==[['鸿蒙智行'],['问界'],['问界','享界',c],[a]]
+        assert not errors, errors
+        page.close()
+
+
 def check_marketing_events(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -727,6 +826,7 @@ if __name__=='__main__':
         check_onepage_display(browser)
         check_concurrent_benefits(browser)
         check_marketing_events(browser)
+        check_event_scopes(browser)
         check_new_rival_series(browser)
         check_schedule_roster(browser)
         browser.close()

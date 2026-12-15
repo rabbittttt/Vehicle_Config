@@ -1,6 +1,8 @@
 'use strict';
 const productProfiles = (() => {
   const scopes=['benefits','events','rivals'];
+  const allVehicles='鸿蒙智行';
+  const isEventScope=name=>name===allVehicles || vehicleBrands.includes(name);
   let state, draft, undo = [], redo = [];
   let onDate = localDate(), allDates = false;
   let rivalSeries = '', revealSeries = '', revealEvent = '';
@@ -165,7 +167,7 @@ const productProfiles = (() => {
     } else if (scope==='events') {
       const unique=new Map();
       for (const name of [...names,...(data?.events || []).flatMap(r=>eventModels(r,display))]) {
-        if (!unique.has(modelKey(name))) unique.set(modelKey(name),name);
+        if (!isEventScope(name) && !unique.has(modelKey(name))) unique.set(modelKey(name),name);
       }
       names=[...unique.values()];
     } else names=benefitModelNames(known,data,display);
@@ -469,24 +471,41 @@ const productProfiles = (() => {
     }
   }
   function eventModels(row, display=campaignEditor.displayName) {
-    return [...new Set(row.models.map(display))];
+    return [...new Set(row.models.map(name=>isEventScope(name)?name:display(name)))];
+  }
+  function eventBrands() {
+    const used=new Set((draft?.events || []).flatMap(row=>row.models));
+    return vehicleBrands.filter(b=>used.has(allVehicles) || used.has(b));
+  }
+  // Like order annotations, a model inherits its brand and group. Keep these
+  // parent names out of the model picker and resolve them against each view.
+  function inheritedTargets(names) {
+    const targets=new Set();
+    for (const name of names) {
+      targets.add(name);
+      targets.add(allVehicles);
+      const parent=productBrand(name);
+      if (parent!=='其他') targets.add(parent);
+    }
+    return targets;
   }
   function sortedEvents(data) {
     return (data.events || []).slice().sort((a,b)=>b.time.localeCompare(a.time));
   }
   function editEvent(row) {
     const [day,clock='']=(row?.time || localDate()).split(' ');
-    const previous=new Map((row?.models || []).map(raw=>[modelKey(campaignEditor.displayName(raw)),raw]));
+    const previous=new Map((row?.models || []).map(raw=>[modelKey(isEventScope(raw)?raw:campaignEditor.displayName(raw)),raw]));
     const names=namesFor('events',{events:row?[row]:[]});
     const selected=name=>row ? previous.has(modelKey(name)) : name===model;
-    const choices=names.map(name=>`<label><input name="models" type="checkbox" value="${esc(name)}" ${selected(name)?'checked':''}>${esc(name)}</label>`).join('');
+    const choice=name=>`<label><input name="models" type="checkbox" value="${esc(name)}" ${selected(name)?'checked':''}>${esc(name)}</label>`;
     const html=`<form class="form event-form">
       <div class="event-time"><label>事件时间<input type="date" name="day" value="${esc(day)}" required max="9999-12-31"></label>
         <label>时分（选填）<input type="time" name="clock" value="${esc(clock)}"></label></div>
       <label>事件名称<input name="name" required maxlength="256" value="${esc(row?.name || '')}"></label>
       <fieldset class="wide event-models"><legend>相关车型 <output></output></legend>
+        <div class="members event-scopes">${[allVehicles,...vehicleBrands].map(choice).join('')}</div>
         ${names.length>8?'<input type="search" placeholder="搜索车型" aria-label="搜索相关车型">':''}
-        <div class="members">${choices}</div><span class="muted" hidden>未找到匹配的车型</span>
+        ${names.length?`<div class="members event-list">${names.map(choice).join('')}</div><span class="muted" hidden>未找到匹配的车型</span>`:''}
       </fieldset></form>`;
     modal(row?'编辑营销事件':'新增营销事件',html,values=>{
       const time=[values.get('day'),values.get('clock')].filter(Boolean).join(' ');
@@ -508,13 +527,37 @@ const productProfiles = (() => {
     },'应用');
     const form=$('#dialog-body form'), search=form.querySelector('[type=search]');
     const boxes=[...form.querySelectorAll('[name=models]')];
-    const count=()=>{form.querySelector('output').textContent='已选 '+boxes.filter(b=>b.checked).length;};
-    count();
-    form.onchange=count;
+    // Only enabled choices are submitted. Deselecting a parent restores the
+    // user's previous selections, including those hidden by the search.
+    const explicit=new Set(boxes.filter(box=>box.checked).map(box=>box.value));
+    function updateChoices() {
+      const all=explicit.has(allVehicles);
+      let brands=0, models=0;
+      for (const box of boxes) {
+        const name=box.value;
+        const parent=productBrand(name);
+        box.disabled=all ? name!==allVehicles : !isEventScope(name) && parent!=='其他' && explicit.has(parent);
+        box.checked=box.disabled || explicit.has(name);
+        if (!box.disabled && box.checked) {
+          if (isEventScope(name)) brands++;
+          else models++;
+        }
+      }
+      const count=[brands && brands+' 个品牌', models && models+' 款车型'].filter(Boolean).join('、');
+      form.querySelector('output').textContent=all?'全部车型':count?'已选 '+count:'';
+    }
+    updateChoices();
+    form.onchange=({target})=>{
+      if (target.name!=='models') return;
+      if (target.checked) explicit.add(target.value);
+      else explicit.delete(target.value);
+      updateChoices();
+    };
     if (search) search.oninput=()=>{
       const query=modelKey(search.value), matches=campaignEditor.identitySearch(search.value.trim());
       let visible=0;
       for (const box of boxes) {
+        if (isEventScope(box.value)) continue;
         const show=matches(box.value) || modelKey(box.value).includes(query);
         box.parentElement.hidden=!show;
         if (show) visible++;
@@ -525,13 +568,19 @@ const productProfiles = (() => {
   }
   function renderEvents(query,active) {
     if (!readonly && campaignEditor.ready()) {
-      const available=campaignEditor.modelNames().length;
-      $('#actions').innerHTML=available?'<button data-profile-action="new">新增事件</button>':'<button data-profile-action="add-model">新增车型</button>';
+      $('#actions').innerHTML='<button data-profile-action="new">新增事件</button>';
     }
     const matches=campaignEditor.identitySearch(query);
+    const filtered=Boolean(brand || model || year);
+    const eligible=filtered || query ? namesFor('events').filter(active) : [];
+    if (!model && !year) eligible.push(...vehicleBrands.filter(matchesBrand));
+    const allowed=filtered?inheritedTargets(eligible):null;
+    const searched=query?inheritedTargets(eligible.filter(name=>matches(name) || modelKey(name).includes(modelKey(query)))):null;
     const rows=sortedEvents(draft).filter(row=>{
       const names=eventModels(row);
-      return names.some(active) && (row.time.includes(query) || row.name.toLowerCase().includes(query) || matches(...names));
+      if (allowed && !names.some(name=>allowed.has(name))) return false;
+      return !query || row.time.includes(query) || row.name.toLowerCase().includes(query)
+        || names.some(name=>searched.has(name)) || matches(...names);
     });
     if (revealEvent) {
       const id=revealEvent, index=rows.findIndex(row=>row.id===id);
@@ -543,8 +592,8 @@ const productProfiles = (() => {
       }
     }
     if (!rows.length) {
-      const filtered=Boolean(query || brand || model || year);
-      $('#content').innerHTML=`<div class="empty"><strong>${filtered?'暂无符合条件的营销事件':'暂无营销事件'}</strong>${filtered?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
+      const reset=filtered || query;
+      $('#content').innerHTML=`<div class="empty"><strong>${reset?'暂无符合条件的营销事件':'暂无营销事件'}</strong>${reset?'<button type="button" data-clear>重置筛选</button>':''}</div>`;
       return;
     }
     const [start,end]=paginator(rows.length);
@@ -557,11 +606,6 @@ const productProfiles = (() => {
     $('#content').innerHTML=`<div class="scroll"><table class="event-table"><thead><tr><th>事件时间</th><th>事件名称</th><th>相关车型</th>${readonly?'':'<th>操作</th>'}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
   function handleEvent(action,id) {
-    if (action==='add-model') {
-      switchView('schedule','schedule');
-      $('#actions [data-campaign-action=add-stage]')?.click();
-      return;
-    }
     if (action==='new') return editEvent();
     const row=draft.events?.find(r=>r.id===id);
     if (!row) return;
@@ -580,8 +624,9 @@ const productProfiles = (() => {
     const benefits=[...benefitGroups(data,known,display)].filter(([name])=>!selected.size || selected.has(name))
       .flatMap(([name,records])=>records.map(r=>({model:name,version:versionsOf(r).join('\n'),start:r.start,end:r.end,details:benefitText(r),category:r.category || '',item:r.item || '',id:r.id})));
     // A matching event is exported in full so reimport cannot detach its other models.
+    const targets=inheritedTargets(models);
     const events=sortedEvents(data).map(row=>[row,eventModels(row,display)])
-      .filter(([,names])=>!selected.size || names.some(name=>selected.has(name)))
+      .filter(([,names])=>!targets.size || names.some(name=>targets.has(name)))
       .map(([row,names])=>[row.time,row.name,names.join('、'),row.id]);
     return {rivals,benefits,events};
   }
@@ -652,7 +697,7 @@ const productProfiles = (() => {
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除',{danger:true});
   }
   return {scopes,ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,refreshBenefits,save:()=>save(),conflictText,preparePublish,
-    namesFor,benefitModelNames,reviewBenefitModels,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
+    namesFor,eventBrands,benefitModelNames,reviewBenefitModels,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     hasLocalFilter:()=>Boolean(rivalSeries),resetLocalFilters:()=>{rivalSeries='';},
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>stepLocal(true),redo:()=>stepLocal(false),render,handle};

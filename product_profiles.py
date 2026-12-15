@@ -25,9 +25,12 @@ FIELDS = {
 }
 PROFILE_TITLES = {'benefits':'购车权益', 'events':'营销事件', 'rivals':'竞品车型'}
 EVENT_LABELS = {'time':'事件时间', 'name':'事件名称', 'models':'相关车型'}
+ALL_VEHICLES = '鸿蒙智行'
+VEHICLE_BRANDS = ('问界','智界','享界','尊界','尚界')
+EVENT_SCOPES = (ALL_VEHICLES, *VEHICLE_BRANDS)
 
 MODEL_YEAR = re.compile(r'(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])')
-BRAND = re.compile(r'^(问界|智界|享界|尊界|尚界)\s*(.*)$')
+BRAND = re.compile(r'^(' + '|'.join(VEHICLE_BRANDS) + r')\s*(.*)$')
 MODEL_CODE = re.compile(
     r'(?:全新|焕新|新)?\s*([a-z]+[0-9]+[a-z]*|rx)'
     r'(?:\s*(?:ultimate|ultra|max\+?|pro\+?|plus|grand\s+design|典藏大观|盲订|小订|首销|汇总))*',
@@ -122,6 +125,20 @@ def benefit_targets(value):
     if isinstance(value, list):
         return tuple(value)
     return (value,) if value else ()
+
+
+def event_targets(models, display_names=None):
+    """Store the selected scopes, never a snapshot of their current descendants."""
+    if ALL_VEHICLES in models:
+        return [ALL_VEHICLES]
+    brands = set(models).intersection(VEHICLE_BRANDS)
+    if not brands:
+        return models
+    display_names = display_names or {}
+    def covered(name):
+        display = display_names.get(name, name)
+        return next((b for b in VEHICLE_BRANDS if b in display), None) in brands
+    return [m for m in models if m in brands or not covered(m)]
 
 
 def event_time(value):
@@ -240,7 +257,10 @@ def validate(data):
                         raise ValueError('指导价须为非负数字') from None
                     if not price.is_finite() or price < 0:
                         raise ValueError('指导价须为非负数字')
-    return {**data, 'benefits':[normalize_benefit_category(row) for row in data['benefits']]}
+    result = {**data, 'benefits':[normalize_benefit_category(row) for row in data['benefits']]}
+    if 'events' in data:
+        result['events'] = [dict(row, models=event_targets(row['models'])) for row in data['events']]
+    return result
 
 
 def _legacy_benefit_origins(db, draft):

@@ -197,6 +197,7 @@ function filters() {
   const products=allProductNames();
   model=campaignEditor.displayName(model);
   const present=new Set(products.map(productBrand));
+  if (view==='events') for (const name of productProfiles.eventBrands()) present.add(name);
   const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
   if (!present.has(brand)) brand='';
   updateOptions($('#brand'),option('','全部品牌','')+brands.map(b=>option(b,b,'')).join(''),brand);

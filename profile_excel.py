@@ -15,8 +15,9 @@ from openpyxl.styles.numbers import is_datetime
 from openpyxl.utils import get_column_letter
 
 from excel_style import style_header
-from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, benefit_targets, event_time, manual_series_name,
-                              normalize_benefit_category, series_members, series_profiles, validate)
+from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
+                              event_time, manual_series_name, normalize_benefit_category, series_members,
+                              series_profiles, validate)
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
@@ -314,12 +315,15 @@ def merge_events(rows, incoming, allowed, display_names):
     def key(name):
         return ''.join(name.split()).casefold()
 
+    def display(name):
+        return name if name in EVENT_SCOPES else display_names.get(name, name)
+
     def label(row):
         return ' · '.join([row['time'], row['name'], '、'.join(row['models'])])
 
-    known = {}
+    known = {key(scope):scope for scope in EVENT_SCOPES}
     for model in allowed:
-        name = display_names.get(model, model)
+        name = display(model)
         known[key(name)] = name
     by_id = {row['id']:row for row in rows}
     by_event = {(row['time'],row['name'].casefold()):row for row in rows}
@@ -345,18 +349,19 @@ def merge_events(rows, incoming, allowed, display_names):
         models = previous
         if record['models']:
             # Keep existing references intact even if their schedule has since changed.
-            existing = {key(display_names.get(m,m)):m for m in previous}
+            existing = {key(display(m)):m for m in previous}
             picked = {}
             for part in re.split(r'[、,，;；\r\n]+', record['models']):
                 model = part.strip()
                 if not model:
                     continue
-                target = key(display_names.get(model,model))
+                target = key(display(model))
                 if target not in known and target not in existing:
                     raise ValueError(f'第 {i} 行相关车型「{model}」不在车型与日程中')
                 picked[target] = existing.get(target) or known[target]
-            if picked.keys() != existing.keys():
-                models = list(picked.values())
+            targets = event_targets(list(picked.values()), display_names)
+            if set(targets) != set(previous):
+                models = targets
         if not models:
             raise ValueError(f'第 {i} 行请选择相关车型')
         row = dict(id=ident, time=stamp, name=name, models=models)

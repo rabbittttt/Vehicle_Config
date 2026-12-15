@@ -11,6 +11,18 @@ from product_profiles import benefit_targets, history_changes, read, save, serie
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_event_publication_keeps_the_most_general_selected_targets(self):
+        with TemporaryDirectory() as directory:
+            connect = CampaignStore(directory).connect
+            events = [dict(id='a', time='2026-12-15', name='全系', models=['问界','鸿蒙智行']),
+                      dict(id='b', time='2026-12-15', name='品牌', models=['问界 M9','智界 RX','问界'])]
+            data = dict(benefits=[],rivals=[],events=events)
+            saved = save(connect,data,0,'维护人',True)
+            self.assertEqual([row['models'] for row in saved['published']['events']],
+                             [['鸿蒙智行'],['智界 RX','问界']])
+            self.assertEqual(saved['draft'],saved['published'])
+            self.assertEqual(save(connect,data,1,'维护人',False)['revision'],1)
+
     def test_event_revision_conflicts_legacy_draft_and_removal(self):
         with TemporaryDirectory() as directory:
             connect = CampaignStore(directory).connect

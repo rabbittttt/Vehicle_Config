@@ -27,6 +27,30 @@ def schedule(*names):
 
 
 class ProfileExcelTests(TestCase):
+    def test_event_scopes_are_valid_without_a_schedule_and_round_trip(self):
+        labels = ['鸿蒙智行','问界','智界','享界','尊界','尚界']
+        headers = ['事件时间','事件名称','相关车型']
+        def imported(entries, names=(), previous=None):
+            data = dict(benefits=[],rivals=[],events=previous or [])
+            file = legacy_file('营销事件', headers, entries)
+            result = category_preview(schedule(*names),file,data,{},display_names={'M9旧名':'问界 M9 2026款'})
+            return result['profiles']['events']
+        entries = [['2026-12-15',name+'活动',name] for name in labels]
+        events = imported(entries)['rows']
+        self.assertEqual([e['models'] for e in events], [[s] for s in labels])
+        known = ['问界 M9 2026款','智界 RX 2027款']
+        self.assertEqual(imported(entries,known,events)['changes'], [])
+        mixed = [
+            ['2026-12-16','跨品牌','问界、M9旧名、尊界、智界 RX 2027款'],
+            ['2026-12-17','全系','智界、鸿蒙智行、问界 M9 2026款'],
+        ]
+        rows = imported(mixed,known)['rows']
+        self.assertEqual(rows[0]['models'],['问界','尊界','智界 RX 2027款'])
+        self.assertEqual(rows[1]['models'],['鸿蒙智行'])
+        self.assertEqual(imported(mixed,known,rows)['changes'],[])
+        with self.assertRaisesRegex(ValueError,'未知车型'):
+            imported([['2026-12-18','活动','问界、未知车型']],known)
+
     def test_event_template_dates_aliases_export_and_reimport(self):
         headers = ['事件时间','事件名称','相关车型']
         aliases = {'车型旧名':'车型 甲'}
