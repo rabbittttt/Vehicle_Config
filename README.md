@@ -181,7 +181,7 @@ $releaseVersion = Read-Host '输入新发布版本'
 
 车型配置与 SOP 使用相同的操作人来源。工作台通过 `postMessage` 向车型配置页面传入外层系统的 `account`、`roleCode` 和 `roleName`。页面将三项随业务请求放入 `Sop-Frame-Identity`，服务使用其中的 `account` 记录一般操作。独立启动车型配置时，维护人自行填写署名，浏览器会记住上次填写的值。独立调用写入接口时，通过 JSON 顶层字段 `owner` 提交署名。
 
-阶段汇总核定和清空购车权益均使用工作台管理员名单。内网在部署机 `planhub-runtime/config.json` 的 `accessAdmins` 中设置管理员，修改后重启。管理员还需具备车型配置访问权限。本机开发工作台使用 `local-debug`。工作台代理按认证账号传入 `X-Config-User` 和 `X-Config-Admin`，清空操作记录该认证账号。前端角色、手填署名和独立服务不能授予管理员权限。升级时一并更新工作台和车型配置，旧代理缺少管理员标记时两项权限均关闭。
+阶段汇总核定和清空购车权益均使用工作台管理员名单。内网在部署机 `planhub-runtime/config.json` 的 `accessAdmins` 中指定初始管理员。已有管理员可在工作台「权限管理」中勾选或取消「工作台管理员」，保存后立即生效。管理员还需具备车型配置访问权限。本机开发工作台使用 `local-debug`。工作台代理按认证账号传入 `X-Config-User` 和 `X-Config-Admin`，清空操作记录该认证账号。前端角色、手填署名和独立服务不能授予管理员权限。升级时一并更新工作台和车型配置，旧代理缺少管理员标记时两项权限均关闭。
 
 工作台 Docker 版由公司认证网关校验访问资格。启动器从包外 `planhub-runtime/config.json` 的 `vehicleSecret` 注入 `VEHICLE_CONFIG_PROXY_SECRET`，并传入 `--require-proxy-identity`。配置服务校验 `X-Config-Proxy-Key`，在代理模式下拒绝缺少门户账号的业务读写。`--read-only` 控制整个服务的写入。
 
