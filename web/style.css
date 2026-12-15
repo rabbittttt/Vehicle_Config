@@ -784,7 +784,7 @@ footer #error-notice {
 }
 .campaign-totals thead tr > :last-child { background:var(--table-head); z-index:3; }
 .campaign-totals :is(.summary-rate,.summary-readonly),
-.campaign-form output[data-review-total] { background:var(--neutral-bg); }
+.campaign-form output[data-review-total] { background:var(--table-head); }
 .campaign-form output[data-review-total] { padding-inline:8px; border-radius:4px; }
 .campaign-totals th.summary-rate { min-width:5em; }
 .campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; white-space:normal; word-break:keep-all; line-height:1.35; }
