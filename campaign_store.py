@@ -3,6 +3,7 @@ from contextlib import closing, contextmanager
 from collections import Counter, defaultdict
 from functools import partial
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
@@ -12,7 +13,8 @@ from catalog import Conflict, now, read_history_page
 import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
-    DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RATIOS, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
+    BACKFILLED, DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES,
+    RATE_FIELDS, RATIOS, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
     apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook, normalize_total_sources,
     anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
@@ -179,6 +181,78 @@ def _publication_fields(record):
     return values
 
 
+def _sheet_differences(old, new):
+    """Keep the preview and published history aligned on the same row and field keys."""
+    old_heads, new_heads = ([s['rows'][n-1] for n in s['headerRows']] if s else [] for s in (old,new))
+    for i in range(max(len(old_heads), len(new_heads))):
+        a = old_heads[i] if i < len(old_heads) else []
+        b = new_heads[i] if i < len(new_heads) else []
+        if a != b:
+            yield None, f'第 {i+1} 段', '修改', '表头', a, b
+    left, right = _publication_rows(old), _publication_rows(new)
+    old_order = {key:i for i,key in enumerate(left,1)}
+    new_order = {key:i for i,key in enumerate(right,1)}
+    reordered = left.keys() == right.keys() and old_order != new_order
+    for key in dict.fromkeys([*right,*left]):
+        block, stage, occurrence = key
+        label = ' · '.join(v for v in stage if v)
+        if max(len(old_heads),len(new_heads)) > 1:
+            label += f' · 第 {block+1} 段'
+        if occurrence:
+            label += f' · 同名第 {occurrence+1} 行'
+        if reordered and old_order[key] != new_order[key]:
+            yield key, label, '修改', '行序', old_order[key], new_order[key]
+        if left.get(key) == right.get(key):
+            continue
+        a, b = _publication_fields(left.get(key)), _publication_fields(right.get(key))
+        action = '新增' if key not in left else '移除' if key not in right else '修改'
+        for field in dict.fromkeys([*b,*a]):
+            if field and a.get(field) != b.get(field):
+                yield key, label, action, field, a.get(field), b.get(field)
+
+
+AUTO_TOTAL_FIELDS = {SUMMARY_FIELDS[col-1] for col in BACKFILLED}
+_SOURCE_LABELS = {'manualTotals':'手动填报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
+
+
+def _value_source(cell):
+    if isinstance(cell, tuple):
+        value, tags = cell
+        return value, '、'.join(_SOURCE_LABELS.get(t,t) for t in tags)
+    return cell, ''
+
+
+def _preview_detail(name, label, action, field, left, right):
+    before, source = _value_source(left)
+    after, target = _value_source(right)
+    rate = name == SUMMARY and field in RATE_FIELDS
+    kind = action
+    if action == '修改':
+        if field in ('表头','行序'):
+            kind = field + '变更'
+        elif before == after:
+            kind = '来源变更'
+        elif rate:
+            # Do not present spreadsheet rounding noise as a business adjustment.
+            tiny = (source == target and isinstance(before,(int,float)) and isinstance(after,(int,float))
+                    and math.isclose(before,after,rel_tol=1e-13))
+            kind = '仅精度差异' if tiny else '公式重算'
+        elif after is None:
+            kind = '清空'
+        elif name == SUMMARY and field in AUTO_TOTAL_FIELDS:
+            kind = '手动填报值' if target else '逐日合计'
+    detail = dict(stage=label, field=field, kind=kind, before=before, after=after)
+    if rate:
+        detail['rate'] = True
+    if source != target:
+        if before is not None:
+            detail['beforeSource'] = source or '未标记'
+        if after is not None:
+            calculated = '公式计算' if rate else '逐日合计' if field in AUTO_TOTAL_FIELDS else '未标记'
+            detail['afterSource'] = target or calculated
+    return detail
+
+
 def publication_changes(published, candidate):
     previous = {s['name']:s for s in published['sheets']}
     current = {s['name']:s for s in candidate['sheets']}
@@ -187,38 +261,26 @@ def publication_changes(published, candidate):
         old, new = previous.get(name), current.get(name)
         if old == new:
             continue
-        before, after = _publication_rows(old), _publication_rows(new)
-        stages, fields = {}, {}
-        added = removed = updated = 0
-        for key in dict.fromkeys([*after, *before]):
-            left, right = before.get(key), after.get(key)
-            if left == right:
+        stages, fields, rows, details = {}, {}, {}, []
+        for key,label,action,field,a,b in _sheet_differences(old,new):
+            details.append(_preview_detail(name,label,action,field,a,b))
+            if key is None:
                 continue
-            a, b = _publication_fields(left), _publication_fields(right)
-            changed = [field for field in dict.fromkeys([*b, *a]) if field and a.get(field) != b.get(field)]
-            if changed:
-                if left is None:
-                    added += 1
-                elif right is None:
-                    removed += 1
-                else:
-                    updated += 1
-                stage = key[1]
-                if stage[0] and stage[0] != '合计':
-                    stages[stage] = None
-                fields.update(dict.fromkeys(changed))
-        changes.append({'name':name, 'added':added, 'removed':removed, 'updated':updated,
+            rows[key] = action
+            stage = key[1]
+            if stage[0] and stage[0] != '合计':
+                stages[stage] = None
+            fields[field] = None
+        counts = Counter(rows.values())
+        changes.append({'name':name, 'added':counts['新增'], 'removed':counts['移除'], 'updated':counts['修改'],
                         'stageCount':len(stages), 'stages':list(stages)[:4],
-                        'fieldCount':len(fields), 'fields':list(fields)[:6]})
+                        'fieldCount':len(fields), 'fields':list(fields)[:6], 'details':details})
     return changes
 
 
-def _history_value(value):
-    if isinstance(value, tuple):
-        value, tags = value
-        labels = {'manualTotals':'手动填报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
-        return f"{value if value is not None else '—'}（{'、'.join(labels.get(t,t) for t in tags)}）"
-    return value
+def _history_value(cell):
+    value, source = _value_source(cell)
+    return f"{value if value is not None else '—'}（{source}）" if source else value
 
 
 def publication_details(before, after):
@@ -226,34 +288,9 @@ def publication_details(before, after):
     current = {s['name']:s for s in after['sheets']}
     for name in IMPORT_SHEETS:
         old, new = previous.get(name), current.get(name)
-        if old == new:
-            continue
-        old_heads, new_heads = ([s['rows'][n-1] for n in s['headerRows']] if s else [] for s in (old,new))
-        for i in range(max(len(old_heads), len(new_heads))):
-            a = old_heads[i] if i < len(old_heads) else []
-            b = new_heads[i] if i < len(new_heads) else []
-            if a != b:
-                yield [name, f'第 {i+1} 段', '修改', '表头', a, b]
-        left, right = _publication_rows(old), _publication_rows(new)
-        old_order = {key:i for i,key in enumerate(left,1)}
-        new_order = {key:i for i,key in enumerate(right,1)}
-        reordered = left.keys() == right.keys() and old_order != new_order
-        for key in dict.fromkeys([*right,*left]):
-            block, stage, occurrence = key
-            label = ' · '.join(v for v in stage if v)
-            if max(len(old_heads),len(new_heads)) > 1:
-                label += f' · 第 {block+1} 段'
-            if occurrence:
-                label += f' · 同名第 {occurrence+1} 行'
-            if reordered and old_order[key] != new_order[key]:
-                yield [name, label, '修改', '行序', old_order[key], new_order[key]]
-            if left.get(key) == right.get(key):
-                continue
-            a, b = _publication_fields(left.get(key)), _publication_fields(right.get(key))
-            action = '新增' if key not in left else '移除' if key not in right else '修改'
-            for field in dict.fromkeys([*b,*a]):
-                if field and a.get(field) != b.get(field):
-                    yield [name, label, action, field, _history_value(a.get(field)), _history_value(b.get(field))]
+        if old != new:
+            for _,label,action,field,a,b in _sheet_differences(old,new):
+                yield [name, label, action, field, _history_value(a), _history_value(b)]
 
 
 class CampaignStore:

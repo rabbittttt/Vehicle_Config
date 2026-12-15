@@ -693,6 +693,37 @@ footer #error-notice {
 }
 .diff td.diff-before { background:color-mix(in srgb, var(--error-bg) 70%, transparent); }
 .diff td.diff-after { background:color-mix(in srgb, var(--success-bg) 75%, transparent); }
+.publish-version { margin:0 0 12px; color:var(--muted); font-size:var(--type-note); }
+.publish-sheet { margin-bottom:20px; }
+.publish-sheet-bar, .publish-sheet-title, .publish-filters { display:flex; align-items:center; gap:8px; }
+.publish-sheet-bar { flex-wrap:wrap; justify-content:space-between; margin-bottom:8px; }
+.publish-kinds { margin-top:4px; }
+.publish-sheet-title span, .publish-kinds, .publish-sheet td:last-child { color:var(--muted); font-size:var(--type-note); }
+.publish-filters :is(input,select) { min-height:32px; font-size:var(--type-note); }
+.publish-filters input { width:170px; }
+.publish-sheet .scroll { max-height:30dvh; border:1px solid var(--border); border-radius:8px; }
+.publish-sheet table { table-layout:fixed; }
+.publish-sheet :is(td,th) { padding:9px 12px; white-space:normal; font-variant-numeric:tabular-nums; }
+.publish-sheet th:first-child { width:27%; }
+.publish-sheet th:last-child { width:15%; }
+.publish-sheet td { white-space:pre-wrap; }
+.publish-sheet .diff-before { color:var(--muted); }
+.publish-sheet .diff-after { background:var(--selected); color:var(--accent-text); font-weight:500; }
+.publish-sheet .pagination { margin-top:8px; }
+@media (max-width:700px) {
+  .publish-filters { width:100%; }
+  .publish-filters input { flex:1; }
+  .publish-filters :is(input,select) { min-height:40px; padding-inline:6px; }
+  .publish-sheet .scroll { max-height:35dvh; }
+  .publish-sheet thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+  .publish-sheet :is(table,tbody) { display:block; }
+  .publish-sheet tr { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:8px; gap:4px; }
+  .publish-sheet tr+tr { border-top:1px solid var(--border); }
+  .publish-sheet td { border:0; padding:2px 6px; min-width:0; max-width:none; }
+  .publish-sheet td:first-child { grid-column:1/-1; font-weight:600; }
+  .publish-sheet td:last-child:not(:only-child) { grid-row:2; grid-column:2; text-align:right; }
+  .publish-sheet td[data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:var(--type-note); }
+}
 .campaign-form output { display:block;min-height:38px;padding:8px 0;color:var(--muted); }
 .benefit-versions { margin:0; padding:0; border:0; }
 .benefit-versions legend { padding:0; font-size:13px; }

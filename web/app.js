@@ -542,6 +542,7 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
   }
   const valid = pending.every(item=>item.publish);
   writeModal('核对发布变更', receipt+sections, valid ? publish : null, '确认发布');
+  for (const item of pending) item.mount?.();
   if (valid && previousOwner && !sessionUser) $('#write-owner').value=previousOwner;
   if (!valid) $('#cancel').textContent='关闭';
 }

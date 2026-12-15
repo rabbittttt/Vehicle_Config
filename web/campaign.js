@@ -113,6 +113,66 @@ const campaignEditor = (() => {
   }
   const save=()=>saveWithChoices({});
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
+  const preciseRate = new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:20});
+  function publicationField(name,field) {
+    return field==='D1' && name===reportMetrics.launchCancellations ? 'D1(累加小订期)' : fieldLabel(field);
+  }
+  function publicationRow(detail,name) {
+    const {stage,field,before,after,kind,rate,beforeSource,afterSource}=detail;
+    const exact = rate && before!==after && rateText(before)===rateText(after);
+    const format = value=>{
+      if (Array.isArray(value)) return value.map(displayValue).join('、');
+      if (rate && Number.isFinite(value)) return exact ? preciseRate.format(value) : rateText(value);
+      return numericText(value);
+    };
+    const cell = (value,source,label,style)=>`<td class="${style}" data-label="${label}">${esc(format(value))}${source?`<small>${esc(source)}</small>`:''}</td>`;
+    const title=publicationField(name,field);
+    return `<tr><td>${esc(stage)}</td><td>${esc(title)}</td>${cell(before,beforeSource,'已发布','diff-before')}${cell(after,afterSource,'待发布','diff-after')}<td>${esc(kind)}</td></tr>`;
+  }
+  function renderPublicationSheet(section,change) {
+    const {name,added,updated,removed,details}=change;
+    const counts=[['新增',added],['修改',updated],['移出',removed]].filter(([,n])=>n)
+      .map(([label,n])=>label+' '+n+' 行').join('、');
+    const title=`<div class="publish-sheet-title"><strong>${esc(name)}</strong><span>${esc(counts)}</span></div>`;
+    if (!details?.length) {
+      section.innerHTML=title+`<p>${esc(change.fields.map(fieldLabel).join('、') || '表结构或计算设置有变更')}</p>`;
+      return;
+    }
+    const rank={'来源变更':1,'公式重算':2,'仅精度差异':3};
+    const sorted=[...details].sort((a,b)=>(rank[a.kind]||0)-(rank[b.kind]||0));
+    const kinds=new Map();
+    for (const item of sorted) kinds.set(item.kind,(kinds.get(item.kind)||0)+1);
+    const breakdown=kinds.size>1 ? `<div class="publish-kinds">${[...kinds].map(([k,n])=>esc(k)+' '+n+' 项').join(' · ')}</div>` : '';
+    const filters=`<div class="publish-filters"><input type="search" aria-label="${esc(name)}搜索车型或字段" placeholder="搜索车型或字段">
+      <select aria-label="${esc(name)}变更类型"><option value="">全部类型（${details.length}）</option>${[...kinds].map(([k,n])=>option(k,k+'（'+n+'）')).join('')}</select></div>`;
+    section.innerHTML=`<div class="publish-sheet-bar"><div>${title}${breakdown}</div>${filters}</div>
+      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr><th>车型与阶段</th><th>字段</th><th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
+      <div class="pagination"></div>`;
+    const search=section.querySelector('input'), kind=section.querySelector('select');
+    const nav=section.querySelector('.pagination'), size=25;
+    let filtered=sorted, index=0;
+    function draw() {
+      const start=index*size, end=Math.min(start+size,filtered.length);
+      section.querySelector('tbody').innerHTML=filtered.slice(start,end).map(item=>publicationRow(item,name)).join('') ||
+        '<tr><td colspan="5">没有匹配的变更</td></tr>';
+      section.querySelector('.scroll').scrollTop=0;
+      nav.hidden=filtered.length<=size;
+      if (nav.hidden) {nav.replaceChildren();return;}
+      nav.innerHTML=`<button type="button" ${index===0?'disabled':''}>上一页</button>${start+1}–${end} / ${filtered.length}<button type="button" ${end===filtered.length?'disabled':''}>下一页</button>`;
+      nav.firstElementChild.onclick=()=>{index--;draw();};
+      nav.lastElementChild.onclick=()=>{index++;draw();};
+    }
+    search.oninput=kind.onchange=()=>{
+      const q=lower(search.value.trim());
+      const day=/^d[1-9]\d*$/.test(q);
+      filtered=sorted.filter(item=>(!kind.value || kind.value===item.kind) &&
+        (day ? lower(item.field)===q : matched([item.stage,publicationField(name,item.field)],q)));
+      index=0;
+      draw();
+    };
+    draw();
+  }
+
   async function preparePublish() {
     const attempt = uncertainPublish?.edits === edits ? uncertainPublish : null;
     const latest=await api('campaign/state');
@@ -146,23 +206,12 @@ const campaignEditor = (() => {
     }
     if (!preview.changes.length) return null;
 
-    function sample(values, total, unit) {
-      return esc(values.join('、') + (values.length < total ? `等 ${total} ${unit}` : ''));
-    }
-    const summary = preview.changes.filter(isConfigSheet).map(change => {
-      const stages = change.stages.map(([primary, secondary]) => stageLabel(primary, secondary));
-      const counts = [['新增', change.added], ['修改', change.updated], ['移出', change.removed]]
-        .filter(([,count])=>count).map(([label,count])=>`${label} ${count} 行`).join('、');
-      const details = counts
-        ? [counts, sample(stages, change.stageCount, '个车型阶段'),
-           sample(change.fields.map(fieldLabel), change.fieldCount, '个字段')].filter(Boolean).join(' · ')
-        : '表结构、行序或计算设置有变更';
-      return `<dt>${esc(change.name)}</dt><dd>${details}</dd>`;
-    }).join('');
-    const version = `<p>草稿 r${preview.revision} → 发布 v${preview.publishedRevision+1}</p>`;
-    const html = summary ? version + `<dl>${summary}</dl>` : version;
-    if (preview.error) return {html:html+`<p class="error">${esc(preview.error)}</p>`, publish:null};
-    return {html, publish:async () => {
+    const changes=preview.changes.filter(isConfigSheet);
+    const html=`<p class="publish-version">草稿 r${preview.revision} → 发布 v${preview.publishedRevision+1}</p>`+
+      changes.map(()=>'<section class="publish-sheet"></section>').join('');
+    const mount=()=>$('#dialog-body').querySelectorAll('.publish-sheet').forEach((el,i)=>renderPublicationSheet(el,changes[i]));
+    if (preview.error) return {html:html+`<p class="error">${esc(preview.error)}</p>`, mount, publish:null};
+    return {html, mount, publish:async () => {
       let result;
       try {
         result = await writeApi('campaign/publish', candidate);

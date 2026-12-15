@@ -935,6 +935,49 @@ def check_daily_total_differences(browser, *, admin=False):
         page.close()
 
 
+def check_publication_details(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        campaign = CampaignStore(store.root)
+        name = '小订期退订进度'
+        def status(day, value):
+            return dict(sheet=name, model='测试车型 A', day=day, value=value)
+        edits = [dict(sheet='阶段汇总',row=2,col=col,value=value) for col,value in
+                 [(1,'测试车型 A'),(9,'2026-01-01'),(10,'2026-01-30')]]
+        campaign.save(0, edits + [status(d,d) for d in range(1,31)], '甲', publish=True)
+        campaign.save(1, [status(d,d+100) for d in range(1,31)] +
+                      [dict(sheet='阶段汇总',row=2,col=3,value='新档位')], '乙')
+        page = browser.new_page()
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        before = campaign.get()
+        for width in [1440,390]:
+            page.set_viewport_size({'width':width,'height':850})
+            page.locator('#publish').click()
+            ready(page)
+            dialog = page.get_by_role('dialog',name='核对发布变更')
+            expect(dialog.get_by_role('cell',name='新档位')).to_be_visible()
+            sheet = dialog.locator('.publish-sheet').filter(has_text=name)
+            expect(sheet.locator('tbody tr')).to_have_count(25)
+            expect(sheet.locator('tbody tr').first.locator('td')).to_have_text(['测试车型 A','D1','1','101','修改'])
+            sheet.get_by_role('button',name='下一页').click()
+            expect(sheet.locator('tbody tr')).to_have_count(5)
+            search = sheet.get_by_role('searchbox')
+            search.fill('D1')
+            expect(sheet.locator('tbody tr')).to_have_count(1)
+            search.fill('D20')
+            expect(sheet.locator('tbody td')).to_have_text(['测试车型 A','D20','20','120','修改'])
+            search.fill('不存在的车型')
+            expect(sheet.locator('tbody')).to_have_text('没有匹配的变更')
+            search.fill('测试车型')
+            expect(sheet.locator('tbody tr')).to_have_count(25)
+            assert dialog.evaluate('el=>[el,...el.querySelectorAll("#dialog-body,.scroll,td")].every(x=>x.scrollWidth<=x.clientWidth+1)')
+            page.locator('#cancel').click()
+            expect(dialog).to_be_hidden()
+        assert campaign.get()==before and campaign.published()['revision']==1
+        page.close()
+
+
 def check_review_backfill(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -1298,6 +1341,7 @@ if __name__ == '__main__':
         check_order_analysis_fill(browser)
         check_daily_total_differences(browser)
         check_daily_total_differences(browser,admin=True)
+        check_publication_details(browser)
         check_review_backfill(browser)
         check_readonly(browser)
         check_module_imports(browser)

@@ -171,10 +171,43 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual((change['stageCount'], change['fieldCount']), (3, 2))
         self.assertCountEqual(change['stages'], [('测试车型 2026款', ''), ('旧车型', ''), ('新车型', '')])
         self.assertCountEqual(change['fields'], ['代际名', '产品档位'])
+        self.assertCountEqual(change['details'],[
+            dict(stage='测试车型 2026款',kind='修改',field='产品档位',before=None,after='新档位'),
+            dict(stage='新车型',kind='新增',field='代际名',before=None,after='新车型'),
+            dict(stage='旧车型',kind='移除',field='代际名',before='旧车型',after=None),
+        ])
         self.assertEqual(self.store.get(), draft)
         self.assertEqual(self.store.history_page()['total'], 1)
         with self.assertRaises(Conflict):
             self.store.publish_preview(baseline['revision'], [])
+
+    def test_preview_distinguishes_rates_source_marks_and_actual_daily_edits(self):
+        model = '测试车型 2026款'
+        daily = dict(sheet='小订期退订进度',model=model,day=1,value=2)
+        amounts = [dict(edit(col,value),adminTotal=True) for col,value in [(16,100),(17,20),(19,40)]]
+        saved = self.store.save(0,[*self.edits,*amounts,edit(26,30),daily],'甲',publish=True)
+        legacy = {'sheets':saved['sheets']}
+        summary = legacy['sheets'][0]
+        summary['manualTotals'].remove('2:17')
+        summary['rows'][1][17] = .20000000000000004
+        summary['rows'][1][26] = .3
+        with closing(self.store.connect()) as db, db:
+            db.execute('UPDATE draft SET data=?',(encode(legacy),))
+            db.execute('UPDATE publications SET data=? WHERE revision=1',(encode(legacy),))
+        preview = self.store.publish_preview(1,[dict(daily,value=0)])
+        totals, progress = preview['changes']
+        self.assertEqual(totals['updated'],1)
+        fields = {d['field']:d for d in totals['details']}
+        self.assertEqual(fields['小订转化率']['kind'],'仅精度差异')
+        self.assertEqual(fields['净大定率'],dict(stage=model,field='净大定率',before=.3,after=.75,kind='公式重算',rate=True))
+        self.assertEqual(fields['小订转大定量'],dict(stage=model,field='小订转大定量',before=20,after=20,
+                                                   kind='来源变更',beforeSource='未标记',afterSource='手动填报值'))
+        clear = self.store.publish_preview(1,[dict(daily,value=None)])
+        self.assertEqual(clear['changes'][-1]['details'][0]['kind'],'清空')
+        self.assertEqual(progress['name'],daily['sheet'])
+        self.assertEqual(progress['details'],[dict(stage=model,field='D1',before=2,after=0,kind='修改')])
+        self.assertEqual(self.store.get()['revision'],1)
+        self.assertEqual(self.store.published()['sheets'],legacy['sheets'])
 
     def test_invalid_publication_preview_returns_validation_and_preserves_draft_and_snapshot(self):
         draft = self.store.save(0, self.edits, '甲', publish=True)
