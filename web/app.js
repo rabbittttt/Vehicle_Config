@@ -580,7 +580,8 @@ document.addEventListener('click',e=>{
   if(b.hasAttribute('data-runtime'))return run(async()=>{
     const info=await api('runtime');
     const rows=[['数据目录',info.data_dir,info.sources.data_dir],
-      ['规则数据库',info.rules_db],['小订与首销数据库',info.campaign_db],
+      ['车型资料、小订首销填报数据库',info.campaign_db],
+      ['电池与选配、代际规则数据库',info.rules_db],
       ['Excel 导出',info.excel]];
     if(info.release.version)rows.push(['运行包版本',info.release.version],['构建提交',info.release.gitCommit||'旧包未记录',info.release.sourceDirty?'含未提交修改':'']);
     modal('运行路径','<dl>'+rows.map(([label,value,source])=>`<dt>${esc(label)}</dt><dd>${esc(value)} ${source?'（'+esc(source)+'）':''}</dd>`).join('')+'</dl>');

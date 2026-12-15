@@ -238,7 +238,12 @@ def test_readonly(browser):
         page.locator("#data-tools").click()
         expect(page.locator("#reload-rules")).to_be_hidden()
         page.get_by_role("button", name="运行路径").click()
-        expect(page.locator("#dialog")).to_contain_text("rules.sqlite3")
+        for label, path in [
+            ("车型资料、小订首销填报数据库", store.root / "campaigns" / "campaigns.sqlite3"),
+            ("电池与选配、代际规则数据库", store.root / "rules" / "rules.sqlite3"),
+        ]:
+            term = page.locator("#dialog").get_by_text(label, exact=True)
+            expect(term.locator("xpath=following-sibling::dd[1]")).to_have_text(str(path.resolve()))
         page.locator("#cancel").click()
         expect(page.locator("#content")).to_contain_text("已发布车型")
         expect(page.locator('[data-campaign-action="add-stage"]')).to_have_count(0)
