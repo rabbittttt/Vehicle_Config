@@ -267,7 +267,7 @@ class CampaignStoreTests(unittest.TestCase):
                         resolutions={conflict['id']:dict(choice='mine',current=conflict['current'])})
         summary = self.store.get()['sheets'][0]
         self.assertEqual(summary['rows'][1][16],17128)
-        self.assertIn('2:17',summary['adminTotals'])
+        self.assertIn('2:17',summary['manualTotals'])
         self.assertNotIn('importedTotals',summary)
 
     def test_simultaneous_nonoverlapping_saves_keep_the_editor_views_separate(self):

@@ -13,7 +13,7 @@ import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RATIOS, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook, without_imported_totals,
+    apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook, normalize_total_sources,
     anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
 
@@ -41,7 +41,7 @@ def _normalize_stored_sheets(data):
             raise ValueError(f'数据中有两张「{name}」，无法确定对应的工作表')
         names.add(name)
         if name == SUMMARY:
-            sheet = without_imported_totals(sheet)
+            sheet = normalize_total_sources(sheet)
         renamed.append(sheet if name == sheet['name'] else {**sheet,'name':name})
     if all(original is updated for original, updated in zip(sheets, renamed)):
         return data
@@ -148,7 +148,7 @@ def _publication_rows(sheet):
     if sheet is None:
         return indexed
     marks = defaultdict(dict)
-    for tag in ('reportedTotals', 'adminTotals', 'literalCells', 'derivedCells', 'zeroFallbackCells'):
+    for tag in ('manualTotals', 'literalCells', 'derivedCells', 'zeroFallbackCells'):
         for address in sheet.get(tag, []):
             row, col = map(int, address.split(':'))
             marks[row].setdefault(col-1, []).append(tag)
@@ -216,7 +216,7 @@ def publication_changes(published, candidate):
 def _history_value(value):
     if isinstance(value, tuple):
         value, tags = value
-        labels = {'reportedTotals':'上报值','adminTotals':'管理员核定','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
+        labels = {'manualTotals':'手动填报值','literalCells':'历史值','derivedCells':'计算值','zeroFallbackCells':'缺值按零'}
         return f"{value if value is not None else '—'}（{'、'.join(labels.get(t,t) for t in tags)}）"
     return value
 
@@ -300,14 +300,14 @@ class CampaignStore:
                 db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
                 version = db.execute('PRAGMA user_version').fetchone()[0]
                 # Older migrations below also run against the current sheet names.
-                if version < 5:
+                if version < 6:
                     self._migrate_stored_sheets(db)
                 if version < 2:
                     self._migrate_progress_data(db, version)
                 if version < 3:
                     self._repair_daily_draft_identities(db)
-                if version < 5:
-                    db.execute('PRAGMA user_version=5')
+                if version < 6:
+                    db.execute('PRAGMA user_version=6')
         self._project(check_contents=True)
 
     @staticmethod

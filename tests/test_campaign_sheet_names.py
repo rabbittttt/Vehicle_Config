@@ -70,6 +70,7 @@ class CampaignSheetNamesTests(unittest.TestCase):
             saved = store.save(0,edits,'甲',publish=True)
             published = store.published()
             legacy = {'sheets':deepcopy(saved['sheets'])}
+            legacy['sheets'][0]['adminTotals'] = legacy['sheets'][0].pop('manualTotals')
             legacy['sheets'][0]['importedTotals'] = {'2:17':16050,'2:20':11113}
             with closing(store.connect()) as db, db:
                 db.execute('PRAGMA user_version=4')
@@ -82,7 +83,7 @@ class CampaignSheetNamesTests(unittest.TestCase):
             self.assertEqual(upgraded.published(1),published)
             self.assertEqual(json.loads(store.snapshot.read_text(encoding='utf-8')),published)
             with closing(upgraded.connect()) as db, db:
-                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],5)
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],6)
                 self.assertNotIn('importedTotals',db.execute('SELECT data FROM draft').fetchone()[0])
                 base = db.execute('SELECT data FROM edit_bases WHERE token=?',(token,)).fetchone()[0]
                 self.assertEqual(json.loads(zlib.decompress(base)),{'sheets':saved['sheets']})
@@ -90,6 +91,42 @@ class CampaignSheetNamesTests(unittest.TestCase):
             result = upgraded.preview(1,[],merge=True,view_token=token,base_sheets=legacy['sheets'])
             self.assertEqual(result['sheets'],saved['sheets'])
             self.assertEqual(CampaignStore(root).get(),saved)
+
+    def test_v5_same_day_sum_and_manual_zero_stay_manual_after_upgrade(self):
+        with TemporaryDirectory() as root:
+            store = CampaignStore(root)
+            edits = [dict(sheet=SUMMARY,row=2,col=col,value=value)
+                     for col,value in [(1,'甲'),(11,'2026-01-01'),(12,'2026-01-01')]]
+            converted = dict(sheet='小转大进度',model='甲',day=1,value=3)
+            edits.extend([converted, dict(sheet='直接大定进度',model='甲',day=1,value=2)])
+            edits.extend(dict(sheet=SUMMARY,row=2,col=col,value=value,adminTotal=True)
+                         for col,value in [(16,10),(17,3),(20,0)])
+            saved = store.save(0,edits,'甲',publish=True)
+            legacy = {'sheets':deepcopy(saved['sheets'])}
+            summary = legacy['sheets'][0]
+            summary.pop('manualTotals')
+            summary['reportedTotals'] = ['2:16','2:17']
+            summary['adminTotals'] = ['2:20']
+            summary['rows'][1][17] = .77
+            summary['literalCells'] = ['2:18']
+            with closing(store.connect()) as db, db:
+                db.execute('PRAGMA user_version=5')
+                db.execute('UPDATE draft SET data=?',(encode(legacy),))
+                db.execute('UPDATE publications SET data=? WHERE revision=1',(encode(legacy),))
+            upgraded = CampaignStore(root)
+            draft = upgraded.get()
+            current = draft['sheets'][0]
+            self.assertEqual(current['manualTotals'],['2:16','2:17','2:20'])
+            self.assertNotIn('reportedTotals',current)
+            self.assertNotIn('adminTotals',current)
+            self.assertEqual(current['rows'][1][15:20],[10,3,.3,5,0])
+            self.assertTrue(draft['hasUnpublishedChanges'])
+            self.assertTrue(upgraded.publish_preview(1,[])['changes'])
+            self.assertFalse(upgraded.save(1,[],'甲',publish=True)['hasUnpublishedChanges'])
+            self.assertEqual(upgraded.published(1)['sheets'][0]['rows'][1][17],.77)
+            self.assertEqual(upgraded.published(2)['sheets'][0]['rows'][1][17],.3)
+            changed = upgraded.save(2,[dict(converted,value=6)],'甲')
+            self.assertEqual(changed['sheets'][0]['rows'][1][15:20],[10,3,.3,8,0])
 
     def test_ambiguous_summary_names_roll_back_the_whole_upgrade(self):
         with TemporaryDirectory() as root:

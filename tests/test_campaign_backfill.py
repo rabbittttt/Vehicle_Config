@@ -91,7 +91,7 @@ class BackfillTests(unittest.TestCase):
         for changes in ([observation(launch,2,None)], [observation(launch,1,None)]):
             self.assertNotIn(22,review_daily_totals(apply_edits(data,changes))[2])
 
-    def test_stage_deletion_and_recalculation_use_only_current_daily_totals(self):
+    def test_stage_deletion_preserves_manual_zero_and_updated_daily_evidence(self):
         source = apply_edits(empty_workbook(),[header_edit(1,'前一车型')]+[
             {**edit,'row':3} for edit in schedule()]+[
             observation('小转大进度',1,2), observation('小转大进度',2,0)])
@@ -103,7 +103,8 @@ class BackfillTests(unittest.TestCase):
         imported = import_workbook(stream.getvalue())
         data = apply_edits(imported,[dict(sheet=SUMMARY,action='deleteModel',value='前一车型')])
         self.assertNotIn('importedTotals',sheet(data,SUMMARY))
-        self.assertEqual(review(data,17),2)
+        self.assertEqual(review(data,17),0)
+        self.assertEqual(sheet(data,SUMMARY)['manualTotals'],['2:17'])
         self.assertEqual(review_daily_totals(data)[2][17],2)
         partial = apply_edits(data,[observation('小转大进度',2,None)])
         self.assertNotIn(17,review_daily_totals(partial)[2])
@@ -176,11 +177,48 @@ class BackfillTests(unittest.TestCase):
         summary['reportedTotals'] = ['2:17']
         historical = apply_edits(extended,[])
         self.assertEqual(review(historical,17),99)
-        self.assertEqual(sheet(historical,SUMMARY)['reportedTotals'],['2:17'])
-        calculated = apply_edits(extended,changes)
-        self.assertEqual(review(calculated,17),10)
-        self.assertNotIn('reportedTotals',sheet(calculated,SUMMARY))
-        self.assertEqual(review(apply_edits(calculated,[observation(name,4,9)]),17),12)
+        self.assertEqual(sheet(historical,SUMMARY)['manualTotals'],['2:17'])
+        self.assertNotIn('reportedTotals',sheet(historical,SUMMARY))
+        filled = apply_edits(extended,changes)
+        self.assertEqual(review(filled,17),99)
+        self.assertEqual(review_daily_totals(filled)[2][17],10)
+        self.assertEqual(review(apply_edits(filled,[observation(name,4,9)]),17),99)
+        replaced = apply_edits(filled,[dict(header_edit(17,12),adminTotal=True)])
+        self.assertEqual(review(replaced,17),12)
+        self.assertEqual(sheet(replaced,SUMMARY)['manualTotals'],['2:17'])
+        self.assertNotIn('adminTotals',sheet(replaced,SUMMARY))
+        resumed = apply_edits(replaced,[dict(header_edit(17,None),adminTotal=True)])
+        self.assertEqual(review(resumed,17),10)
+        self.assertNotIn('manualTotals',sheet(resumed,SUMMARY))
+
+    def test_existing_total_beats_later_detail_even_when_first_complete_sum_matches(self):
+        data = apply_edits(empty_workbook(),schedule()+[observation('小转大进度',1,4)])
+        row = sheet(data,SUMMARY)['rows'][1]
+        row.extend([None]*(17-len(row)))
+        row[16] = 5
+        filled = apply_edits(data,[observation('小转大进度',2,1)])
+        updated = apply_edits(filled,[observation('小转大进度',2,3)])
+        self.assertEqual(review(updated,17),5)
+        self.assertEqual(review_daily_totals(updated)[2][17],7)
+        self.assertIn('2:17',sheet(updated,SUMMARY)['manualTotals'])
+
+    def test_all_six_rates_ignore_stale_cells_and_never_fall_back_to_zero(self):
+        base = apply_edits(empty_workbook(),schedule()+[
+            dict(header_edit(i,v),adminTotal=True) for i,v in [(16,100),(17,20),(19,40),(20,20),(22,5)]
+        ]+[header_edit(26,30),header_edit(28,15)])
+        cols = (18,21,23,27,29,30)
+        summary = sheet(base,SUMMARY)
+        summary['literalCells'] = ['2:13'] + [f'2:{i}' for i in cols]
+        summary['zeroFallbackCells'] = [f'2:{i}' for i in cols]
+        for col in cols:
+            summary['rows'][1][col-1] = .77
+        updated = apply_edits(base,[])
+        self.assertEqual([review(updated,i) for i in cols],[.2,.5,.05,.75,.5,.375])
+        self.assertEqual(sheet(updated,SUMMARY)['literalCells'],['2:13'])
+        self.assertNotIn('zeroFallbackCells',sheet(updated,SUMMARY))
+        for value in (0,None):
+            reset = apply_edits(base,[dict(header_edit(i,value),adminTotal=True) for i in (16,19)]+[header_edit(26,value)])
+            self.assertEqual([review(reset,i) for i in cols],[None]*6)
 
     def test_derived_summary_cells_are_read_only_even_for_historical_values(self):
         data = apply_edits(empty_workbook(), schedule())
@@ -225,7 +263,9 @@ class BackfillTests(unittest.TestCase):
         sheet(complete,SUMMARY)['rows'][1][18]=14
         self.assertEqual(review(apply_edits(complete,[observation(source,2,9)]),19),14)
         matched=apply_edits(complete,[observation(source,2,9)])
-        self.assertEqual(review(apply_edits(matched,[observation(source,2,10)]),19),15)
+        changed = apply_edits(matched,[observation(source,2,10)])
+        self.assertEqual(review(changed,19),14)
+        self.assertEqual(review_daily_totals(changed)[2][19],15)
 
     def test_daily_gross_is_absent_from_all_new_data_and_rejects_edits(self):
         base = apply_edits(empty_workbook(),schedule()+[

@@ -136,7 +136,7 @@ class Records:
         self.sheets = {s['name']:s for s in data['sheets']}
         self.records = defaultdict(list)
         self.new_rows = {}
-        self.manual = set(self.sheets[SUMMARY].get('adminTotals', []))
+        self.manual = set(self.sheets[SUMMARY].get('manualTotals', []))
         for sheet in data['sheets']:
             name = sheet['name']
             headers = {id(sheet['rows'][n-1]):{field:i for i,field in enumerate(sheet['rows'][n-1])}

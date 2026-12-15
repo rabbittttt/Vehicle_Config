@@ -63,19 +63,21 @@ class CampaignWorkbookTests(unittest.TestCase):
         self.assertEqual(['车型甲',0,9],data['sheets'][1]['rows'][1])
         validate_publication(data)
 
-    def test_cached_formulas_and_historical_override_in_reordered_columns(self):
+    def test_reordered_rates_use_the_manual_total_before_daily_detail(self):
         raw = self.legacy(['代际名','小订转化率','总小订','小订转大定量'],
                           ['甲','=IF(C2,D2/C2,0)','=SUM(1,9)',2],
                           {'B2':('n','0.2'),'C2':('n','10')})
         data = import_workbook(raw)
-        self.assertIn('2:18',data['sheets'][0]['literalCells'])
+        self.assertNotIn('2:18',data['sheets'][0]['literalCells'])
         quantities = [daily('甲', '', '2026-01-01', 20)]
         edited = apply_edits(data, quantities)
         self.assertEqual(.2,edited['sheets'][0]['rows'][1][17])
         raw = self.legacy(['代际名','小订转化率','总小订','小订转大定量'],
                           ['甲','=D2/C2',10,2],{'B2':('n','0.2')})
         edited = apply_edits(import_workbook(raw), quantities)
-        self.assertEqual(.1,edited['sheets'][0]['rows'][1][17])
+        self.assertEqual(.2,edited['sheets'][0]['rows'][1][17])
+        cleared = apply_edits(edited,[dict(sheet=SUMMARY,row=2,col=16,value=None,adminTotal=True)])
+        self.assertEqual(.1,cleared['sheets'][0]['rows'][1][17])
 
     def test_wrapped_canonical_and_legacy_summary_headers(self):
         for header in ('小订后退定占比', '小订后退定\n 占比', '小订后退订\r\n\u3000占比'):
@@ -85,7 +87,7 @@ class CampaignWorkbookTests(unittest.TestCase):
                 row = ['甲'] + [None] * 21 + [.25]
                 sheet = import_workbook(self.legacy(fields, row))['sheets'][0]
                 self.assertEqual(sheet['rows'][0][22], '小订后退定占比')
-                self.assertEqual(sheet['rows'][1][22], .25)
+                self.assertIsNone(sheet['rows'][1][22])
                 fields[29] = '退订\n占比'
                 with self.assertRaisesRegex(ValueError, 'AD1.*重复对应.*小订后退定占比'):
                     import_workbook(self.legacy(fields, row))
@@ -164,7 +166,7 @@ class CampaignWorkbookTests(unittest.TestCase):
 
     def test_reordered_zero_denominator_and_explicit_iferror_fallback(self):
         fields = ['代际名', '留存大定到锁单率', '首销期锁单', '净大定']
-        for formula, expected in [('=C2/D2', None), ('=IFERROR(C2/D2,0)', 0),
+        for formula, expected in [('=C2/D2', None), ('=IFERROR(C2/D2,0)', None),
                                   ('=IFERROR(C2/D2,"")', None)]:
             with self.subTest(formula=formula):
                 data = import_workbook(self.legacy(fields, ['甲', formula, 2, 0]))
@@ -177,26 +179,27 @@ class CampaignWorkbookTests(unittest.TestCase):
                 row = reset['sheets'][0]['rows'][1]
                 self.assertEqual(dict(zip(SUMMARY_FIELDS, row)).get(fields[1]), expected)
 
-    def test_lock_ratio_respects_valid_independent_cache_and_rejects_unknown_formulas_without_it(self):
+    def test_lock_ratio_recomputes_despite_cache_and_rejects_unknown_formulas_without_it(self):
         fields = ['代际名', '首销期锁单', '净大定', '留存大定到锁单率']
         for formula in ('=B2/C3', '=IFERROR(B2/C2,0.8)'):
             with self.subTest(formula=formula):
                 with self.assertRaisesRegex(ValueError, '阶段汇总 D2'):
                     import_workbook(self.legacy(fields, ['甲', 2, 8, formula]))
         data = import_workbook(self.legacy(fields, ['甲', 2, 8, '=B2/C2'], {'D2': ('n', '0.8')}))
-        self.assertIn('2:29', data['sheets'][0]['literalCells'])
+        self.assertNotIn('2:29', data['sheets'][0]['literalCells'])
+        self.assertEqual(data['sheets'][0]['rows'][1][28], .25)
         edited = apply_edits(data, summary(2, **{'26': 4}))
-        self.assertEqual(edited['sheets'][0]['rows'][1][28], .8)
+        self.assertEqual(edited['sheets'][0]['rows'][1][28], .5)
 
-    def test_actual_ac31_legacy_division_uses_its_referenced_column(self):
+    def test_legacy_ac31_rate_ignores_incorrect_denominator_and_cached_value(self):
         # The archived file divides by physical column B, even when B is not net orders.
         cases = [
-            ('二级代际名', None, ('e', '#DIV/0!'), None),
-            ('总小订', 0, ('e', '#DIV/0!'), None),
-            ('总小订', 10, None, .2),
-            ('总小订', 10, ('n', '0.8'), .8),
+            ('二级代际名', None, ('e', '#DIV/0!')),
+            ('总小订', 0, ('e', '#DIV/0!')),
+            ('总小订', 10, None),
+            ('总小订', 10, ('n', '0.8')),
         ]
-        for heading, denominator, cache, expected in cases:
+        for heading, denominator, cache in cases:
             with self.subTest(heading=heading, denominator=denominator, cache=cache):
                 fields = SUMMARY_FIELDS.copy()
                 if heading != '二级代际名':
@@ -215,11 +218,11 @@ class CampaignWorkbookTests(unittest.TestCase):
                 self.assertEqual(sheet['rows'][1][0], '车型甲')
                 self.assertEqual(sheet['rows'][30][0], '车型乙')
                 field = '留存大定到锁单率'
-                self.assertEqual(dict(zip(SUMMARY_FIELDS, sheet['rows'][30])).get(field), expected)
-                self.assertIn('31:29', sheet['literalCells'])
+                self.assertEqual(dict(zip(SUMMARY_FIELDS, sheet['rows'][30])).get(field), .5)
+                self.assertNotIn('31:29', sheet['literalCells'])
                 edited = apply_edits(data, summary(31, **{'26': 8, '28': 1}))
                 row = edited['sheets'][0]['rows'][30]
-                self.assertEqual(dict(zip(SUMMARY_FIELDS, row)).get(field), expected)
+                self.assertEqual(dict(zip(SUMMARY_FIELDS, row)).get(field), .125)
 
     def test_other_excel_errors_and_cross_row_division_still_locate_the_cell(self):
         fields = ['代际名', '首销期锁单', '净大定', '留存大定到锁单率']

@@ -728,8 +728,7 @@ footer #error-notice {
 .campaign-rates dl > div { display:grid; grid-template-columns:minmax(7em,1fr) minmax(0,2fr); gap:12px; padding:8px 0; }
 .campaign-rates dd { margin:0; }
 .campaign-rates dd output { display:inline; min-height:0; padding:0; color:var(--text); font-variant-numeric:tabular-nums; }
-.campaign-rates dd small { display:block; overflow-wrap:anywhere; }
-.campaign-rates dd small:not(.campaign-discrepancy) { color:var(--muted); }
+.campaign-rates dd small { display:block; color:var(--muted); overflow-wrap:anywhere; }
 .campaign-discrepancy { display:block; color:var(--pending-text); font-size:var(--type-note); font-variant-numeric:tabular-nums; }
 .report-matrix {
   max-width:100%; max-height:clamp(16rem,calc(100dvh - 245px),70rem);

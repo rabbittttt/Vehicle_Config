@@ -994,25 +994,21 @@ def _days(start, end):
     return count
 
 
-def _calculated_summary_value(row, col, *, zero_fallback=False):
+def _calculated_summary_value(row, col):
     values = [_get(row,i-1) for i in SUMMARY_INPUTS[col]]
     if col in (13,14):
         return _days(*values)
     if not all(isinstance(value,(int,float)) for value in values):
         return None
     amount,total = values
-    if total:
-        return amount/total
-    return 0 if zero_fallback and col != 27 else None
+    return amount/total if total>0 else None
 
 
-def _summary_calculate(sheet, n, changed):
-    row = sheet['rows'][n-1]
-    for col in COMPUTED:
-        coord = f'{n}:{col}'
-        if changed.intersection(SUMMARY_INPUTS[col]) and coord not in sheet['literalCells']:
-            _put(row,col-1,_calculated_summary_value(row,col,zero_fallback=coord in sheet.get('zeroFallbackCells',())))
-            changed.add(col)
+def _update_duration(sheet, n, changed_col):
+    for col in (13,14):
+        if changed_col in SUMMARY_INPUTS[col] and f'{n}:{col}' not in sheet['literalCells']:
+            row = sheet['rows'][n-1]
+            _put(row,col-1,_calculated_summary_value(row,col))
 
 
 def _locations(sheet, primary, secondary, section=None):
@@ -1292,49 +1288,53 @@ def review_daily_totals(data):
     return _observed_totals(sheets, include_cancellations=True)
 
 
-def _reconcile_totals(sheets, previous=None):
-    summary = sheets[SUMMARY]
-    current = _observed_totals(sheets)
-    historical_reports = set(summary.get('reportedTotals', ()))
-    overrides = set(summary.get('adminTotals', ()))
-    previous = previous or {}
-    for n in previous.keys() | current.keys():
-        row = summary['rows'][n-1]
-        changed = set()
-        before,after = previous.get(n,{}),current.get(n,{})
-        for col in before.keys() | after.keys():
-            historical_reports.discard(f'{n}:{col}')
-            if f'{n}:{col}' in overrides:
-                continue
-            value = _get(row,col-1)
-            # When evidence disappears, clear a formerly calculated total. Historical
-            # totals without a complete source are outside both sets and stay intact.
-            if value != after.get(col):
-                _put(row,col-1,after.get(col))
-                changed.add(col)
-        _summary_calculate(summary,n,changed)
-    # Older drafts used preorder volume as the denominator. Refresh even without an edit.
-    historical_rates = set(summary['literalCells'])
-    for n,row in enumerate(summary['rows'][1:],2):
-        address = f'{n}:27'
-        if address in historical_rates:
-            if any(_get(row,col-1) is None for col in RATIOS[27]):
-                continue
-            historical_rates.remove(address)
-        rate = _calculated_summary_value(row,27)
-        if _get(row,26) != rate:
-            _put(row,26,rate)
-    summary['literalCells'] = [cell for cell in summary['literalCells'] if cell in historical_rates]
-    if historical_reports:
-        summary['reportedTotals'] = sorted(historical_reports)
-    else:
-        summary.pop('reportedTotals',None)
-
-
-def without_imported_totals(sheet):
-    if 'importedTotals' not in sheet:
+def normalize_total_sources(sheet):
+    """The row stores the only value. manualTotals marks cells entered independently of daily detail."""
+    if not any(key in sheet for key in ('importedTotals','adminTotals','reportedTotals')):
         return sheet
-    return {key:value for key,value in sheet.items() if key!='importedTotals'}
+    sheet = dict(sheet)
+    sheet.pop('importedTotals',None)
+    manual = set(sheet.get('manualTotals', ()))
+    for key in ('adminTotals','reportedTotals'):
+        manual.update(sheet.pop(key, ()))
+    if manual:
+        sheet['manualTotals'] = sorted(manual)
+    return sheet
+
+
+def _reconcile_totals(sheets, *, loading=False):
+    summary = sheets[SUMMARY]
+    observed = _observed_totals(sheets)
+    manual = set(summary.get('manualTotals', ()))
+    # Retire cached percentages, but leave duration overrides and other cells intact.
+    for field in ('literalCells','zeroFallbackCells','derivedCells'):
+        if field in summary:
+            kept = [cell for cell in summary[field] if int(cell.rsplit(':',1)[1]) not in RATIOS]
+            if kept or field=='literalCells':
+                summary[field] = kept
+            else:
+                summary.pop(field)
+    for n,row in enumerate(summary['rows'][1:],2):
+        daily = observed.get(n,{})
+        for col in BACKFILLED:
+            address = f'{n}:{col}'
+            value = _get(row,col-1)
+            # Older drafts did not mark every independent total. Classify before
+            # applying any edits so a changed day cannot turn an auto sum into a manual one.
+            if loading and value is not None and value != daily.get(col):
+                manual.add(address)
+            if value is None:
+                manual.discard(address)
+            if address not in manual and value != daily.get(col):
+                _put(row,col-1,daily.get(col))
+        for col in RATIOS:
+            rate = _calculated_summary_value(row,col)
+            if _get(row,col-1) != rate:
+                _put(row,col-1,rate)
+    if manual:
+        summary['manualTotals'] = sorted(manual)
+    else:
+        summary.pop('manualTotals',None)
 
 
 def prune_progress_data(data):
@@ -1345,7 +1345,7 @@ def prune_progress_data(data):
         if name not in IMPORT_SHEETS:
             continue
         if name == SUMMARY:
-            sheet = without_imported_totals(sheet)
+            sheet = normalize_total_sources(sheet)
             if sheet['computed'] != COMPUTED:
                 sheet = {**sheet, 'computed':COMPUTED.copy()}
         if name in PROGRESS_SHEETS:
@@ -1365,7 +1365,7 @@ def prune_progress_data(data):
 def backfill_totals(data):
     data = anchor_historical_days(prune_progress_data(data))
     sheets = {sheet['name']:sheet for sheet in data['sheets']}
-    _reconcile_totals(sheets)
+    _reconcile_totals(sheets,loading=True)
     return data
 
 
@@ -1436,7 +1436,7 @@ def _update_dependents(sheets, source, n, before):
         _put(row,idx,new_key[1] or None)
 
 
-def _delete_model(sheets, name, previous):
+def _delete_model(sheets, name):
     if not isinstance(name, str) or not name or not any(
             _get(row,0)==name for row in sheets[SUMMARY]['rows'][1:]):
         raise ValueError('车型与日程中找不到要删除的车型')
@@ -1449,16 +1449,13 @@ def _delete_model(sheets, name, previous):
                 positions[n] = len(rows)
         sheet['rows'] = rows
         _refresh_headers(sheet)
-        for field in ('literalCells','reportedTotals','adminTotals','derivedCells','zeroFallbackCells'):
+        for field in ('literalCells','manualTotals','derivedCells','zeroFallbackCells'):
             if field in sheet:
                 coords = (value.split(':') for value in sheet[field])
                 sheet[field] = [f'{positions[int(n)]}:{col}' for n,col in coords if int(n) in positions]
         for field in ('historicalIdentities','historicalDayStarts'):
             if field in sheet:
                 sheet[field] = [key for key in sheet[field] if key[0]!=name]
-        if sheet['name']==SUMMARY:
-            previous = {positions[n]:values for n,values in previous.items() if n in positions}
-    return previous
 
 
 def apply_edits(data, edits, *, observe=None, display_names=None):
@@ -1468,7 +1465,6 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
     if not edits:
         return result
     sheets = {s['name']:s for s in result['sheets']}
-    previous = _observed_totals(sheets)
     schedule_identity_changed = False
     alias_names = set(display_names or {}) | set((display_names or {}).values())
     roster = None
@@ -1483,7 +1479,7 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
         if edit.get('action')=='deleteModel':
             if sheet['name']!=SUMMARY:
                 raise ValueError('请从车型与日程删除车型')
-            previous = _delete_model(sheets,edit['value'],previous)
+            _delete_model(sheets,edit['value'])
             roster = None
             continue
         if 'model' in edit:
@@ -1536,19 +1532,17 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
                 raise ValueError('核定总数须为非负整数')
             if edit.get('correctOriginal'):
                 raise ValueError('阶段汇总已更新，请刷新页面后重试')
-            recalculate = {f'{n}:{rate}' for rate,inputs in RATIOS.items() if col in inputs}
-            sheet['literalCells'] = [cell for cell in sheet['literalCells'] if cell not in recalculate]
             if col in BACKFILLED:
                 address = f'{n}:{col}'
-                overrides = set(sheet.get('adminTotals', ()))
+                overrides = set(sheet.get('manualTotals', ()))
                 if value is None:
                     overrides.discard(address)
                 else:
                     overrides.add(address)
                 if overrides:
-                    sheet['adminTotals'] = sorted(overrides)
+                    sheet['manualTotals'] = sorted(overrides)
                 else:
-                    sheet.pop('adminTotals',None)
+                    sheet.pop('manualTotals',None)
         if header[col-1] in PREORDER_DATES:
             # The two cells describe one period. Reopening it with just a start
             # date leaves the end unknown; opting out clears its duration.
@@ -1566,7 +1560,7 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
             if col in (1,2):
                 schedule_identity_changed = True
                 roster = None
-            _summary_calculate(sheet,n,{col})
+            _update_duration(sheet,n,col)
             if before:
                 _update_dependents(sheets,sheet,n,before)
     if display_names:
@@ -1575,7 +1569,7 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
     elif schedule_identity_changed:
         result = normalize_daily_identities(result)
         sheets = {sheet['name']:sheet for sheet in result['sheets']}
-    _reconcile_totals(sheets, previous)
+    _reconcile_totals(sheets)
     size = sum(len(row) for s in result['sheets'] for row in s['rows'])
     if size > MAX_CELLS or any(len(s['rows'])>MAX_ROWS for s in result['sheets']):
         raise ValueError('数据表超出大小限制')

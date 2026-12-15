@@ -141,7 +141,7 @@ def _summary_row(cells, caches, mapping, ignored, n, epoch, source):
     if na_dates:
         _mark_no_preorder(row,(8,9),f'{source}第 {n} 行')
     for col,kind in sorted(pending.items()):
-        row[col-1] = _calculated_summary_value(row,col,zero_fallback=kind=='zero')
+        row[col-1] = _calculated_summary_value(row,col)
     for col,(a,b) in RATIOS.items():
         value,numerator,denominator = (row[i-1] for i in (col,a,b))
         if col in zero_fallback and denominator==0 and value==0:
