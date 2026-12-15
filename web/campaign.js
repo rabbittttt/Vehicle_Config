@@ -73,10 +73,7 @@ const campaignEditor = (() => {
       if (value.every(date=>date==='NA')) return '无小订';
       return '开始 '+conflictValue(value[0])+'　结束 '+conflictValue(value[1]);
     }
-    if (typeof value==='object') {
-      const original=Number.isFinite(value.original) ? '，原填总计 '+numericText(value.original) : '';
-      return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）')+original;
-    }
+    if (typeof value==='object') return conflictValue(value.value)+(value.manual?'（手动核定）':'（自动回填）');
     return String(value);
   }
   function chooseConflicts(conflicts,previous,owner,retry) {
@@ -250,14 +247,20 @@ const campaignEditor = (() => {
   const summaryColumns = [15,16,17,19,18,20,21,22,25,26,27,28,29];
   const rateFormat = new Intl.NumberFormat('zh-CN',{style:'percent',minimumFractionDigits:2,maximumFractionDigits:2});
   const rateText = value => Number.isFinite(value) ? rateFormat.format(value) : '—';
-  function summaryRateReader(info) {
+  function rateCheck({value,computed},detail=false) {
+    if (!Number.isFinite(value) || !Number.isFinite(computed) || percentage(value)===percentage(computed)) return '';
+    const calculated=detail || rateText(value)===rateText(computed) ? percentage(computed) : rateText(computed);
+    return `<small class="campaign-discrepancy">按数量计算 ${esc(calculated)}</small>`;
+  }
+  function summaryRateReader(info,form=null) {
     const historical=new Set(info.literalCells);
     const zeroFallback=new Set(info.zeroFallbackCells);
-    return (row,[rate,numerator,denominator],quantity=i=>info.rows[row-1][i])=>{
+    return (row,[rate,numerator,denominator])=>{
       const record=info.rows[row-1], address=row+':'+(rate+1);
-      const top=quantity(numerator), bottom=quantity(denominator);
+      const top=totalAmount(record,row,numerator,form), bottom=totalAmount(record,row,denominator,form);
       const hasQuantities=Number.isFinite(top) && Number.isFinite(bottom);
-      const independent=historical.has(address) && Number.isFinite(record[rate]) && !(rate===26 && hasQuantities);
+      const revised=[numerator,denominator].some(i=>readOnlyTotalColumns.includes(i) && changedInput(form,i));
+      const independent=!revised && historical.has(address) && Number.isFinite(record[rate]) && !(rate===26 && hasQuantities);
       let computed=null;
       if (hasQuantities) {
         if (bottom>0) computed=top/bottom;
@@ -265,7 +268,7 @@ const campaignEditor = (() => {
       }
       const applicable=!noSmallOrders(record) || denominator!==15 || used(record[rate]);
       const value=independent ? record[rate] : applicable ? computed : null;
-      return {top,bottom,computed,independent,value,applicable};
+      return {top,bottom,computed,value,applicable};
     };
   }
   function summaryRows(query, columns, extraMatch) {
@@ -309,6 +312,16 @@ const campaignEditor = (() => {
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料', Boolean(query||brand||model||year));
   }
+  function changedInput(form,index) {
+    const input=form?.elements['f'+index];
+    return input && input.value!==input.defaultValue ? input : null;
+  }
+  function totalAmount(record,row,index,form) {
+    const input=changedInput(form,index);
+    if (!input) return record[index];
+    if (!input.value && readOnlyTotalColumns.includes(index) && index!==21) return current.reviewDailyTotals?.[row]?.[index+1];
+    return input.validity.valid && Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
+  }
   function totalChecks(info,row,index,form=null) {
     const record=info.rows[row-1], notes=[];
     if (!readOnlyTotalColumns.includes(index) || (noSmallOrders(record) && smallOrderTotals.includes(index))) return notes;
@@ -318,27 +331,14 @@ const campaignEditor = (() => {
       const short=`${label} ${delta>0?'+':'−'}${numericText(Math.abs(delta))}`;
       notes.push({short,detail:`${detail}，${short}`});
     };
-    const daily=current.reviewDailyTotals?.[row];
-    const changedInput=i=>{
-      const input=form?.elements['f'+i];
-      return input && input.value!==input.defaultValue ? input : null;
-    };
-    function amount(i) {
-      const input=changedInput(i);
-      if (!input) return record[i];
-      if (!input.value && i!==21) return daily?.[i+1];
-      return input.validity.valid ? input.valueAsNumber : null;
-    }
-    const col=index+1, observed=daily?.[col], input=changedInput(index);
-    const override=index!==21 && (input ? Boolean(input.value) : info.adminTotals?.includes(row+':'+col));
-    const original=form?.elements['correct'+index]?.checked ? observed : info.importedTotals?.[row+':'+col];
-    const reported=index===21 || override ? amount(index) : original;
-    const source=override?'核定总计':index===21?'填报总计':'原填总计';
+    const amount=i=>totalAmount(record,row,i,form);
+    const observed=current.reviewDailyTotals?.[row]?.[index+1], reported=amount(index);
+    const input=changedInput(form,index);
+    const manual=input ? Boolean(input.value) : info.adminTotals?.includes(row+':'+(index+1));
+    const source=index===21?'填报总计':manual?'核定总计':'当前总计';
     compare('逐日差额',reported,observed,`${source} ${numericText(reported)}，逐日合计 ${numericText(observed)}`);
-    if (current.reviewDailyTotals && !Number.isFinite(observed) && (used(reported) || used(amount(index)))) {
+    if (current.reviewDailyTotals && !Number.isFinite(observed) && used(reported)) {
       notes.push({detail:'缺少可核对的完整逐日明细'});
-    } else if (Number.isFinite(observed) && !Number.isFinite(reported)) {
-      notes.push({detail:`逐日合计 ${numericText(observed)}，无独立填报总计`});
     }
     if (index===18) {
       const direct=amount(19), converted=noSmallOrders(record)?0:amount(16);
@@ -366,8 +366,8 @@ const campaignEditor = (() => {
       const cells=summaryColumns.map(index=>{
         const rate=rateColumns.get(index);
         if (rate) {
-          const {value,independent}=readRate(row,rate);
-          return `<td class="summary-rate">${rateText(value)}${independent?'<small>历史值</small>':''}</td>`;
+          const result=readRate(row,rate);
+          return `<td class="summary-rate">${rateText(result.value)}${rateCheck(result)}</td>`;
         }
         const differences=totalChecks(info,row,index).filter(note=>note.short).map(note=>
           `<small class="campaign-discrepancy" title="${esc(note.detail)}">${esc(note.short)}</small>`).join('');
@@ -397,7 +397,7 @@ const campaignEditor = (() => {
       .filter(([,cols])=>cols.length) : totalsGroups;
     rowForm(info,row,totalColumns,subject+' · '+viewLabels.businessTotals,groups);
     const form=$('#dialog-body form');
-    const readRate=summaryRateReader(info);
+    const readRate=summaryRateReader(info,form);
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
     const checks=new Map();
     for (const index of readOnlyTotalColumns) {
@@ -409,22 +409,6 @@ const campaignEditor = (() => {
       checks.set(index,hint);
       control.closest('label').append(hint);
       control.setAttribute('aria-describedby',id);
-      const address=row+':'+(index+1);
-      const daily=current.reviewDailyTotals?.[row]?.[index+1];
-      const original=info.importedTotals?.[address];
-      if (control.tagName==='INPUT' && index!==21 && !info.adminTotals?.includes(address) &&
-          Number.isFinite(original) && Number.isFinite(daily) && original!==daily) {
-        const label=control.closest('label');
-        const wrapper=document.createElement('div');
-        label.replaceWith(wrapper);
-        wrapper.append(label);
-        wrapper.insertAdjacentHTML('beforeend',`<label class="check-label"><input type="checkbox" name="correct${index}">纠正原填总计为 ${numericText(daily)}</label>`);
-        const checkbox=form.elements['correct'+index];
-        control.addEventListener('input',()=>{
-          checkbox.disabled=control.valueAsNumber!==daily;
-          checkbox.checked=!checkbox.disabled;
-        });
-      }
     }
     function renderChecks() {
       for (const [index,hint] of checks) {
@@ -439,18 +423,14 @@ const campaignEditor = (() => {
 
     form.insertAdjacentHTML('beforeend','<details class="campaign-rates wide"><summary>查看比例</summary><dl></dl></details>');
     const details=form.querySelector('.campaign-rates');
-    function quantity(index) {
-      const input=form.elements['f'+index];
-      if(!input) return record[index];
-      return input.validity.valid && Number.isFinite(input.valueAsNumber) ? input.valueAsNumber : null;
-    }
     function renderRates() {
       details.querySelector('dl').innerHTML=current.summaryRates.map(definition=>{
         const [rate,numerator,denominator]=definition;
-        const {top,bottom,computed,independent,value,applicable}=readRate(row,definition,quantity);
+        const result=readRate(row,definition);
+        const {top,bottom,value,applicable}=result;
         if (!applicable) return '';
         const formula=`${labels[numerator]} ${numericText(top)} ÷ ${labels[denominator]} ${numericText(bottom)}`;
-        const note=independent ? `<small>历史值${computed!==null && percentage(computed)!==percentage(value) ? '，按数量计算 '+esc(percentage(computed)) : ''}</small>` : '';
+        const note=rateCheck(result,true);
         return `<div><dt>${esc(labels[rate])}</dt><dd><output aria-label="${esc(labels[rate])}">${esc(percentage(value))}</output>${note}<small>${esc(formula)}</small></dd></div>`;
       }).join('');
     }
@@ -805,7 +785,7 @@ const campaignEditor = (() => {
       const label = field==='留资'?'留资日期':field;
       const total = info.name===summaryName && totalColumns.includes(i);
       const historicSmallTotal = total && noSmallOrders(r) && smallOrderTotals.includes(i);
-      const heading = esc(label)+unit+(historicSmallTotal?' <small>历史值</small>':'');
+      const heading = esc(label)+unit;
       const totalAttr = total ? ` data-review-total="${i}"` : '';
       if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${totalAttr}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
       const type = date?'date':number?'number':'text';
@@ -838,10 +818,6 @@ const campaignEditor = (() => {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
         if (noOrders && (i===5 || i===12)) continue;
         const raw = noOrders && (i===8 || i===9) ? 'NA' : String(values.get('f'+i)).trim();
-        if (adminTotal && values.has('correct'+i)) {
-          pending.push({sheet:info.name,row,col:i+1,value:current.reviewDailyTotals[row][i+1],adminTotal:true,correctOriginal:true});
-          continue;
-        }
         if (raw===original) continue;
         pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null,...(adminTotal?{adminTotal:true}:{})});
       }

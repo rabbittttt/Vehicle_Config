@@ -1,4 +1,6 @@
 import json, tempfile, threading, unittest, urllib.request, urllib.error
+import os
+from unittest.mock import patch
 from urllib.parse import quote
 from pathlib import Path
 from server import make_server
@@ -42,6 +44,54 @@ class ServiceTests(unittest.TestCase):
             self.assertEqual(json.load(urllib.request.urlopen(base+'/api/change-history'))['history'][0]['actor'], '本地编辑')
             self.assertEqual(urllib.request.urlopen(base+'/vehicle-config/app.js').status,200)
         finally:server.shutdown();server.server_close();thread.join()
+    def test_debug_can_review_only_in_writable_local_workbench(self):
+        root = Path(self.tmp.name)
+        log_dir = str(root/'logs'/'vehicle-config')
+        data_dir = root/'database'/'vehicle-config'
+        for log, readonly, proxy, account, permitted in [
+            (log_dir,False,None,'local-debug',True),
+            (log_dir,False,None,'other',False),
+            (log_dir,False,None,None,False),
+            ('',False,None,'local-debug',False),
+            (log_dir,True,None,'local-debug',False),
+            (log_dir,False,'gateway-secret','local-debug',False),
+        ]:
+            with self.subTest(log=log,readonly=readonly,proxy=bool(proxy),account=account):
+                with patch.dict(os.environ,PLANHUB_APP_LOG_DIR=log):
+                    server = make_server(data_dir,port=0,readonly=readonly,proxy_secret=proxy)
+                thread = threading.Thread(target=server.serve_forever,daemon=True)
+                thread.start()
+                try:
+                    base = 'http://127.0.0.1:'+str(server.server_port)+'/api/'
+                    headers = {}
+                    if account:
+                        identity = dict(account=account,roleCode='debug',roleName='本地调试')
+                        headers['Sop-Frame-Identity'] = quote(json.dumps(identity))
+                    if proxy:
+                        headers.update({'X-Config-User':account,'X-Config-Proxy-Key':proxy})
+                    with urllib.request.urlopen(urllib.request.Request(base+'session',headers=headers)) as response:
+                        session = json.load(response)
+                    self.assertEqual(session['canReviewTotals'],permitted)
+                    edits = [dict(sheet='阶段汇总',row=2,col=1,value='甲')]
+                    edits.extend(dict(sheet='阶段汇总',row=2,col=i,value=4,adminTotal=True)
+                                 for i in (16,17,19,20,22))
+                    body = dict(revision=0,owner='local-debug',edits=edits)
+                    headers['X-CSRF-Token'] = session['csrf']
+                    request = urllib.request.Request(base+'campaign/preview',data=json.dumps(body).encode(),headers=headers)
+                    if permitted:
+                        with urllib.request.urlopen(request) as response:
+                            row = json.load(response)['sheets'][0]['rows'][1]
+                        self.assertEqual([row[i-1] for i in (16,17,19,20,22)],[4]*5)
+                    else:
+                        with self.assertRaises(urllib.error.HTTPError) as denied:
+                            urllib.request.urlopen(request)
+                        self.assertEqual(denied.exception.code,403)
+                        denied.exception.close()
+                finally:
+                    server.shutdown()
+                    server.server_close()
+                    thread.join()
+
     def test_proxy_identity(self):
         server=make_server(Path(self.tmp.name),port=0,proxy_secret='test-secret');thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
         try:

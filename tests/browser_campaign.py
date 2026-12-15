@@ -836,6 +836,7 @@ def check_daily_total_differences(browser, *, admin=False):
         book = load_workbook(BytesIO(export_workbook(apply_edits(empty_workbook(),edits))))
         for col,count in [(16,9),(17,4),(20,0),(19,7)]:
             book['阶段汇总'].cell(2,col,count)
+        book['阶段汇总']['R2'] = .4  # Independent value, compared with 3/10 after backfill.
         launch = book['首销期退订进度']
         next(cell for cell in launch[1] if cell.value=='D1').value = 'D1(累加小订期退订)'
         source = BytesIO()
@@ -854,25 +855,27 @@ def check_daily_total_differences(browser, *, admin=False):
             fill_owner(page)
         tab(page,'reporting')
         view(page,'businessTotals')
+        target = report_row(page,model)
+        rate_warning = target.locator('td.summary-rate .campaign-discrepancy')
+        expect(rate_warning).to_have_text('按数量计算 30.00%')
+        expect(target.locator('td.summary-rate').first).to_contain_text('40.00%')
+        expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(['逐日差额 +1'])
+        dialog = page.get_by_role('dialog')
         if admin:
-            for width,col,amount in [(1440,16,10),(390,17,3)]:
+            for width,amount in [(1440,'1'),(390,'')]:
                 page.set_viewport_size({'width':width,'height':850})
                 action(page,'totals').click()
-                dialog = page.get_by_role('dialog')
-                total = dialog.locator(f'[name=f{col-1}]')
-                expect(total).to_have_value(str(amount))
-                correction = dialog.get_by_role('checkbox',name=f'纠正原填总计为 {amount}',exact=True)
-                expect(correction).to_be_visible()
-                expect(correction).not_to_be_checked()
-                total.fill('')
-                total.fill(str(amount))
-                expect(correction).to_be_checked()
-                note = dialog.locator(f'#review-total-check-{col-1}')
-                expect(note).to_be_hidden()
-                if col==16:
-                    correction.uncheck()
-                    expect(note).to_contain_text('原填总计 9')
-                    correction.check()
+                expect(dialog.get_by_role('checkbox')).to_have_count(0)
+                expect(dialog).not_to_contain_text('原填')
+                total = dialog.get_by_label('总直接大定',exact=True)
+                total.fill(amount)
+                note = dialog.locator('#review-total-check-19')
+                if amount:
+                    expect(note).to_have_text('核定总计 1，逐日合计 2，逐日差额 −1')
+                    expect(dialog.locator('#review-total-check-18')).to_contain_text('汇总差额 +1')
+                else:
+                    expect(note).to_be_hidden()
+                    expect(dialog.locator('#review-total-check-18')).to_be_hidden()
                 assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
                 confirm(page)
                 page.locator('#save').click()
@@ -880,27 +883,15 @@ def check_daily_total_differences(browser, *, admin=False):
                 page.locator('#publish').click()
                 confirm(page)
                 summary = campaign.published()['sheets'][0]
-                assert summary['importedTotals'][f'2:{col}']==amount
-                assert f'2:{col}' not in summary.get('adminTotals',[])
-                expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_count(4 if col==16 else 3)
-            action(page,'totals').click()
-            dialog.get_by_label('总直接大定',exact=True).fill('1')
-            expect(dialog.locator('#review-total-check-19')).to_have_text('核定总计 1，逐日合计 2，逐日差额 −1')
-            expect(dialog.locator('[name=correct19]')).to_be_disabled()
-            confirm(page)
-            page.locator('#publish').click()
-            confirm(page)
-            summary = campaign.published()['sheets'][0]
-            assert summary['importedTotals']['2:20']==summary['rows'][1][19]==1
-            assert summary['importedTotals']['2:19']==7
-            assert '2:20' in summary['adminTotals']
-            page.reload()
-            ready(page)
-            tab(page,'reporting')
-            view(page,'businessTotals')
-            action(page,'totals').click()
-            expect(dialog.locator('#review-total-check-19')).to_have_text('核定总计 1，逐日合计 2，逐日差额 −1')
-            expect(dialog.locator('[name=correct16]')).to_have_count(0)
+                assert 'importedTotals' not in summary
+                assert summary['rows'][1][19]==(1 if amount else 2)
+                assert ('2:20' in summary.get('adminTotals',[]))==bool(amount)
+                expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_count(3 if amount else 1)
+                page.reload()
+                ready(page)
+                tab(page,'reporting')
+                view(page,'businessTotals')
+            expect(rate_warning).to_have_text('按数量计算 30.00%')
             page.close()
             return
         for width in (1440,390):
@@ -913,24 +904,26 @@ def check_daily_total_differences(browser, *, admin=False):
             assert header.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
             expect(report_cell(report_row(page,model),'D1')).to_have_text('3')
             view(page,'businessTotals')
-            expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_text(
-                ['逐日差额 −1','逐日差额 +1','逐日差额 −2','逐日差额 +2','逐日差额 +1'])
+            expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(['逐日差额 +1'])
             action(page,'totals').click()
-            dialog = page.get_by_role('dialog')
-            expect(dialog.locator('.campaign-discrepancy')).to_have_count(5)
-            expect(dialog.get_by_role('checkbox',name='纠正原填总计')).to_have_count(0)
-            expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
+            expect(dialog.get_by_role('checkbox')).to_have_count(0)
+            expect(dialog).not_to_contain_text('原填')
+            expect(dialog).not_to_contain_text('历史值')
             expect(dialog.get_by_text('填报总计 4，逐日合计 3，逐日差额 +1',exact=True)).to_be_visible()
+            dialog.locator('.campaign-rates summary').click()
+            expect(dialog.get_by_label('小订转化率',exact=True)).to_have_text('40%')
+            hint = dialog.locator('.campaign-rates .campaign-discrepancy')
+            expect(hint).to_have_text('按数量计算 30%')
+            warning_color = dialog.locator('#review-total-check-21 small').evaluate('el=>getComputedStyle(el).color')
+            expect(hint).to_have_css('color', warning_color)
+            expect(rate_warning).to_have_css('color', warning_color)
             assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
             dialog.get_by_label('首销期留存大定',exact=True).fill('5' if width==1440 else '6')
             confirm(page)
             page.locator('#publish').click()
             confirm(page)
-            expect(report_row(page,model).locator('.campaign-discrepancy')).to_have_text(
-                ['逐日差额 −1','逐日差额 +1','逐日差额 −2','逐日差额 +2','逐日差额 +1'])
-            action(page,'totals').click()
-            expect(dialog.get_by_text('原填总计 0，逐日合计 2，逐日差额 −2',exact=True)).to_be_visible()
-            page.locator('#cancel').click()
+            expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(['逐日差额 +1'])
+            expect(rate_warning).to_have_text('按数量计算 30.00%')
         page.close()
 
 

@@ -163,21 +163,8 @@ class Records:
         if cell.sheet==SUMMARY:
             col = self.sheets[SUMMARY]['rows'][0].index(field)+1
             if col in BACKFILLED:
-                # A correction and a manual override now write the same comparison
-                # value. Resolve concurrent changes to them as a single decision.
-                address = f'{n}:{col}' if entry else None
-                original = self.sheets[SUMMARY].get('importedTotals',{}).get(address)
-                return {'value':value, 'manual':address in self.manual, 'original':original}
+                return {'value':value, 'manual':bool(entry and f'{n}:{col}' in self.manual)}
         return value
-
-    def patches(self, cell, value):
-        if isinstance(value,dict) and not value['manual']:
-            current = self.value(cell)
-            edits = [self.patch(cell,value)] if current['manual'] else []
-            if value['original'] is not None and value['original']!=current['original']:
-                edits.append({**self.patch(cell,value),'correctOriginal':True,'value':value['original']})
-            return edits
-        return [self.patch(cell,value)]
 
     def patch(self, cell, value):
         extra = {}
@@ -324,8 +311,8 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
                 for field,amount in zip(fields,chosen if group else [chosen]):
                     address = replace(cell,field=field)
                     if choice=='mine' and own!=remote:
-                        mine_patches.extend(shared.patches(address,amount))
-                    visible_patches.extend(before.patches(address,amount))
+                        mine_patches.append(shared.patch(address,amount))
+                    visible_patches.append(before.patch(address,amount))
                 patch_shared.extend(mine_patches)
                 patch_visible.extend(visible_patches)
         except Ambiguous:

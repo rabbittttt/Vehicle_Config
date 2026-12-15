@@ -13,7 +13,7 @@ import product_profiles
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
     DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES, RATIOS, RENAMED_SHEETS, SECONDARY, SUMMARY, SUMMARY_FIELDS,
-    apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook,
+    apply_edits, backfill_totals, prune_progress_data, empty_workbook, export_workbook, without_imported_totals,
     anchor_historical_days, normalize_daily_identities, normalize_generation_names, review_daily_totals, validate_publication,
 )
 
@@ -25,8 +25,8 @@ def encode(data):
 ARCHIVED_PREORDER_PROGRESS = '小订进度（历史）'
 
 
-def _rename_stored_sheets(data):
-    """Rename only sheet identifiers, including the discontinued D-indexed archive."""
+def _normalize_stored_sheets(data):
+    """Upgrade sheet names and drop obsolete comparison copies without changing cell values."""
     sheets = data['sheets']
     has_legacy_daily = any(sheet['name'] == LEGACY_DAILY for sheet in sheets)
     renamed = []
@@ -40,6 +40,8 @@ def _rename_stored_sheets(data):
         if name in names:
             raise ValueError(f'数据中有两张「{name}」，无法确定对应的工作表')
         names.add(name)
+        if name == SUMMARY:
+            sheet = without_imported_totals(sheet)
         renamed.append(sheet if name == sheet['name'] else {**sheet,'name':name})
     if all(original is updated for original, updated in zip(sheets, renamed)):
         return data
@@ -150,9 +152,6 @@ def _publication_rows(sheet):
         for address in sheet.get(tag, []):
             row, col = map(int, address.split(':'))
             marks[row].setdefault(col-1, []).append(tag)
-    for address, value in sheet.get('importedTotals', {}).items():
-        row, col = map(int, address.split(':'))
-        marks[row].setdefault(col-1, []).append(f'原填总计 {value}')
     starts = sheet['headerRows']
     for block, start in enumerate(starts):
         head = sheet['rows'][start-1]
@@ -301,25 +300,25 @@ class CampaignStore:
                 db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
                 version = db.execute('PRAGMA user_version').fetchone()[0]
                 # Older migrations below also run against the current sheet names.
-                if version < 4:
-                    self._migrate_sheet_names(db)
+                if version < 5:
+                    self._migrate_stored_sheets(db)
                 if version < 2:
                     self._migrate_progress_data(db, version)
                 if version < 3:
                     self._repair_daily_draft_identities(db)
-                if version < 4:
-                    db.execute('PRAGMA user_version=4')
+                if version < 5:
+                    db.execute('PRAGMA user_version=5')
         self._project(check_contents=True)
 
     @staticmethod
-    def _migrate_sheet_names(db):
+    def _migrate_stored_sheets(db):
         for table, key, column in (('publications','revision','data'), ('draft','id','data')):
             for identity, payload in db.execute(f'SELECT {key},{column} FROM {table}'):
                 before = json.loads(payload)
-                after = _rename_stored_sheets(before)
+                after = _normalize_stored_sheets(before)
                 if after is not before:
                     db.execute(f'UPDATE {table} SET {column}=? WHERE {key}=?',(encode(after),identity))
-        rename_cached_workbooks(db,_rename_stored_sheets)
+        rename_cached_workbooks(db,_normalize_stored_sheets)
 
     @staticmethod
     def _repair_daily_draft_identities(db):
@@ -530,7 +529,7 @@ class CampaignStore:
             raise ValueError('缺少有效的草稿版本')
         if revision==row['revision'] and view_token is None:
             return current if current is not None else backfill_totals(CampaignStore._draft(row))
-        return recalled_base(db,revision,view_token,base_sheets,_rename_stored_sheets)
+        return recalled_base(db,revision,view_token,base_sheets,_normalize_stored_sheets)
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
         with self._write() as db:

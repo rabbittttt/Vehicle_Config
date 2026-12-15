@@ -1297,16 +1297,6 @@ def _reconcile_totals(sheets, previous=None):
     current = _observed_totals(sheets)
     historical_reports = set(summary.get('reportedTotals', ()))
     overrides = set(summary.get('adminTotals', ()))
-    # A confirmed manual total supersedes an imported comparison value, including
-    # on older drafts where only the override was saved. Never infer confirmation
-    # from an automatically calculated total.
-    originals = summary.get('importedTotals', {})
-    for address in overrides.intersection(originals):
-        n,col = map(int,address.split(':'))
-        confirmed = _get(summary['rows'][n-1],col-1)
-        if _whole_count(confirmed):
-            originals[address] = confirmed
-    after_edit = previous is not None
     previous = previous or {}
     for n in previous.keys() | current.keys():
         row = summary['rows'][n-1]
@@ -1317,9 +1307,6 @@ def _reconcile_totals(sheets, previous=None):
             if f'{n}:{col}' in overrides:
                 continue
             value = _get(row,col-1)
-            # Old drafts may still have an independent total when the final missing day is filled.
-            if col not in before and col in after and _whole_count(value) and (after_edit or value != after[col]):
-                summary.setdefault('importedTotals', {}).setdefault(f'{n}:{col}', value)
             # When evidence disappears, clear a formerly calculated total. Historical
             # totals without a complete source are outside both sets and stay intact.
             if value != after.get(col):
@@ -1344,6 +1331,12 @@ def _reconcile_totals(sheets, previous=None):
         summary.pop('reportedTotals',None)
 
 
+def without_imported_totals(sheet):
+    if 'importedTotals' not in sheet:
+        return sheet
+    return {key:value for key,value in sheet.items() if key!='importedTotals'}
+
+
 def prune_progress_data(data):
     """Project old workbook payloads onto the supported sheets without changing the input."""
     sheets = []
@@ -1351,8 +1344,10 @@ def prune_progress_data(data):
         name = sheet['name']
         if name not in IMPORT_SHEETS:
             continue
-        if name == SUMMARY and sheet['computed'] != COMPUTED:
-            sheet = {**sheet, 'computed':COMPUTED.copy()}
+        if name == SUMMARY:
+            sheet = without_imported_totals(sheet)
+            if sheet['computed'] != COMPUTED:
+                sheet = {**sheet, 'computed':COMPUTED.copy()}
         if name in PROGRESS_SHEETS:
             rows = sheet['rows']
             head = rows[0]
@@ -1454,16 +1449,6 @@ def _delete_model(sheets, name, previous):
                 positions[n] = len(rows)
         sheet['rows'] = rows
         _refresh_headers(sheet)
-        if 'importedTotals' in sheet:
-            totals = {}
-            for address, value in sheet['importedTotals'].items():
-                n, col = map(int,address.split(':'))
-                if n in positions:
-                    totals[f'{positions[n]}:{col}'] = value
-            if totals:
-                sheet['importedTotals'] = totals
-            else:
-                del sheet['importedTotals']
         for field in ('literalCells','reportedTotals','adminTotals','derivedCells','zeroFallbackCells'):
             if field in sheet:
                 coords = (value.split(':') for value in sheet[field])
@@ -1550,11 +1535,7 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
             if value is not None and not _whole_count(value):
                 raise ValueError('核定总数须为非负整数')
             if edit.get('correctOriginal'):
-                address = f'{n}:{col}'
-                if col not in BACKFILLED or address not in sheet.get('importedTotals', {}) or value is None:
-                    raise ValueError('没有可纠正的原填总计')
-                sheet['importedTotals'][address] = value
-                continue
+                raise ValueError('阶段汇总已更新，请刷新页面后重试')
             recalculate = {f'{n}:{rate}' for rate,inputs in RATIOS.items() if col in inputs}
             sheet['literalCells'] = [cell for cell in sheet['literalCells'] if cell not in recalculate]
             if col in BACKFILLED:

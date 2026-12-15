@@ -95,6 +95,12 @@ def requested_stage_keys(body):
 
 
 def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None):
+    # The local workbench launches the source service with its own log directory.
+    # A frame account or a typed owner alone cannot enable this mode.
+    log_dir = os.environ.get('PLANHUB_APP_LOG_DIR')
+    local_workbench = (not proxy_secret and not origins and host in ('127.0.0.1','::1')
+                       and ROOT.name != 'payload' and bool(log_dir)
+                       and Path(log_dir).resolve() == Path(root).resolve().parent.parent/'logs'/'vehicle-config')
     token=secrets.token_urlsafe(32)
     order_key=secrets.token_bytes(32)
     demand_key=secrets.token_bytes(32)
@@ -211,8 +217,10 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
             except Exception as e:
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'读取失败，请检查服务日志'})
         def can_review_totals(self, identity):
-            if not proxy_secret or readonly or not identity:
+            if readonly or not identity:
                 return False
+            if not proxy_secret:
+                return local_workbench and identity['account']=='local-debug'
             actors = self.headers.get_all('X-Config-User', [])
             def account(value):
                 return value.rsplit('\\',1)[-1].split('@',1)[0].casefold()

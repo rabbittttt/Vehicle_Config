@@ -60,6 +60,37 @@ class CampaignSheetNamesTests(unittest.TestCase):
                 migrated.preview(10,[edit],merge=True,view_token=token,base_sheets=tampered)
             self.assertEqual(CampaignStore(root).published(8),published)
 
+    def test_v4_totals_cleanup_preserves_effective_values_versions_and_cached_edits(self):
+        with TemporaryDirectory() as root:
+            store = CampaignStore(root)
+            edits = [dict(sheet=SUMMARY,row=2,col=col,value=value)
+                     for col,value in [(1,'甲'),(11,'2026-01-01'),(12,'2026-01-01')]]
+            edits += [dict(sheet='小转大进度',model='甲',day=1,value=17126),
+                      dict(sheet=SUMMARY,row=2,col=20,value=11158,adminTotal=True)]
+            saved = store.save(0,edits,'甲',publish=True)
+            published = store.published()
+            legacy = {'sheets':deepcopy(saved['sheets'])}
+            legacy['sheets'][0]['importedTotals'] = {'2:17':16050,'2:20':11113}
+            with closing(store.connect()) as db, db:
+                db.execute('PRAGMA user_version=4')
+                db.execute('UPDATE draft SET data=?',(encode(legacy),))
+                db.execute('UPDATE publications SET data=? WHERE revision=1',(encode(legacy),))
+                token = remember_base(db,1,legacy,private=True)
+            store.snapshot.write_text(encode(legacy),encoding='utf-8')
+            upgraded = CampaignStore(root)
+            self.assertEqual(upgraded.get(),saved)
+            self.assertEqual(upgraded.published(1),published)
+            self.assertEqual(json.loads(store.snapshot.read_text(encoding='utf-8')),published)
+            with closing(upgraded.connect()) as db, db:
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],5)
+                self.assertNotIn('importedTotals',db.execute('SELECT data FROM draft').fetchone()[0])
+                base = db.execute('SELECT data FROM edit_bases WHERE token=?',(token,)).fetchone()[0]
+                self.assertEqual(json.loads(zlib.decompress(base)),{'sheets':saved['sheets']})
+                db.execute('UPDATE edit_bases SET data=NULL WHERE token=?',(token,))
+            result = upgraded.preview(1,[],merge=True,view_token=token,base_sheets=legacy['sheets'])
+            self.assertEqual(result['sheets'],saved['sheets'])
+            self.assertEqual(CampaignStore(root).get(),saved)
+
     def test_ambiguous_summary_names_roll_back_the_whole_upgrade(self):
         with TemporaryDirectory() as root:
             store = CampaignStore(root)

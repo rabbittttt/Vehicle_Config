@@ -12,13 +12,13 @@ from openpyxl import Workbook
 from openpyxl.utils import column_index_from_string, get_column_letter
 from xlsx_input import MAX_BYTES, WorkbookBatch
 from stage_workbook import (
-    BACKFILLED, COMPUTED, DAILY, DATE_FIELDS, HEADER_ALIASES, IMPORT_SHEETS, LEGACY_SUMMARY,
+    COMPUTED, DAILY, DATE_FIELDS, HEADER_ALIASES, IMPORT_SHEETS, LEGACY_SUMMARY,
     MAX_CELLS, MAX_COLUMNS, MAX_ROWS, NO_PREORDER, PRIMARY, PROGRESS_SHEETS, RATE_FIELDS, RATIOS,
     SECONDARY, SUMMARY, SUMMARY_FIELDS, SUMMARY_INPUTS, _DailyStages, _append_excel_sheet, _cached,
     _calculated_summary_value, _daily_note, _days, _detail_head, _detail_rows, _export_sheets,
     _get, _import_scalar, _is_date, _key, _mark_no_preorder, _na_date_columns, _num, _put,
     _quantity_axis, _read_detail, _selected_sheet_names, _sheet, _sheet_sources, _summary_layout,
-    _text, _trim, _whole_count, _without_note_columns, _summary_title, backfill_totals,
+    _text, _trim, _without_note_columns, _summary_title, backfill_totals,
     export_workbook as export_module, normalize_daily_identities, normalize_generation_names,
 )
 
@@ -166,10 +166,6 @@ def _archive_summary(row_pairs, epoch, source):
     for n,(cells,caches) in enumerate(row_pairs,2):
         row,special,zeros = _summary_row(cells,caches,mapping,ignored,n,epoch,source)
         result['rows'].append(row)
-        for col in BACKFILLED:
-            value = _get(row,col-1)
-            if _whole_count(value):
-                result.setdefault('importedTotals', {})[f'{n}:{col}'] = value
         result['literalCells'].extend(special)
         if zeros:
             result.setdefault('zeroFallbackCells',[]).extend(zeros)
