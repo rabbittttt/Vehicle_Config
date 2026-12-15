@@ -223,8 +223,7 @@ const productProfiles = (() => {
   function conflictText(item,value) {
     if (item.field==='整条记录') {
       if (!value) return '（无此记录）';
-      if (item.profileTable==='events') return recordLabel('events',value);
-      if (item.profileTable==='benefits') return recordLabel('benefits',value)+' · '+(value.end || '长期');
+      if (item.profileTable==='events' || item.profileTable==='benefits') return recordLabel(item.profileTable,value);
       return [value.name,value.version,value.price,...value.models].filter(Boolean).join(' · ');
     }
     if (item.field==='有效期') return value[0]+' 至 '+(value[1] || '长期');
@@ -270,9 +269,12 @@ const productProfiles = (() => {
   function versionLabel(row) {
     return versionsOf(row).join('、') || '全部版本';
   }
+  function benefitRange(first,last=first) {
+    return first.start+' 至 '+(last.end || '长期');
+  }
   function recordLabel(key,row) {
     if (key==='events') return [row.time,row.name,eventModels(row).join('、')].join(' · ');
-    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),row.start,row.category,row.item,benefitText(row)].filter(Boolean).join(' · ') : row.name;
+    return key==='benefits' ? [campaignEditor.displayName(row.model),versionLabel(row),benefitRange(row),row.category,row.item,benefitText(row)].filter(Boolean).join(' · ') : row.name;
   }
   function benefitGroups(data=draft,known=campaignEditor.modelNames(),display=campaignEditor.displayName) {
     const groups=new Map(namesFor('benefits',data,known,display).map(name=>[name,[]]));
@@ -283,6 +285,38 @@ const productProfiles = (() => {
       records.sort((a,b)=>(rank.get(a.category) ?? rank.size)-(rank.get(b.category) ?? rank.size));
     }
     return groups;
+  }
+  // Join dates only in the grid. Every period retains its own ID for edits and export.
+  function benefitPeriods(records) {
+    const latest=new Map(), runs=new Map();
+    for (const row of [...records].sort((a,b)=>a.start.localeCompare(b.start))) {
+      const key=JSON.stringify([row.category || '',row.item || '',benefitText(row),versionsOf(row).slice().sort()]);
+      const prior=latest.get(key);
+      // Date-only ISO strings parse as UTC, including at year and leap-day boundaries.
+      const adjacent=prior?.end && Date.parse(row.start)-Date.parse(prior.end)===86400000;
+      const run=adjacent?runs.get(prior):[];
+      run.push(row);
+      runs.set(row,run);
+      latest.set(key,row);
+    }
+    // Preserve category and item order even when the newest period was imported first.
+    return [...new Set(records.map(row=>runs.get(row)))];
+  }
+  function benefitActions(row) {
+    return `<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(row.id)}">编辑</button>
+      <button class="link danger" data-profile-action="remove" data-id="${esc(row.id)}">移除</button></span>`;
+  }
+  function showBenefitPeriods(periods) {
+    const first=periods[0];
+    const summary=[campaignEditor.displayName(first.model),versionLabel(first),first.category,first.item].filter(Boolean).join(' · ');
+    const rows=periods.map(row=>{
+      const current=!allDates && row.start<=onDate && (!row.end || onDate<=row.end);
+      return `<li${current?' aria-current="date"':''}><span>${esc(benefitRange(row))}</span>
+        ${readonly?'':benefitActions(row)}</li>`;
+    }).join('');
+    modal('权益明细 · '+periods.length+' 期',`<div class="benefit-periods"><div class="muted">${esc(summary)}</div>
+      <p>${esc(benefitText(first))}</p><ul>${rows}</ul></div>`);
+    $('#cancel').textContent='关闭';
   }
   async function editBenefit(modelName,row) {
     const source=await api('profiles/benefit-versions?model='+encodeURIComponent(modelName));
@@ -651,9 +685,11 @@ const productProfiles = (() => {
     for (const [name,records] of benefitGroups()) {
       if (!active(name)) continue;
       const matchName=nameMatches(name);
-      const visible=records.filter(r=>{
-        if (!allDates && (r.start>onDate || r.end && r.end<onDate)) return false;
-        return matchName || [r.details,r.name,r.category || '未分类',r.item,versionLabel(r),r.start,r.end].some(v=>String(v || '').toLowerCase().includes(query));
+      const visible=benefitPeriods(records).filter(periods=>{
+        const end=periods.at(-1).end;
+        if (!allDates && (periods[0].start>onDate || end && end<onDate)) return false;
+        return matchName || periods.some(r=>[r.details,r.name,r.category || '未分类',r.item,versionLabel(r),r.start,r.end]
+          .some(v=>String(v || '').toLowerCase().includes(query)));
       });
       if (matchName || visible.length) groups.push([name,visible]);
     }
@@ -666,21 +702,27 @@ const productProfiles = (() => {
     $('#count').textContent=groups.length+' 款车型';
     const headers=['适用车型','权益分类','权益项目','权益内容','适用版本','有效期'];
     if (!readonly) headers.push('操作');
+    const mergedPeriods=new Map();
     const body=groups.slice(start,end).map(([name,records])=>{
       const count=records.length || 1;
       const add=`<button class="link benefit-add" data-profile-action="new" data-model="${esc(name)}">新增权益</button>`;
-      return (records.length?records:[null]).map((r,i)=>{
+      return (records.length?records:[[]]).map((periods,i)=>{
+        const r=periods[0], merged=periods.length>1;
+        if (merged) mergedPeriods.set(r.id,periods);
+        const viewPeriods=merged?`<button class="link" data-benefit-periods="${esc(r.id)}" aria-haspopup="dialog">查看 ${periods.length} 期</button>`:'';
         const heading=i===0?`<th scope="${count>1?'rowgroup':'row'}" rowspan="${count}">${esc(name)}</th>`:'';
         const cells=r?`<td class="benefit-category">${esc(r.category || '未分类')}</td><td class="benefit-item">${esc(r.item || '')}</td><td class="benefit-detail">${esc(benefitText(r))}</td>
           <td class="benefit-version">${esc(versionLabel(r))}</td>
-          <td class="benefit-period">${esc(r.start)} 至 ${esc(r.end || '长期')}</td>`:'<td class="benefit-blank" colspan="5"></td>';
-        const controls=r?`<span class="benefit-record-actions"><button class="link" data-profile-action="edit" data-id="${esc(r.id)}">编辑</button>
-          <button class="link danger" data-profile-action="remove" data-id="${esc(r.id)}">移除</button></span>`:'';
+          <td class="benefit-period">${esc(benefitRange(r,periods.at(-1)))}${readonly?viewPeriods:''}</td>`:'<td class="benefit-blank" colspan="5"></td>';
+        const controls=merged?`<span class="benefit-record-actions">${viewPeriods}</span>`:r?benefitActions(r):'';
         return '<tr>'+heading+cells+
           (readonly?'':'<td class="operation">'+controls+(i===0?add:'')+'</td>')+'</tr>';
       }).join('');
     });
     $('#content').innerHTML='<div class="scroll"><table class="profile-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead>'+body.map(group=>'<tbody>'+group+'</tbody>').join('')+'</table></div>';
+    for (const button of $('#content').querySelectorAll('[data-benefit-periods]')) {
+      button.onclick=()=>showBenefitPeriods(mergedPeriods.get(button.dataset.benefitPeriods));
+    }
   }
   function handle(b) {
     if (!ready() || readonly || busy) return;

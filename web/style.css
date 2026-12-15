@@ -986,6 +986,17 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 .profile-table :is(.benefit-item,.benefit-detail) { white-space:pre-line; overflow-wrap:anywhere; }
 .profile-table .operation { width:1%; min-width:0; }
 .benefit-record-actions { display:inline-flex; }
+.benefit-period [data-benefit-periods] { margin-inline-start:8px; }
+#dialog:has(.benefit-periods) { width:min(560px,calc(100% - 28px)); }
+.benefit-periods p { white-space:pre-line; margin:8px 0 16px; }
+.benefit-periods ul { list-style:none; padding:0; margin:0; }
+.benefit-periods li {
+  display:flex; flex-wrap:wrap; align-items:center; gap:0 8px; padding:4px 8px;
+  border-top:1px solid var(--border); min-height:44px; font-variant-numeric:tabular-nums;
+}
+.benefit-periods li[aria-current=date] { background:var(--selected); color:var(--accent-text); }
+.benefit-periods .benefit-record-actions { margin-inline-start:auto; }
+.benefit-periods .link { min-width:44px; }
 @media (min-width:701px) {
   .benefit-record-actions + .benefit-add {
     margin-inline-start:6px; padding-inline-start:10px;

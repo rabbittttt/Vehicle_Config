@@ -778,6 +778,81 @@ def check_benefit_matching(browser):
             page.close()
 
 
+def check_benefit_periods(browser):
+    with TemporaryDirectory() as directory, patch.dict(os.environ, SOP_SOURCE_DIR=directory), isolated_server(directory) as (url,store,*_):
+        campaign = CampaignStore(store.root)
+        model = '车型甲 2026款'
+        lock_fixture(directory,'长续航版')
+        campaign.save(0,[dict(sheet='阶段汇总',row=2,col=1,value=model)],'初始化',publish=True)
+        first = dict(id='a',model=model,version=['长续航版','四驱旗舰版'],category='明补',item='选配金',
+                     details='10,000 元',start='2026-12-01',end='2027-01-04')
+        second = dict(first,id='b',start='2027-01-05',end='2027-01-31',version=first['version'][::-1])
+        third = dict(first,id='c',start='2027-02-01',end='2027-02-28')
+        records = [second,dict(first,id='gap',start='2027-03-02',end='2027-03-10'),third,first]
+        for key,fields in [('version',dict(version='长续航版')),('item',dict(item='尾款减免')),
+                           ('category',dict(category='暗补')),('details',dict(details='8,000 元'))]:
+            records.append(dict(first,id=key,start='2027-03-01',end='2027-03-01',**fields))
+        records += [dict(first,id='overlap',start='2027-03-10',end='2027-03-12'),
+                    dict(first,id='leap',start='2028-02-28',end='2028-02-29'),
+                    dict(first,id='long',start='2028-03-01',end='')]
+        data = dict(benefits=records,rivals=[])
+        save(campaign.connect,data,0,'验收',True)
+        page = browser.new_page(viewport={'width':1440,'height':850})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        page.locator('[data-view=benefits]').click()
+        ready(page)
+        grid = page.locator('.profile-table')
+        dates = grid.locator('.benefit-period')
+        dialog = page.locator('#dialog')
+        view = grid.get_by_role('button',name='查看 3 期')
+        for day in ('2026-12-01','2027-01-04','2027-01-05','2027-02-28'):
+            page.get_by_label('有效日期').fill(day)
+            expect(dates).to_have_text(['2026-12-01 至 2027-02-28'])
+        view.click()
+        expect(dialog.locator('li[aria-current=date]')).to_contain_text('2027-02-01 至 2027-02-28')
+        page.locator('#cancel').click()
+        page.get_by_label('全部日期').check()
+        expect(dates).to_have_count(len(records)-3)
+        expect(grid).to_contain_text('2028-02-28 至 长期')
+        page.locator('#search').fill('2027-01-05')
+        expect(dates).to_have_text(['2026-12-01 至 2027-02-28'])
+        page.locator('#search').fill('')
+        with page.expect_download() as export:
+            page.locator('#export').click()
+            page.locator('#confirm').click()
+        book = load_workbook(BytesIO(export.value.path().read_bytes()))
+        rows = list(book['购车权益'].values)[1:]
+        assert len(rows)==len(records)
+        assert {r[-1]:r[2:4] for r in rows}=={r['id']:(r['start'],r['end'] or None) for r in records}
+        book.close()
+        page.set_viewport_size({'width':390,'height':844})
+        view.click()
+        periods = dialog.locator('.benefit-periods li')
+        expect(periods.locator('span:first-child')).to_have_text([
+            '2026-12-01 至 2027-01-04','2027-01-05 至 2027-01-31','2027-02-01 至 2027-02-28'])
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth')
+        periods.nth(1).get_by_text('编辑').click()
+        expect(dialog.get_by_label('生效日期')).to_have_value(second['start'])
+        dialog.get_by_label('权益内容').fill('9,000 元')
+        page.locator('#confirm').click()
+        expect(view).to_have_count(0)
+        expect(grid).to_contain_text('9,000 元')
+        page.locator('#undo').click()
+        view.click()
+        periods.nth(1).get_by_text('移除').click()
+        expect(dialog).to_contain_text('2027-01-05 至 2027-01-31')
+        page.locator('#confirm').click()
+        expect(view).to_have_count(0)
+        page.locator('#save').click()
+        ready(page)
+        state = read(campaign.connect)
+        assert state['draft']['benefits']==records[1:]
+        assert state['published']==data
+        page.close()
+
+
 def check_onepage_display(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -824,6 +899,7 @@ if __name__=='__main__':
         check(browser)
         check_benefit_matching(browser)
         check_onepage_display(browser)
+        check_benefit_periods(browser)
         check_concurrent_benefits(browser)
         check_marketing_events(browser)
         check_event_scopes(browser)
