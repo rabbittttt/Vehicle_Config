@@ -783,8 +783,8 @@ footer #error-notice {
   position:sticky; right:0; background:var(--surface); box-shadow:-1px 0 var(--border); text-align:center;
 }
 .campaign-totals thead tr > :last-child { background:var(--table-head); z-index:3; }
-.campaign-totals :is(.summary-rate,.summary-readonly),
-.campaign-form output[data-review-total] { background:var(--table-head); }
+.campaign-totals tbody :is(.summary-rate,.summary-readonly),
+.campaign-form output[data-review-total] { background:color-mix(in srgb, var(--table-head) 50%, var(--surface)); }
 .campaign-form output[data-review-total] { padding-inline:8px; border-radius:4px; }
 .campaign-totals th.summary-rate { min-width:5em; }
 .campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; white-space:normal; word-break:keep-all; line-height:1.35; }
