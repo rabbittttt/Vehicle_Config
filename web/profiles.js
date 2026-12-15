@@ -1,6 +1,6 @@
 'use strict';
 const productProfiles = (() => {
-  const scopes=['rivals','benefits','events'];
+  const scopes=['benefits','events','rivals'];
   let state, draft, undo = [], redo = [];
   let onDate = localDate(), allDates = false;
   let rivalSeries = '', revealSeries = '', revealEvent = '';

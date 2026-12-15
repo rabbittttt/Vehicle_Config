@@ -104,7 +104,7 @@ class CampaignApiTests(unittest.TestCase):
                 return load_workbook(BytesIO(response.read()))
 
         book = download(template=True)
-        self.assertEqual(book.sheetnames, ['车型与日程','竞品车型','购车权益','营销事件'])
+        self.assertEqual(book.sheetnames, ['车型与日程','购车权益','营销事件','竞品车型'])
         self.assertEqual(book.active.max_column,12)
         self.assertNotIn('编号',next(book['购车权益'].values))
         model = '问界 M9 2026款'

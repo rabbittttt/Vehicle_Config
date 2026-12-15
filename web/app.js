@@ -45,7 +45,7 @@ function excelTools(group) {
 const publishGroups = [
   {title:'车型与日程、小订首销填报', editor:campaignEditor},
   {title:'代际规则、电池与选配', editor:orderRules},
-  ...(typeof productProfiles==='undefined'?[]:[{title:'竞品车型、购车权益、营销事件', editor:productProfiles}]),
+  ...(typeof productProfiles==='undefined'?[]:[{title:productProfiles.scopes.map(key=>viewLabels[key]).join('、'), editor:productProfiles}]),
 ];
 const modelYear=name=>String(name ?? '').match(/(?:19|20)\d{2}(?=\s*款)/)?.[0] || '';
 // Use the same brand order and name matching as the order and forecast reports.

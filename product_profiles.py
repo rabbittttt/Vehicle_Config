@@ -23,7 +23,7 @@ FIELDS = {
     'rivals': ('name', 'version', 'price'),
     'events': ('time', 'name', 'models'),
 }
-PROFILE_TITLES = {'benefits':'购车权益', 'rivals':'竞品车型', 'events':'营销事件'}
+PROFILE_TITLES = {'benefits':'购车权益', 'events':'营销事件', 'rivals':'竞品车型'}
 EVENT_LABELS = {'time':'事件时间', 'name':'事件名称', 'models':'相关车型'}
 
 MODEL_YEAR = re.compile(r'(?<![0-9])(?:19|20)[0-9]{2}\s*年?\s*款(?![0-9])')

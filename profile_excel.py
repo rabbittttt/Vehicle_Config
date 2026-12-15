@@ -21,9 +21,9 @@ from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_wor
 from xlsx_input import WorkbookBatch, MAX_ROWS
 
 COLUMNS = {
-    'rivals': ('竞品车型', ('车系', '竞品车型')),
     'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '权益项目', '编号')),
     'events': ('营销事件', (*EVENT_LABELS.values(), '编号')),
+    'rivals': ('竞品车型', ('车系', '竞品车型')),
 }
 BENEFIT_FIELDS = ('model', 'version', 'start', 'end', 'details', 'category', 'item', 'id')
 PREVIOUS_BENEFIT_FIELDS = (*BENEFIT_FIELDS[:5], 'id')
@@ -532,7 +532,7 @@ def category_preview(base, file, data, models, *, display_names=None):
     book, cached = batch.open_selected(raw, includes)
     with closing(book), closing(cached):
         if not book.sheetnames:
-            raise ValueError('车型资料文件需要车型与日程、竞品车型、购车权益或营销事件工作表')
+            raise ValueError('车型资料文件需要车型与日程、购车权益、营销事件或竞品车型工作表')
         edits = []
         if any(title not in profile_titles for title in book.sheetnames):
             edits = module_import_edits(base, raw, 'schedule', display_names=display_names)

@@ -99,7 +99,7 @@ def download(page):
 
 def check_configuration(page):
     expect(page.locator('[data-tab=schedule]')).to_have_attribute('aria-current', 'page')
-    expect(page.locator('#view-tabs button')).to_have_text(['车型与日程','竞品车型','购车权益','营销事件'])
+    expect(page.locator('#view-tabs button')).to_have_text(['车型与日程','购车权益','营销事件','竞品车型'])
     expect(page.locator('#content thead th')).to_have_text(['车型与阶段', '车型资料', '发布信息', '小订期', '首销期', '操作'])
     row = page.locator('#content tbody tr')
     for value in ['历史车型', '纯电版', '中型', '纯电', '标准发布', '2026-11-01']:
@@ -137,7 +137,7 @@ def check_configuration(page):
     ready(page)
     expect(page.locator('[name=sheets], [name=dateFrom]')).to_have_count(0)
     sheets = download(page)
-    assert set(sheets) == {'车型与日程','竞品车型','购车权益','营销事件'}
+    assert list(sheets) == ['车型与日程','购车权益','营销事件','竞品车型']
     headers, row = sheets['车型与日程']
     assert list(headers) == SUMMARY_FIELDS[:14]
     assert headers[5] == '小订发布时段' and row[5] == '晚上'

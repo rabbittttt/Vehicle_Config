@@ -68,7 +68,7 @@ def check(browser):
                     page.locator('#confirm').click()
             book=load_workbook(BytesIO(event.value.path().read_bytes()))
             assert book.active.title=='车型与日程'
-            assert set(book.sheetnames)=={'车型与日程','购车权益','竞品车型','营销事件'}
+            assert book.sheetnames==['车型与日程','购车权益','营销事件','竞品车型']
             return book
 
         def upload(book):
