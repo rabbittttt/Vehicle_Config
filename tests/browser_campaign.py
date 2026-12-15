@@ -163,24 +163,21 @@ def check_summary_layout(page):
         el.scrollLeft = 0;
         return ok && document.documentElement.scrollWidth <= innerWidth;
     }''')
-    assert page.locator('.campaign-totals thead .review-heading').evaluate_all('''headings =>
-        headings.length && headings.every(heading => {
-            const text = document.createRange();
-            text.selectNodeContents(heading.firstChild);
-            const label = text.getBoundingClientRect(), badge = heading.lastElementChild.getBoundingClientRect();
-            return badge.left >= label.right - 1 && badge.top < label.bottom && label.top < badge.bottom;
-        })''')
+    expect(grid).not_to_contain_text('手动填报')
+    expect(grid.locator('thead')).not_to_contain_text('只读')
+    assert grid.locator('tbody tr').first.evaluate("""row=>{
+        const gray=getComputedStyle(row.querySelector('.summary-rate')).backgroundColor;
+        const totals=row.querySelectorAll('.summary-readonly');
+        return totals.length===5 && [...totals].every(cell=>getComputedStyle(cell).backgroundColor===gray)
+            && [...row.querySelectorAll('.summary-input')].every(cell=>getComputedStyle(cell).backgroundColor!==gray);
+    }""")
 
 
 def check_stage_summary(page):
     expect(page.locator('#content')).not_to_contain_text('小订待转单')
     check_summary_layout(page)
-    metrics = {name:'只读' for name in ('总小订','总小转大','总直接大定','总大定','小订及首销期退订总数')}
-    metrics.update(dict.fromkeys(('首销期留存大定','首销期锁单'),'手动填报'))
-    headings = page.locator('.campaign-totals thead th:has(.review-heading)')
-    for i, (metric, mode) in enumerate(metrics.items()):
-        expect(headings.nth(i)).to_contain_text(metric)
-        expect(headings.nth(i).locator('.review-mode')).to_have_text(mode)
+    metrics = ['总小订','总小转大','总直接大定','总大定','小订及首销期退订总数','首销期留存大定','首销期锁单']
+    expect(page.locator('.campaign-totals thead th:is(.summary-readonly,.summary-input)')).to_have_text(metrics)
     rate_labels = ['小订转化率', '直接大定占比', '小订后退定占比', '净大定率', '留存大定到锁单率', '大定到锁单率']
     expect(page.locator('.campaign-totals th.summary-rate')).to_have_text(rate_labels)
     cells = page.locator('.campaign-totals td.summary-rate')
@@ -193,10 +190,10 @@ def check_stage_summary(page):
     dialog = page.locator('#dialog')
     expect(dialog.get_by_role('heading')).to_contain_text('阶段汇总')
     expect(dialog.locator('input[type=number]')).to_have_count(2)
-    for metric, mode in metrics.items():
-        field = dialog.get_by_label(metric, exact=True)
-        note_id = field.get_attribute('aria-describedby').split()[0]
-        expect(dialog.locator('#' + note_id)).to_have_text(mode)
+    expect(dialog).not_to_contain_text('手动填报')
+    expect(dialog).not_to_contain_text('只读')
+    for metric in metrics:
+        expect(dialog.get_by_label(metric, exact=True)).to_be_visible()
     expect(dialog).not_to_contain_text('小订待转单')
     rates = dialog.locator('details').filter(has=page.locator('summary', has_text='查看比例'))
     toggle = rates.locator('summary')
@@ -356,7 +353,7 @@ def check_rule_context(page):
     expect(action(page, 'batch')).to_have_count(0)
     view(page, 'businessTotals')
     check_summary_layout(page)
-    expect(page.locator('.campaign-totals .review-mode.manual')).to_have_count(2)
+    expect(page.locator('.campaign-totals thead .summary-input')).to_have_count(2)
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
     action(page, 'totals').first.click()
     expect(page.get_by_label('总大定', exact=True)).to_have_text('77')

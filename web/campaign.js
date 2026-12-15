@@ -241,11 +241,8 @@ const campaignEditor = (() => {
   }
   // Allow long column names to wrap at a word boundary on smaller screens.
   const summaryHeading = label => esc(label).replace(/^(小订及首销期|小订后|小订|首销期|总直接|直接大定|留存大定|大定到)/,'$1<wbr>');
-  function reviewHeading(label,index,noteId='') {
-    const manual = canReviewTotals || !readOnlyTotalColumns.includes(index);
-    const note = `<span class="review-mode${manual?' manual':''}"${noteId?` id="${noteId}"`:''}>${manual?'手动填报':'只读'}</span>`;
-    const name=noteId ? esc(label) : `<span>${summaryHeading(label)}</span>`;
-    return `<span class="review-heading">${name}${note}</span>`;
+  function quantityClass(index) {
+    return readonly || (!canReviewTotals && readOnlyTotalColumns.includes(index)) ? 'summary-readonly' : 'summary-input';
   }
   // Zero-based summary columns: ratio, numerator, denominator.
   // Same order as the reporting export. Only quantities belong in the editing form.
@@ -373,7 +370,7 @@ const campaignEditor = (() => {
         }
         const differences=totalChecks(info,row,index).filter(note=>note.short).map(note=>
           `<small class="campaign-discrepancy" title="${esc(note.detail)}">${esc(note.short)}</small>`).join('');
-        return `<td>${esc(numericText(r[index]))}${differences}</td>`;
+        return `<td class="${quantityClass(index)}">${esc(numericText(r[index]))}${differences}</td>`;
       }).join('');
       return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');
@@ -383,7 +380,7 @@ const campaignEditor = (() => {
     }
     const headings=summaryColumns.map(i=>{
       const rate=rateColumns.get(i);
-      if (!rate) return `<th scope="col">${reviewHeading(labels[i],i)}</th>`;
+      if (!rate) return `<th scope="col" class="${quantityClass(i)}">${summaryHeading(labels[i])}</th>`;
       const [,numerator,denominator]=rate;
       return `<th scope="col" class="summary-rate" title="${esc(labels[numerator]+' ÷ '+labels[denominator])}">${summaryHeading(labels[i])}</th>`;
     }).join('');
@@ -403,14 +400,14 @@ const campaignEditor = (() => {
     for(const input of form.querySelectorAll('input[type="number"]')) input.step='1';
     const checks=new Map();
     for (const index of readOnlyTotalColumns) {
-      const control=form.querySelector(`[aria-describedby="review-mode-${index}"]`);
+      const control=form.querySelector(`[data-review-total="${index}"]`);
       if (!control) continue;
       const id='review-total-check-'+index;
       const hint=document.createElement('span');
       hint.id=id;
       checks.set(index,hint);
       control.closest('label').append(hint);
-      control.setAttribute('aria-describedby',control.getAttribute('aria-describedby')+' '+id);
+      control.setAttribute('aria-describedby',id);
       const address=row+':'+(index+1);
       const daily=current.reviewDailyTotals?.[row]?.[index+1];
       const original=info.importedTotals?.[address];
@@ -805,16 +802,15 @@ const campaignEditor = (() => {
       if (date) val = dateText(val);
       const unit = percent?'（%）':'';
       const label = field==='留资'?'留资日期':field;
-      const noteId = info.name===summaryName && totalColumns.includes(i) ? 'review-mode-'+i : '';
-      const historicSmallTotal = info.name===summaryName && noSmallOrders(r) && smallOrderTotals.includes(i);
-      const heading = historicSmallTotal ? `<span class="review-heading">${esc(label)}<span class="review-mode" id="${noteId}">历史值</span></span>`
-        : noteId ? reviewHeading(label,i,noteId) : esc(label)+unit;
-      const description = noteId ? ` aria-describedby="${noteId}"` : '';
-      if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${description}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
+      const total = info.name===summaryName && totalColumns.includes(i);
+      const historicSmallTotal = total && noSmallOrders(r) && smallOrderTotals.includes(i);
+      const heading = esc(label)+unit+(historicSmallTotal?' <small>历史值</small>':'');
+      const totalAttr = total ? ` data-review-total="${i}"` : '';
+      if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${totalAttr}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
       const type = date?'date':number?'number':'text';
       const opts = number?'min="0" step="any"':'maxlength="256"';
       changes.push({i,number,percent,adminTotal,original:String(val)});
-      const accessibleLabel = noteId ? ` aria-label="${esc(label)}"${description}` : '';
+      const accessibleLabel = total ? ` aria-label="${esc(label)}"${totalAttr}` : '';
       const list = i===0 ? 'required list="campaign-models"' : field==='小订发布时段' ? 'list="small-order-periods"' : '';
       return `<label>${heading}<input name="f${i}" type="${type}"${accessibleLabel} ${opts} value="${esc(date && val==='NA' ? '' : val)}" ${list}></label>`;
     }

@@ -783,19 +783,12 @@ footer #error-notice {
   position:sticky; right:0; background:var(--surface); box-shadow:-1px 0 var(--border); text-align:center;
 }
 .campaign-totals thead tr > :last-child { background:var(--table-head); z-index:3; }
-.campaign-totals .summary-rate { background:var(--table-head); }
-.campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; }
+.campaign-totals :is(.summary-rate,.summary-readonly),
+.campaign-form output[data-review-total] { background:var(--neutral-bg); }
+.campaign-form output[data-review-total] { padding-inline:8px; border-radius:4px; }
 .campaign-totals th.summary-rate { min-width:5em; }
 .campaign-totals td.summary-rate small { display:block; font-size:var(--type-note); color:var(--muted); }
-.review-heading { display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; }
-.campaign-totals thead .review-heading { flex-wrap:nowrap; justify-content:center; gap:4px; }
-.campaign-totals thead .review-heading > :first-child,
-.campaign-totals th.summary-rate { white-space:normal; word-break:keep-all; line-height:1.35; }
-.review-mode {
-  white-space:nowrap; border-radius:4px; padding:0 5px; font-size:var(--type-note);
-  font-weight:400; line-height:1.4; color:var(--muted); background:var(--neutral-bg);
-}
-.review-mode.manual { color:var(--accent-text); background:var(--selected); }
+.campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; white-space:normal; word-break:keep-all; line-height:1.35; }
 body { display:flex; flex-direction:column; height:100dvh; }
 body > header, .panel > :is(.view-toolbar,.results-summary) { flex:none; }
 body > footer { position:static; flex:none; }
