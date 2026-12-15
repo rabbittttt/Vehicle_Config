@@ -7,6 +7,7 @@ const campaignEditor = (() => {
   const summaryLabels = new Map(Object.entries({
     '小订转大定量':'总小转大', '直接大定量':'总直接大定', '大定量':'总大定',
     '小订后退定':'小订及首销期退订总数', '首销期净大定':'首销期留存大定',
+    '小订后退定占比':'小订退订占比', '净大定率':'留存大定率',
   }));
   const fieldLabel = name => summaryLabels.get(name) ?? name;
   const reportMetrics = {

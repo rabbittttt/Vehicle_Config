@@ -178,7 +178,7 @@ def check_stage_summary(page):
     check_summary_layout(page)
     metrics = ['总小订','总小转大','总直接大定','总大定','小订及首销期退订总数','首销期留存大定','首销期锁单']
     expect(page.locator('.campaign-totals thead th:is(.summary-readonly,.summary-input)')).to_have_text(metrics)
-    rate_labels = ['小订转化率', '直接大定占比', '小订后退定占比', '净大定率', '留存大定到锁单率', '大定到锁单率']
+    rate_labels = ['小订转化率', '直接大定占比', '小订退订占比', '留存大定率', '留存大定到锁单率', '大定到锁单率']
     expect(page.locator('.campaign-totals th.summary-rate')).to_have_text(rate_labels)
     cells = page.locator('.campaign-totals td.summary-rate')
     expect(cells).to_have_text(['37.50%', '25.97%', '3.13%', '51.95%', '75.00%', '38.96%'])
@@ -203,7 +203,7 @@ def check_stage_summary(page):
     for rate in rate_labels:
         expect(rates.get_by_text(rate, exact=True)).to_be_visible()
     expect(rates.locator('input')).to_have_count(0)
-    net_rate = rates.locator('div').filter(has=page.get_by_text('净大定率', exact=True))
+    net_rate = rates.locator('div').filter(has=page.get_by_text('留存大定率', exact=True))
     expect(net_rate.locator('output')).to_have_text('51.948052%')
     expect(net_rate).to_contain_text('首销期留存大定 40 ÷ 总大定 77')
     for rate, formula in [('留存大定到锁单率', '首销期锁单 30 ÷ 首销期留存大定 40'),
@@ -497,7 +497,7 @@ def check_stage_matrix(browser):
         totals.locator('[data-campaign-action=totals]').click()
         expect(page.get_by_label('总大定', exact=True)).to_have_text('82')
         page.locator('.campaign-rates summary').click()
-        expect(page.get_by_label('净大定率', exact=True)).to_have_text('48.780488%')
+        expect(page.get_by_label('留存大定率', exact=True)).to_have_text('48.780488%')
         page.locator('#cancel').click()
         view(page, 'dailyOrders')
         row = report_row(page, '矩阵车型', '标准')
