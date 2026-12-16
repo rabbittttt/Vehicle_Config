@@ -207,8 +207,7 @@ const productProfiles = (() => {
   async function reviewBenefits(options={}) {
     return reviewBenefitModels(options) || reviewBenefitVersions(options);
   }
-  async function reviewBenefitVersions({data=draft, includeAll=false, apply}={}) {
-    if (readonly || !data || !campaignEditor.ready()) return false;
+  async function pendingVersions(data,includeAll=false) {
     const groups=new Map();
     for (const row of data.benefits) {
       const raw=onepageVersion(row);
@@ -217,10 +216,9 @@ const productProfiles = (() => {
       if (!groups.has(key)) groups.set(key,{model:row.model,raw,rows:[]});
       groups.get(key).rows.push(row);
     }
-    if (!groups.size) return false;
+    if (!groups.size) return {pending:[]};
     const {catalog={},error}=await api('profiles/benefit-version-catalog');
-    const matches=data.benefitVersionMatches || {};
-    const pending=[], blocks=[];
+    const pending=[];
     for (const group of groups.values()) {
       const {model,raw,rows}=group, name=campaignEditor.displayName(model);
       const known=Object.hasOwn(catalog,modelKey(name)) ? catalog[modelKey(name)] : [];
@@ -228,10 +226,19 @@ const productProfiles = (() => {
       const kept=previous.length===1 && previous[0]===raw;
       const obsolete=kept || !known.length ? [] : previous.filter(v=>!known.includes(v));
       if (!includeAll && (previous.length ? !obsolete.length : known.includes(raw))) continue;
+      pending.push({...group,name,known,previous,kept,obsolete});
+    }
+    return {pending,error};
+  }
+  async function reviewBenefitVersions({data=draft, includeAll=false, apply, review}={}) {
+    if (readonly || !data || !campaignEditor.ready()) return false;
+    const {pending,error}=review || await pendingVersions(data,includeAll);
+    if (!pending.length) return false;
+    const matches=data.benefitVersionMatches || {};
+    const blocks=[];
+    for (const [i,{raw,rows,name,known,previous,kept,obsolete}] of pending.entries()) {
       const {related,suggested}=suggestVersions(raw,known);
       const selected=new Set(previous.length ? previous : known.includes(raw)?[raw]:suggested);
-      const i=pending.length;
-      pending.push({...group,previous});
       const check=(value,label,checked)=>`<label><input name="version-${i}" type="checkbox" value="${esc(value)}" ${checked?'checked':''}>${esc(label)}</label>`;
       const primary=[], others=[];
       if (!known.includes(raw)) primary.push(check('','保留原名',kept || !selected.size));
@@ -248,7 +255,6 @@ const productProfiles = (() => {
           ${obsolete.length?`<small>清单已移除 · ${esc(obsolete.join('、'))}</small>`:''}</div>
         <fieldset aria-label="${esc(name+' '+raw)}"><legend>${known.length?'适用版本 · 可多选':'暂无版本清单'}</legend>${primary.join('')}${more}</fieldset></div>`);
     }
-    if (!pending.length) return false;
     modal('确认购车权益版本匹配',`<form class="benefit-matches">${blocks.join('')}</form>`,async values=>{
       const updates=new Map(), decisions=structuredClone(matches);
       for (const [i,{model,raw,rows,previous}] of pending.entries()) {
@@ -351,7 +357,37 @@ const productProfiles = (() => {
     if (item.field==='适用版本' && !value) return '全部版本';
     return value || '（空）';
   }
-  async function preparePublish() {
+  const benefitFields = ['benefits','benefitModelMatches','benefitVersionMatches'];
+  const sameBenefits = (a,b) => benefitFields.every(key=>same(a[key],b[key]));
+  async function deferredBenefits() {
+    if (sameBenefits(draft,state.published)) return null;
+    const missing=missingModels();
+    if (missing.size) return {reason:'车型匹配待确认',open:apply=>reviewBenefitModels({missing,apply})};
+    let review;
+    try {
+      review=await pendingVersions(draft);
+    } catch (error) {
+      return {reason:'版本清单读取失败', open:()=>{throw error;}};
+    }
+    return review.pending.length
+      ? {reason:'版本匹配待确认',open:apply=>reviewBenefitVersions({review,apply})} : null;
+  }
+  async function publishOtherProfiles() {
+    const data={rivals:draft.rivals,rivalSeries:draft.rivalSeries || [],events:draft.events || []};
+    const local=draft, unsaved=!sameBenefits(draft,state.draft);
+    const next=await writeApi('profiles/publish',{withoutBenefits:true,data,revision:state.revision});
+    accept(next);
+    // Unconfirmed edits belong to the current editor until the user saves them.
+    if (unsaved) {
+      const edited={...next.draft};
+      for (const key of benefitFields) {
+        if (Object.hasOwn(local,key)) edited[key]=local[key];
+        else delete edited[key];
+      }
+      replace(edited,view==='schedule'?scheduleExcel.nextStep(true):undefined);
+    }
+  }
+  async function preparePublish(scheduleReview) {
     const latest=await api('profiles/state');
     if (latest.revision!==state.revision) {
       if (dirty() && !same(draft,latest.draft)) throw Error('车型资料已被其他人修改，请重新载入草稿后核对');
@@ -361,7 +397,31 @@ const productProfiles = (() => {
     if (!canClearBenefits && !draft.benefits.length && (state.draft.benefits.length || state.published.benefits.length)) {
       throw Error('仅工作台管理员可发布清空购车权益的变更');
     }
+    // Fetch each group's draft in parallel, then match against the refreshed schedule.
+    await scheduleReview;
+    const deferred=await deferredBenefits();
     const changes=[];
+    if (!deferred) addMatchChanges(changes);
+    const beforeSeries=new Set(state.published.rivalSeries || []);
+    const afterSeries=new Set(draft.rivalSeries || []);
+    for (const name of afterSeries) if (!beforeSeries.has(name)) changes.push('新增车系 · '+name);
+    for (const name of beforeSeries) if (!afterSeries.has(name)) changes.push('移除车系 · '+name);
+    for(const key of scopes) {
+      if (deferred && key==='benefits') continue;
+      const before=new Map((state.published[key] || []).map(r=>[r.id,r]));
+      for(const row of draft[key] || []) {
+        const previous=before.get(row.id); before.delete(row.id);
+        if (!same(previous,row)) changes.push((previous?'修改':'新增')+' · '+viewLabels[key]+' · '+recordLabel(key,row));
+      }
+      for(const row of before.values()) changes.push('移除 · '+viewLabels[key]+' · '+recordLabel(key,row));
+    }
+    const html='<ul>'+changes.map(c=>'<li>'+esc(c)+'</li>').join('')+'</ul>';
+    if (deferred) return {deferred,html,title:'营销事件、竞品车型',publish:changes.length?publishOtherProfiles:null};
+    return {html,publish:async()=>{
+      accept(await writeApi('profiles/publish',{data:draft,revision:state.revision}));
+    }};
+  }
+  function addMatchChanges(changes) {
     for (const source of Object.keys(state.published.benefitModelMatches || {})) {
       if (!Object.hasOwn(draft.benefitModelMatches || {},source)) changes.push('移除 · 购车权益 · 车型匹配 · '+source);
     }
@@ -384,21 +444,6 @@ const productProfiles = (() => {
         }
       }
     }
-    const beforeSeries=new Set(state.published.rivalSeries || []);
-    const afterSeries=new Set(draft.rivalSeries || []);
-    for (const name of afterSeries) if (!beforeSeries.has(name)) changes.push('新增车系 · '+name);
-    for (const name of beforeSeries) if (!afterSeries.has(name)) changes.push('移除车系 · '+name);
-    for(const key of scopes) {
-      const before=new Map((state.published[key] || []).map(r=>[r.id,r]));
-      for(const row of draft[key] || []) {
-        const previous=before.get(row.id); before.delete(row.id);
-        if (!same(previous,row)) changes.push((previous?'修改':'新增')+' · '+viewLabels[key]+' · '+recordLabel(key,row));
-      }
-      for(const row of before.values()) changes.push('移除 · '+viewLabels[key]+' · '+recordLabel(key,row));
-    }
-    return {html:'<ul>'+changes.map(c=>'<li>'+esc(c)+'</li>').join('')+'</ul>',publish:async()=>{
-      accept(await writeApi('profiles/publish',{data:draft,revision:state.revision}));
-    }};
   }
   function benefitText(row) {
     return row.details || row.name || '';

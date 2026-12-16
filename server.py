@@ -302,6 +302,10 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,profile_excel.preview(body['scope'],body['file'],body['data'],body['models'],
                                                               display_names=rules.published_display_names()))
                 if path in ('/api/profiles/save','/api/profiles/publish'):
+                    if not isinstance(body,dict):raise ValueError('车型资料请求格式无效')
+                    if path=='/api/profiles/publish' and body.get('withoutBenefits') is True:
+                        return self.send(200,product_profiles.publish_other_profiles(
+                            campaigns.connect,body['data'],body['revision'],operation_owner(frame_user,body)))
                     return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
                                          operation_owner(frame_user, body),path.endswith('/publish'),
                                          resolutions=body.get('resolutions'),can_clear_benefits=bool(admin)))

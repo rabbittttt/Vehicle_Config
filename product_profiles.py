@@ -521,6 +521,41 @@ def _merge_draft(base, current, local, resolutions):
     return validate(result)
 
 
+def publish_other_profiles(connect, data, revision, actor):
+    """Publish events and rivals without accepting any benefit data from the editor."""
+    if (type(revision) is not int or revision < 0 or not isinstance(data, dict)
+            or data.keys() != {'events', 'rivals', 'rivalSeries'}):
+        raise ValueError('请核对营销事件、竞品车型及草稿版本')
+    other = series_profiles(validate({**data, 'benefits':[]}))
+    del other['benefits']
+    for key in ('events', 'rivalSeries'):
+        if not other[key]:
+            del other[key]
+
+    def snapshot(source):
+        return {**other, **{key:source[key] for key in ('benefits','benefitModelMatches','benefitVersionMatches')
+                            if key in source}}
+
+    with closing(connect()) as db, db:
+        db.execute('BEGIN IMMEDIATE')
+        current = state(db)
+        if current['revision'] != revision:
+            raise Conflict('车型资料已被其他人修改，请重新载入草稿后核对')
+        published = snapshot(current['published'])
+        if published == current['published']:
+            return current
+        draft = snapshot(current['draft'])
+        # Readers use the latest 发布 as the public snapshot and the latest row as
+        # the editable revision. Write both atomically when their benefits differ.
+        rows = [('发布', published)]
+        if draft != published:
+            rows.append(('保留草稿', draft))
+        stamp = now()
+        db.executemany('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',
+                       [(kind,actor,stamp,json.dumps(item,ensure_ascii=False)) for kind,item in rows])
+        return state(db)
+
+
 def save(connect, data, revision, actor, publish, *, resolutions=None, can_clear_benefits=False):
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')

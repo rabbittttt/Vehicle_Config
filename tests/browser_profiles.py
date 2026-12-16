@@ -747,7 +747,7 @@ def check_benefit_matching(browser):
             page.locator('#undo').click()
             ready(page)
             expect(page.get_by_role('rowheader',name=source)).to_be_visible()
-            # Publishing through a different tab cannot skip the review.
+            # With only benefits pending, publishing on any tab still opens the review.
             page.locator('[data-view=schedule]').click()
             expect(page.locator('#content').get_by_text(source,exact=True)).to_have_count(0)
             expect(page.locator('#model option')).not_to_contain_text([source])
@@ -776,6 +776,92 @@ def check_benefit_matching(browser):
             expect(page.get_by_role('rowheader',name=source)).to_have_count(0)
             expect(page.get_by_role('rowheader',name=target,exact=True)).to_have_count(1)
             page.close()
+
+
+def check_deferred_benefit_publication(browser):
+    name = '车型甲 2026款'
+    for width in (1440,390):
+        for match in ('车型','版本'):
+            with TemporaryDirectory() as directory, patch.dict(os.environ,SOP_SOURCE_DIR=directory), \
+                    isolated_server(directory) as (url,store,rules,_):
+                lock_fixture(directory,'后驱 Max')
+                campaign = CampaignStore(store.root)
+                campaign.save(0,[dict(sheet='阶段汇总',row=2,col=1,value=name)],'初始',publish=match=='版本')
+                old = dict(id='onepage-a',model=name,version='',start='2026-12-01',end='',details='原权益')
+                save(campaign.connect,dict(benefits=[old],rivals=[]),0,'初始',True)
+                local_match = match=='版本' and width==390
+                row = dict(old,model='原车名' if match=='车型' or local_match else name,
+                           version='Max' if match=='版本' else '',details='待匹配权益')
+                draft = dict(benefits=[row],rivals=[])
+                if match=='车型':
+                    rule = rules.get()['draft']
+                    rule['data']['gen_names'][0]['target'] = '新代际'
+                    rules.save(rule['data'],rule['revision'],'甲')
+                    headings = ['车型与日程、小订首销填报','代际规则、电池与选配']
+                else:
+                    draft['events'] = [dict(id='e',name='车展',time='2026-12-12',models=['智界'])]
+                    draft['rivals'] = [dict(id='r',name='竞品甲',version='',price='',models=['车型甲'])]
+                    headings = ['营销事件、竞品车型']
+                saved = save(campaign.connect,draft,1,'甲',False)
+                page = browser.new_page(viewport={'width':width,'height':844})
+                page.goto(url)
+                ready(page)
+                fill_owner(page)
+                dialog = page.locator('#dialog')
+                if local_match:
+                    # A confirmed but unsaved model choice must survive a partial publication.
+                    page.locator('[data-view=benefits]').click()
+                    ready(page)
+                    dialog.locator('summary').click()
+                    dialog.get_by_role('checkbox',name=name,exact=True).check()
+                    page.locator('#confirm').click()
+                    ready(page)
+                    expect(page.locator('#dialog-title')).to_have_text('确认购车权益版本匹配')
+                    page.locator('#cancel').click()
+                page.locator('#publish').click()
+                ready(page)
+                expect(page.locator('#dialog-title')).to_have_text('核对发布变更')
+                expect(dialog.get_by_role('heading',level=3)).to_have_text(headings)
+                expect(dialog).to_contain_text(match+'匹配待确认，本次不发布')
+                expect(dialog).not_to_contain_text('待匹配权益')
+                expect(page.locator('#confirm')).to_be_enabled()
+                page.locator('#cancel').click()
+                assert read(campaign.connect)==saved
+                page.locator('#publish').click()
+                ready(page)
+                page.locator('#confirm').click()
+                ready(page)
+                expect(dialog).to_be_hidden()
+                after = read(campaign.connect)
+                if match=='车型':
+                    assert after==saved
+                    assert campaign.published()['revision']==1
+                    assert rules.get()['published']['data']['gen_names'][0]['target']=='新代际'
+                else:
+                    assert after['draft']==draft and after['published']==dict(draft,benefits=[old])
+                    history = page.request.get(url+'api/change-history').json()['history']
+                    assert [h['kind'] for h in history if h['source']=='profiles']==['发布','保存草稿','发布']
+                    if local_match:
+                        expect(page.locator('#save')).to_be_enabled()
+                # With no other changes, the next review must finish the pending match.
+                page.locator('#publish').click()
+                ready(page)
+                expect(page.locator('#dialog-title')).to_have_text('确认购车权益'+match+'匹配')
+                page.locator('#confirm').click()
+                ready(page)
+                expect(page.locator('#dialog-title')).to_have_text('核对发布变更')
+                expect(dialog).to_contain_text('待匹配权益')
+                page.locator('#confirm').click()
+                ready(page)
+                expect(dialog).to_be_hidden()
+                final = read(campaign.connect)
+                assert final['draft']==final['published']
+                assert final['published']['benefits'][0]['details']=='待匹配权益'
+                if match=='版本':
+                    assert final['published']['benefitVersionMatches'][name]['Max']=='后驱 Max'
+                if local_match:
+                    assert final['published']['benefitModelMatches']=={'原车名':name}
+                page.close()
 
 
 def check_benefit_periods(browser):
@@ -898,6 +984,7 @@ if __name__=='__main__':
         browser=pw.chromium.launch(channel='msedge')
         check(browser)
         check_benefit_matching(browser)
+        check_deferred_benefit_publication(browser)
         check_onepage_display(browser)
         check_benefit_periods(browser)
         check_concurrent_benefits(browser)

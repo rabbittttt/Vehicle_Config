@@ -489,30 +489,34 @@ async function refreshAfterPublication(results) {
 }
 
 async function reviewPublication(groups=publishGroups, completed=[], previousOwner='') {
-  const prepared = await Promise.all(groups.map(async group => {
+  async function prepare(group, scheduleReview) {
     try {
       if (!group.editor.ready()) await group.editor.load();
-      const preview = await group.editor.preparePublish();
-      return preview ? {...preview, group} : null;
+      const preview = await group.editor.preparePublish(scheduleReview);
+      return preview ? {title:group.title, ...preview, group} : null;
     } catch (error) {
-      return {group, html:`<p class="error">${esc(error.message)}</p>`, publish:null};
+      return {group,title:group.title,html:`<p class="error">${esc(error.message)}</p>`,publish:null};
     }
-  }));
-  const pending = prepared.filter(Boolean);
-  if (typeof productProfiles!=='undefined' && pending.some(item=>item.group.editor===productProfiles && item.publish)) {
-    const reviewing=await productProfiles.reviewBenefits({apply:async next=>{
+  }
+  const schedule = groups.find(group=>group.editor===campaignEditor);
+  const scheduleReview = schedule && prepare(schedule);
+  const prepared = await Promise.all(groups.map(group=>group===schedule ? scheduleReview : prepare(group,scheduleReview)));
+  const deferred = prepared.find(item=>item?.deferred)?.deferred;
+  const pending = prepared.filter(item=>item && (!item.deferred || item.publish));
+  if (deferred && !pending.length && !previousOwner) {
+    return deferred.open(async next=>{
       // Keep save and undo available if publication was opened from the schedule.
       productProfiles.replace(next,view==='schedule'?scheduleExcel.nextStep(true):undefined);
       await reviewPublication(groups,completed,previousOwner);
       return false;
-    }});
-    if (reviewing) return;
+    });
   }
-  const sections = pending.map(({group,html})=>`<section><h3>${esc(group.title)}</h3>${html}</section>`).join('');
+  const sections = pending.map(({title,html})=>`<section><h3>${esc(title)}</h3>${html}</section>`).join('');
+  const excluded = deferred ? `<p class="muted">购车权益 · ${esc(deferred.reason)}，本次不发布</p>` : '';
   const receipt = completed.map(result=>`<p>${esc(result.message)}</p>`).join('');
   if (!pending.length) {
     if (previousOwner) await refreshAfterPublication(completed);
-    modal('发布', receipt + '<p>当前没有待发布的变更。</p>');
+    modal('发布', receipt + (excluded || '<p>当前没有待发布的变更。</p>'));
     $('#cancel').textContent='关闭';
     return;
   }
@@ -526,13 +530,13 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
     for (const [index, item] of pending.entries()) {
       try {
         const warning = await item.publish();
-        results.push({message:item.group.title+'已发布'+(warning?'。'+warning:''), warning});
+        results.push({message:item.title+'已发布'+(warning?'。'+warning:''), warning});
       } catch (error) {
         const remaining = pending.slice(index).map(step=>step.group);
         const details = [
           ...results.map(result=>`<p>${esc(result.message)}</p>`),
-          `<p class="error">${esc(item.group.title)}：${esc(error.message)}</p>`,
-          ...remaining.slice(1).map(group=>`<p>${esc(group.title)}尚未执行</p>`),
+          `<p class="error">${esc(item.title)}：${esc(error.message)}</p>`,
+          ...pending.slice(index+1).map(step=>`<p>${esc(step.title)}尚未执行</p>`),
         ].join('');
         modal('发布结果', details, async () => {
           await reviewPublication(remaining, results, owner);
@@ -545,7 +549,7 @@ async function reviewPublication(groups=publishGroups, completed=[], previousOwn
     await refreshAfterPublication(results);
   }
   const valid = pending.every(item=>item.publish);
-  writeModal('核对发布变更', receipt+sections, valid ? publish : null, '确认发布');
+  writeModal('核对发布变更', receipt+excluded+sections, valid ? publish : null, '确认发布');
   for (const item of pending) item.mount?.();
   if (valid && previousOwner && !sessionUser) $('#write-owner').value=previousOwner;
   if (!valid) $('#cancel').textContent='关闭';

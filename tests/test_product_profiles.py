@@ -1,16 +1,65 @@
 import copy
 from contextlib import closing
 import json
+import sqlite3
 import unittest
 from tempfile import TemporaryDirectory
 
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from catalog import Conflict
-from product_profiles import benefit_targets, history_changes, read, save, series_members, state
+from product_profiles import (benefit_targets, history_changes, publish_other_profiles, read,
+                              save, series_members, state)
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_publish_other_profiles_keeps_separate_benefits_and_match_decisions(self):
+        with TemporaryDirectory() as directory:
+            connect = CampaignStore(directory).connect
+            row = dict(id='onepage-1',model='甲',version='后驱 Max',start='2026-12-01',end='',details='原权益')
+            old = dict(benefits=[row],benefitModelMatches={'原名':'甲'},benefitVersionMatches={'甲':{'Max':'后驱 Max'}})
+            pending = dict(benefits=[dict(row,model='乙',version='Max+',details='新权益')],
+                           benefitModelMatches={'原名':'乙'},benefitVersionMatches={'乙':{'Max':'四驱 Max'}})
+            other = dict(events=[dict(id='e',time='2026-12-02',name='车展',models=['智界'])],
+                         rivals=[dict(id='r',name='竞品',models=['甲'],version='',price='')],rivalSeries=['新增车系'])
+            save(connect,dict(old,rivals=[]),0,'甲',True)
+            saved = save(connect,dict(pending,rivals=[]),1,'乙',False)
+            with self.assertRaises(Conflict):
+                publish_other_profiles(connect,other,1,'丙')
+            for key in pending:
+                with self.assertRaises(ValueError):
+                    publish_other_profiles(connect,{**other,key:pending[key]},2,'丙')
+            self.assertEqual(read(connect),saved)
+            result = publish_other_profiles(connect,other,2,'丙')
+            self.assertEqual(result['published'],dict(old,**other))
+            self.assertEqual(result['draft'],dict(pending,**other))
+            self.assertEqual(read(connect),result)
+            self.assertEqual({row[0] for row in history_changes(connect,result['publishedRevision'])},
+                             {'营销事件','竞品车型'})
+            self.assertEqual(publish_other_profiles(connect,other,result['revision'],'丙'),result)
+            final = save(connect,result['draft'],result['revision'],'乙',True)
+            self.assertEqual(final['published'],result['draft'])
+            self.assertEqual({row[0] for row in history_changes(connect,final['publishedRevision'])},{'购车权益'})
+
+    def test_first_partial_publication_writes_both_snapshots_atomically(self):
+        with TemporaryDirectory() as directory:
+            connect = CampaignStore(directory).connect
+            row = dict(id='onepage-1',model='甲',version='Max',start='2026-12-01',end='',details='待确认')
+            saved = save(connect,dict(benefits=[row],rivals=[]),0,'甲',False)
+            other = dict(events=[dict(id='e',time='2026-12-02',name='车展',models=['智界'])],
+                         rivals=[],rivalSeries=[])
+            with closing(connect()) as db, db:
+                db.execute("""CREATE TRIGGER fail_draft BEFORE INSERT ON profile_versions
+                              WHEN new.kind='保留草稿' BEGIN SELECT RAISE(ABORT,'写入失败'); END""")
+            with self.assertRaises(sqlite3.IntegrityError):
+                publish_other_profiles(connect,other,1,'乙')
+            self.assertEqual(read(connect),saved)
+            with closing(connect()) as db, db:
+                db.execute('DROP TRIGGER fail_draft')
+            result = publish_other_profiles(connect,other,1,'乙')
+            self.assertEqual(result['published'],dict(benefits=[],rivals=[],events=other['events']))
+            self.assertEqual(result['draft'],dict(saved['draft'],events=other['events']))
+
     def test_benefit_version_decisions_are_scoped_validated_and_merged(self):
         with TemporaryDirectory() as directory:
             connect = CampaignStore(directory).connect
