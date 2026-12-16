@@ -110,6 +110,7 @@ def check_configuration(page):
     expect(page.get_by_label('代际名', exact=True)).to_have_value('历史车型')
     expect(page.locator('#dialog [name=f18]')).to_have_count(0)
     page.get_by_label('产品档位').fill('中大型')
+    page.get_by_label('价格档位').fill('25–30万')
     period = page.get_by_label('小订发布时段', exact=True)
     expect(period).to_have_value('上午')
     assert period.evaluate('el => Array.from(el.list.options, option => option.value)') == ['上午', '下午', '晚上']
@@ -118,11 +119,12 @@ def check_configuration(page):
     page.get_by_label('小订结束日期').fill('2026-11-03')
     confirm(page)
     expect(row).to_contain_text('中大型', use_inner_text=True)
+    expect(row).to_contain_text('25–30万', use_inner_text=True)
     expect(row).to_contain_text('晚上', use_inner_text=True)
     search = page.get_by_role('searchbox')
     search.fill('不存在的车型')
     expect(row).to_have_count(0)
-    for query in ['中大型', '2026-11-03']:
+    for query in ['中大型', '25–30万', '2026-11-03']:
         search.fill(query)
         expect(row).to_contain_text('历史车型')
     search.fill('')
@@ -139,7 +141,8 @@ def check_configuration(page):
     sheets = download(page)
     assert list(sheets) == ['车型与日程','购车权益','营销事件','竞品车型']
     headers, row = sheets['车型与日程']
-    assert list(headers) == SUMMARY_FIELDS[:14]
+    assert list(headers) == SUMMARY_FIELDS[:15]
+    assert row[14] == '25–30万'
     assert headers[5] == '小订发布时段' and row[5] == '晚上'
     assert row[2] == '中大型' and row[12] == 3
 
@@ -1091,12 +1094,13 @@ def check_module_imports(browser):
         expect(page.locator('#content')).not_to_contain_text('导入车型')
         schedule_template = '车型资料.xlsx'
         raw = filled_template(page, schedule_template, '车型与日程', {
-            'A2':'导入车型', 'C2':'模板档位', 'H2':date(2026,11,26),
-            'A3':'另一车型', 'B3':'首发', 'H3':date(2026,11,30)})
+            'A2':'导入车型', 'C2':'模板档位', 'D2':'20–25万', 'I2':date(2026,11,26),
+            'A3':'另一车型', 'B3':'首发', 'I3':date(2026,11,30)})
         upload(page, raw, schedule_template)
         confirm(page)
         expect(page.locator('#content')).to_contain_text('导入车型')
         expect(page.locator('#content')).to_contain_text('模板档位')
+        expect(page.locator('#content')).to_contain_text('20–25万')
         tab(page, 'reporting')
         view(page, 'dailyOrders')
         raw = export_workbook(data, {'sheets':['小订进度'],'dateFrom':'2026-11-26'})

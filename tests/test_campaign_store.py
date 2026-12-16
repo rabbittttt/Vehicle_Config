@@ -95,6 +95,26 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual((rows[0][5], rows[1][5], rows[1][8]), ('小订发布时段','晚上','2026-01-01'))
         self.assertEqual(self.store.published(1)['sheets'], legacy['sheets'])
 
+    def test_price_tier_uses_old_separator_without_rewriting_published_history(self):
+        initial = self.store.save(0, [*self.edits, edit(3, '中型'), edit(26, 18)], '甲', publish=True)
+        old = {'sheets': initial['sheets']}
+        old['sheets'][0]['rows'][0][14] = None
+        with self.store._write() as db:
+            db.execute('UPDATE publications SET data=? WHERE revision=1', (encode(old),))
+            db.execute('UPDATE draft SET data=?', (encode(old),))
+
+        draft = self.store.get()
+        self.assertFalse(draft['hasUnpublishedChanges'])
+        self.assertEqual(draft['sheets'][0]['rows'][0][14], '价格档位')
+        saved = self.store.save(draft['revision'], [edit(15, ' 25–30万 ')], '乙')
+        change, = self.store.publish_preview(saved['revision'], [])['changes']
+        self.assertEqual(change['fields'], ['价格档位'])
+        self.store.save(saved['revision'], [], '乙', publish=True)
+        header, row = self.store.published()['sheets'][0]['rows']
+        self.assertEqual(header[14:16], ['价格档位', '总小订'])
+        self.assertEqual((row[2], row[14], row[25]), ('中型', '25–30万', 18))
+        self.assertEqual(self.store.published(1)['sheets'], old['sheets'])
+
     def test_old_historical_daily_record_gets_d1_without_new_revision(self):
         previous = self.store.save(0, self.edits, '甲', publish=True)
         data = {'sheets':previous['sheets']}

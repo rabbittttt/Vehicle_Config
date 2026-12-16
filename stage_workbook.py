@@ -27,12 +27,16 @@ CONVERTED = '小转大进度'
 DIRECT = '直接大定进度'
 PRIMARY = '代际名'
 SECONDARY = '二级代际名'
+PRICE_TIER = '价格档位'
 SUMMARY_FIELDS = [PRIMARY, SECONDARY, '产品档位', '能源类型', '发布类型', '小订发布时段',
                   '首销发布时段', '留资', '小订开始日期', '小订结束日期', '开始大定日期',
-                  '首销结束日期', '小订天数', '首销期天数', None, '总小订', '小订转大定量',
+                  '首销结束日期', '小订天数', '首销期天数', PRICE_TIER, '总小订', '小订转大定量',
                   '小订转化率', '大定量', '直接大定量', '直接大定占比', '小订后退定', '小订后退定占比',
                   None, None, '首销期净大定', '净大定率', '首销期锁单',
                   '留存大定到锁单率', '大定到锁单率']
+# One-based, in form order. O was the separator between A–N and reported totals.
+SCHEDULE_INPUTS = (1, 2, 3, 15, 4, 5, 8, 6, 9, 10, 7, 11, 12)
+SUMMARY_TEXT_FIELDS = {*SUMMARY_FIELDS[:7], PRICE_TIER}
 PROGRESS_SHEETS = ('小订期退订进度', CONVERTED, DIRECT, '首销期退订进度')
 DATE_FIELDS = {'留资', '小订开始日期', '小订结束日期', '开始大定日期', '首销结束日期'}
 PREORDER_DATES = ('小订开始日期', '小订结束日期')
@@ -467,7 +471,7 @@ def _normalize_input(sheet, number, col, value):
         return None
     title = _get(_header(sheet, number), col - 1)
     name = sheet['name']
-    if title in (PRIMARY, SECONDARY) or (name == SUMMARY and col <= 7):
+    if title in (PRIMARY, SECONDARY) or (name == SUMMARY and title in SUMMARY_TEXT_FIELDS):
         return _text(value)
     if title in DATE_FIELDS:
         if title in PREORDER_DATES and _is_na(value):
@@ -566,7 +570,7 @@ def _summary_layout(cells, scope, source):
     ignored = set()
     included_fields = None
     if scope == 'schedule':
-        included_fields = SUMMARY_FIELDS[:12]
+        included_fields = {SUMMARY_FIELDS[col-1] for col in SCHEDULE_INPUTS}
     elif scope == 'reporting':
         included_fields = {PRIMARY, SECONDARY} | {SUMMARY_FIELDS[col-1] for col in REPORT_INPUTS}
     for j,cell in enumerate(cells):
@@ -617,11 +621,11 @@ def _module_summary_row(cells, caches, mapping, n, epoch, source):
             if j in na_dates:
                 value = NO_PREORDER
             else:
-                resolved = _cached(cell,caches[j],source,field in DATE_FIELDS or idx >= 12)
+                resolved = _cached(cell,caches[j],source,field not in SUMMARY_TEXT_FIELDS)
                 value = _import_scalar(resolved,field,epoch)
-                if field in (PRIMARY, SECONDARY) and value is not None:
-                    value = _text(value)
-                if idx >= 12 and value is not None:
+                if field in (PRIMARY, SECONDARY, PRICE_TIER) and value is not None:
+                    value = _text(str(value) if field == PRICE_TIER else value)
+                elif idx+1 in REPORT_INPUTS and value is not None:
                     value = _num(value,integer=True)
             if field == '小订开始日期':
                 if value in (None,''):
@@ -1062,7 +1066,7 @@ def _summary_import_edits(target, source, scope, display_names):
         key = tuple(display_names.get(v,v) for v in _key(row,1))
         records.setdefault(key,[]).append((n,row))
     next_row = len(target['rows'])+1
-    columns = range(1,13) if scope=='schedule' else sorted(REPORT_INPUTS)
+    columns = SCHEDULE_INPUTS if scope=='schedule' else sorted(REPORT_INPUTS)
     seen = set()
     for row in source['rows'][1:]:
         if not row:
@@ -1755,6 +1759,8 @@ def _append_excel_sheet(book, sheet, models):
         ws.column_dimensions[get_column_letter(j)].width = 30 if title==SECONDARY else 14
         if title in DATE_FIELDS or title=='留资日期':
             ws.column_dimensions[get_column_letter(j)].number_format = 'yyyy-mm-dd'
+        elif title == PRICE_TIER:
+            ws.column_dimensions[get_column_letter(j)].number_format = '@'
     ws.freeze_panes = 'B2'
 
 
@@ -1766,11 +1772,10 @@ def build_export_workbook(data, selection):
         raise ValueError('导出车型条件无效')
     sheet = next(s for s in data['sheets'] if s['name'] == SUMMARY)
     if selection.get('template'):
-        columns = (0,1,2,3,4,7,5,8,9,6,10,11)
-        header = ['留资日期' if i==7 else SUMMARY_FIELDS[i] for i in columns]
+        header = ['留资日期' if col==8 else SUMMARY_FIELDS[col-1] for col in SCHEDULE_INPUTS]
         sheet = {**sheet, 'rows':[header], 'headerRows':[1]}
     else:
-        sheet = {**sheet, 'rows':[row[:14] for row in sheet['rows']]}
+        sheet = {**sheet, 'rows':[row[:15] for row in sheet['rows']]}
     book = Workbook()
     book.remove(book.active)
     _append_excel_sheet(book, sheet, models)

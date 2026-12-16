@@ -263,8 +263,10 @@ const campaignEditor = (() => {
     const key = JSON.stringify([target.model,target.secondary]);
     return `<input type="hidden" name="stage" value="${esc(key)}"><label class="wide">车型与阶段<output>${esc(stageLabel(target.model,target.secondary))}</output></label>`;
   }
+  const priceTier = 14;
+  const vehicleSpecs = [2,priceTier,3];
   const scheduleGroups = [
-    ['车型资料',[0,1,2,3]], ['发布信息',[4,7]], ['小订期',[5,8,9,12]], ['首销期',[6,10,11,13]],
+    ['车型资料',[0,1,...vehicleSpecs]], ['发布信息',[4,7]], ['小订期',[5,8,9,12]], ['首销期',[6,10,11,13]],
   ];
   const scheduleColumns = scheduleGroups.flatMap(([,columns])=>columns);
   const smallOrderTotals = [15,16,21];
@@ -326,10 +328,11 @@ const campaignEditor = (() => {
   function renderSchedule(query) {
     $('#actions').innerHTML = readonly ? '' : action('add-stage','新增车型');
     const headings = ['车型与阶段','车型资料','发布信息','小订期','首销期','操作'];
+    const fields = sheet(summaryName).rows[0];
+    const specs = vehicleSpecs.filter(i=>used(fields[i]));
     const body = pageRows(summaryRows(query,scheduleColumns)).map(({r,row})=>`<tr>
       <td><span class="identity-name">${esc(r[0])}</span>${r[1] ? `<small>${esc(r[1])}</small>` : ''}</td>
-      <td><dl class="vehicle-specs"><div><dt>产品档位</dt><dd>${esc(displayValue(r[2]))}</dd></div>
-        <div><dt>能源类型</dt><dd>${esc(displayValue(r[3]))}</dd></div></dl></td>
+      <td><dl class="vehicle-specs">${specs.map(i=>`<div><dt>${esc(fields[i])}</dt><dd>${esc(displayValue(r[i]))}</dd></div>`).join('')}</dl></td>
       <td data-label="发布信息">${esc(displayValue(r[4]))}${r[7] ? `<small>留资 ${esc(r[7])}</small>` : ''}</td>
       <td data-label="小订期">${noSmallOrders(r) ? '无小订' : periodSummary(r[8],r[9],r[5],r[12])}</td>
       <td data-label="首销期">${periodSummary(r[10],r[11],r[6],r[13])}</td>
@@ -787,7 +790,7 @@ const campaignEditor = (() => {
       const adminTotal = canReviewTotals && info.name===summaryName && readOnlyTotalColumns.includes(i);
       const computed = !adminTotal && isComputed(info,row,i+1);
       const date = dateField(field);
-      const number = !date && field!=='二级代际名' && ((info.name===summaryName && i>=12) || (info.name!==summaryName && i>0));
+      const number = !date && field!=='二级代际名' && (info.name===summaryName ? i>=12 && i!==priceTier : i>0);
       const percent = /率|占比/.test(field);
       let val = r[i] ?? '';
       if (percent && typeof val === 'number') val = Number((val*100).toFixed(10));
@@ -808,7 +811,8 @@ const campaignEditor = (() => {
       const opts = number?'min="0" step="any"':'maxlength="256"';
       changes.push({i,number,percent,adminTotal,original:String(val)});
       const accessibleLabel = total ? ` aria-label="${esc(label)}"${totalAttr}` : '';
-      const list = i===0 ? 'required list="campaign-models"' : field==='小订发布时段' ? 'list="small-order-periods"' : '';
+      const list = i===0 ? 'required list="campaign-models"' : field==='小订发布时段' ? 'list="small-order-periods"'
+        : field==='价格档位' ? 'list="price-tiers"' : '';
       return `<label>${heading}<input name="f${i}" type="${type}"${accessibleLabel}${fallback} ${opts} value="${esc(date && val==='NA' ? '' : val)}" ${list}></label>`;
     }
     const renderFields = columns => columns.filter(i=>used(labels[i])).map(control).join('');
@@ -817,9 +821,12 @@ const campaignEditor = (() => {
       if (smallPeriod && readOnly && noSmallOrders(r)) return '<fieldset class="wide campaign-field-group"><legend>小订期</legend>无小订</fieldset>';
       const toggle=smallPeriod && !readOnly ? `<label class="check-label"><input type="checkbox" name="noSmallOrders" aria-controls="small-order-dates"${noSmallOrders(r)?' checked':''}>无小订</label>` : '';
       const attrs=toggle ? ` id="small-order-dates"${noSmallOrders(r)?' hidden':''}` : '';
-      return `<fieldset class="wide campaign-field-group"><legend>${esc(name)}</legend>${toggle}<div class="form"${attrs}>${renderFields(columns)}</div></fieldset>`;
+      const specs = groups===scheduleGroups && columns.includes(priceTier) ? ' vehicle-fields' : '';
+      return `<fieldset class="wide campaign-field-group"><legend>${esc(name)}</legend>${toggle}<div class="form${specs}"${attrs}>${renderFields(columns)}</div></fieldset>`;
     }).join('') : renderFields(indexes);
     const suggestions = indexes.includes(0) ? `<datalist id="campaign-models">${modelNames().map(name=>option(name,name,'')).join('')}</datalist>` : '';
+    const tiers = !readOnly && groups===scheduleGroups
+      ? `<datalist id="price-tiers">${[...new Set(stages().map(row=>row[priceTier]).filter(used))].map(tier=>option(tier,tier,'')).join('')}</datalist>` : '';
     const periods = !readonly && info.name===summaryName && indexes.includes(5)
       ? '<datalist id="small-order-periods"><option value="上午"></option><option value="下午"></option><option value="晚上"></option></datalist>' : '';
     let remove='';
@@ -828,7 +835,7 @@ const campaignEditor = (() => {
       remove=`<details class="wide"><summary>删除车型</summary><p>将删除「${esc(r[0])}」的 ${count} 条日程、填报数据和购车权益。同车系还有其他年款，或已在竞品页单独登记时，保留竞品清单。</p>
         ${action('delete-model','确认删除车型',`class="link danger" data-row="${row}"`)}</details>`;
     }
-    modal(title,`<form class="form campaign-form">${controls}${suggestions}${periods}${remove}</form>`, readOnly?null:async values=>{
+    modal(title,`<form class="form campaign-form">${controls}${suggestions}${tiers}${periods}${remove}</form>`, readOnly?null:async values=>{
       const pending = [];
       for (const {i,number,percent,adminTotal,original} of changes) {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
@@ -847,7 +854,8 @@ const campaignEditor = (() => {
     if(info.name===summaryName && row>info.rows.length) {
       const form=$('#dialog-body form');
       const manual=new Set();
-      for(const i of [2,3]) form.elements['f'+i].oninput=()=>manual.add(i);
+      const specs=vehicleSpecs.filter(i=>form.elements['f'+i]);
+      for(const i of specs) form.elements['f'+i].oninput=()=>manual.add(i);
       form.elements.f0.oninput=()=>{
         const name=form.elements.f0.value.trim();
         const existing=stages().filter(r=>r[0]===name);
@@ -855,7 +863,7 @@ const campaignEditor = (() => {
           const values=[...new Set(existing.map(r=>r[i]).filter(used))];
           return values.length===1?values[0]:'';
         };
-        for(const index of [2,3]) {
+        for(const index of specs) {
           if(!manual.has(index))form.elements['f'+index].value=common(index);
         }
       };

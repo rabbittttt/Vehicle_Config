@@ -105,10 +105,10 @@ class CampaignApiTests(unittest.TestCase):
 
         book = download(template=True)
         self.assertEqual(book.sheetnames, ['车型与日程','购车权益','营销事件','竞品车型'])
-        self.assertEqual(book.active.max_column,12)
+        self.assertEqual(book.active.max_column,13)
         self.assertNotIn('编号',next(book['购车权益'].values))
         model = '问界 M9 2026款'
-        book.active.append([model,'首销','高配'])
+        book.active.append([model,'首销','高配','40–50万'])
         book['竞品车型'].append(['问界 M9','竞品甲、竞品乙'])
         book['购车权益'].append([model,'明补','随车礼包','购车礼','','2026-12-01'])
         book['营销事件'].append(['2026-12-12 14:30','冬季发布会',model])
@@ -129,6 +129,8 @@ class CampaignApiTests(unittest.TestCase):
         for source, expected_name in [('editor',model),('draft',None),('published',None)]:
             book = download(source=source,revision=0,edits=edits,campaignRevision=0,profileRevision=0)
             self.assertEqual(book.active['A2'].value,expected_name)
+            self.assertEqual(book.active['O1'].value,'价格档位')
+            self.assertEqual(book.active['O2'].value,'40–50万' if expected_name else None)
             book.close()
         body = dict(revision=0,merge=True,edits=edits,owner='联合验收',profileData=data,profileRevision=19)
         with self.assertRaises(HTTPError) as stale:
@@ -381,12 +383,13 @@ class CampaignApiTests(unittest.TestCase):
         revision = 0
         schedule = template('schedule')
         self.assertEqual(schedule.sheetnames,[SUMMARY])
-        self.assertEqual(schedule.active.max_column,12)
-        schedule.active.append(['车型甲','阶段一','高配','纯电','发布',datetime(2026,11,1),'下午',
+        self.assertEqual(schedule.active.max_column,13)
+        schedule.active.append(['车型甲','阶段一','高配','20–25万','纯电','发布',datetime(2026,11,1),'下午',
                                 datetime(2026,11,2)])
         state = fill_and_save('schedule',schedule)
         revision = state['revision']
         self.assertEqual(state['sheets'][0]['rows'][1][7:9],['2026-11-01','2026-11-02'])
+        self.assertEqual(state['sheets'][0]['rows'][1][14],'20–25万')
         template('schedule')  # The saved vehicle must not appear in a new template.
 
         report = template('reporting')
@@ -441,7 +444,7 @@ class CampaignApiTests(unittest.TestCase):
             try:
                 self.assertEqual(book.sheetnames, [SUMMARY])
                 headers, row = list(book.active.values)
-                self.assertEqual(headers, tuple(SUMMARY_FIELDS[:14]))
+                self.assertEqual(headers, tuple(SUMMARY_FIELDS[:15]))
                 self.assertEqual(row[:3], ('车型甲', '甲一期', tier))
                 self.assertEqual(row[8], datetime(2026, 11, 4))
                 self.assertEqual(row[12], 3)

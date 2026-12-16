@@ -131,6 +131,8 @@ def decode_workbook(payload):
                 summary[field] = [v for v in summary[field] if v.rsplit(':',1)[-1] not in ('24','25')]
     if header[5] == '小订发布时间':
         header[5] = SUMMARY_FIELDS[5]
+    if header[14] is None:
+        header[14] = SUMMARY_FIELDS[14]
     return anchor_historical_days(prune_progress_data(data))
 
 

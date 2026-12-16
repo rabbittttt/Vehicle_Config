@@ -27,7 +27,7 @@ class ExcelLayoutTests(TestCase):
             (rules_excel(rules, True), rules_excel(rules)),
         ]
         expected = {
-            '车型与日程': ('代际名','二级代际名','产品档位','能源类型','发布类型','留资日期','小订发布时段','小订开始日期','小订结束日期','首销发布时段','开始大定日期','首销结束日期'),
+            '车型与日程': ('代际名','二级代际名','产品档位','价格档位','能源类型','发布类型','留资日期','小订发布时段','小订开始日期','小订结束日期','首销发布时段','开始大定日期','首销结束日期'),
             '竞品车型': ('车系','竞品车型'),
             '购车权益': ('适用车型','权益分类','权益项目','权益内容','适用版本','生效日期','结束日期'),
             '营销事件': ('事件时间','事件名称','相关车型'),
@@ -52,6 +52,9 @@ class ExcelLayoutTests(TestCase):
                             self.assertEqual(headers[2:],tuple(sorted(headers[2:],key=lambda day:int(day[1:]))))
                             self.assertTrue(all(day.startswith('D') for day in headers[2:]))
                         self.assertFalse(any(col.hidden for col in sheet.column_dimensions.values()))
+                        if sheet.title == '车型与日程':
+                            self.assertEqual(sheet.column_dimensions['D'].number_format, '@')
+                            self.assertEqual(filled[sheet.title].column_dimensions['O'].number_format, '@')
                         for cell in sheet[1]:
                             self.assertEqual(cell.fill.fgColor.rgb, 'FF2859F5')
                             self.assertEqual(cell.font.color.rgb, 'FFFFFFFF')

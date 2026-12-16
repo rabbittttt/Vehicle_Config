@@ -740,6 +740,11 @@ footer #error-notice {
 }
 .campaign-field-group{border:0;margin:0;padding:0;min-width:0}
 .campaign-field-group legend{font-weight:600;margin-bottom:.5rem;padding:0}
+@media (min-width:760px) {
+  .campaign-field-group .vehicle-fields { grid-template-columns:repeat(6,minmax(0,1fr)); }
+  .vehicle-fields label { grid-column:span 2; min-width:0; }
+  .vehicle-fields label:nth-child(-n+2) { grid-column:span 3; }
+}
 [data-save-conflicts] { display:grid; gap:16px; }
 [data-save-conflict] { border:1px solid var(--border); border-radius:10px; min-width:0; padding:12px 16px; }
 [data-save-conflict] legend { padding-inline:4px; font-weight:600; }
@@ -753,7 +758,7 @@ footer #error-notice {
 .vehicle-specs { display:grid; gap:2px; margin:0; }
 .vehicle-specs div { display:flex; align-items:baseline; gap:6px; }
 .vehicle-specs dt { color:var(--muted); font-size:var(--type-note); white-space:nowrap; }
-.vehicle-specs dd { margin:0; }
+.vehicle-specs dd { margin:0; overflow-wrap:anywhere; }
 .campaign-rates { min-width:0; border-top:1px solid var(--border); }
 .campaign-rates summary { width:fit-content; padding:12px 0; cursor:pointer; color:var(--accent-text); }
 .campaign-rates summary:focus-visible { outline:2px solid var(--focus); outline-offset:2px; }

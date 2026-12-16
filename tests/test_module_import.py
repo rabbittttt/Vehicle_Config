@@ -136,6 +136,16 @@ class ModuleImportTests(unittest.TestCase):
         raw = change_export(self.data, selection, [(SUMMARY, 'C2', '高配')])
         self.assert_import_matches_edits(raw, 'schedule', [summary_cell(3, 3, '高配')])
 
+    def test_price_tier_matches_stage_and_survives_blank_or_legacy_import(self):
+        data = apply_edits(self.data, [summary_cell(2, 15, '20万以下'), summary_cell(3, 15, '25–30万')])
+        header = ['代际名','二级代际名','产品档位','价格档位']
+        for cols, tier in [(header[:3], []), (header, [None]), (header, ['  '])]:
+            raw = quantity_workbook({'车型与日程': [cols, ['测试车型','二期','运动',*tier]]})
+            self.assertEqual(module_import_edits(data, raw, 'schedule'), [])
+        raw = quantity_workbook({'车型与日程': [header, ['测试车型','二期',None,'30–35万']]})
+        self.assertEqual(module_import_edits(data, raw, 'schedule'), [summary_cell(3, 15, '30–35万')])
+        self.assertEqual(module_import_edits(data, export_workbook(data, {'scope':'schedule'}), 'schedule'), [])
+
     def test_schedule_import_ignores_other_sheets_and_business_metrics(self):
         book = load_workbook(BytesIO(export_workbook(self.data)))
         try:
