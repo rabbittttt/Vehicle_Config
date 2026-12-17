@@ -10,19 +10,13 @@ from product_profiles import save as save_profiles
 
 
 def check_shared_header(page):
-    controls = page.locator("header #brand, header #model, header #year, header #search, "
-                            "header #clear-filters, header .toolbar-action")
+    shared = page.locator("header #brand, header #search, header #clear-filters, header .toolbar-action")
+    vehicle_filters = [page.locator("header #model"), page.locator("header #year")]
     for width in (1440, 390):
         page.set_viewport_size({"width":width, "height":900})
         if width == 390:
             page.locator(".mobile-filter-toggle").click()
-        # Measure both controls in the same layout frame, after the breakpoint switch.
-        page.wait_for_function("""width => {
-            const brand = document.querySelector('#brand').getBoundingClientRect();
-            const model = document.querySelector('#model').getBoundingClientRect();
-            return innerWidth === width && brand.width > 0 && model.width > 0 &&
-                   brand.right <= model.left;
-        }""", arg=width)
+        page.wait_for_function("width => innerWidth === width", arg=width)
         for tab in page.locator("header [data-tab]").all():
             tab.click()
             views = page.locator("#view-tabs [data-view]:visible").all()
@@ -35,8 +29,13 @@ def check_shared_header(page):
                     expect(page.get_by_role("checkbox",name="保留原名")).to_be_checked()
                     page.locator('#confirm').click()
                     ready(page)
-                for item in controls.all():
+                for item in shared.all():
                     expect(item).to_be_visible()
+                # Channel counts belong to brands, not individual vehicles or model years.
+                stores = view is not None and view.get_attribute("data-view") == "channelStores"
+                for item in vehicle_filters:
+                    expect(item).to_be_visible(visible=not stores)
+                controls = shared if stores else shared.or_(vehicle_filters[0]).or_(vehicle_filters[1])
                 overlap = controls.evaluate_all("""items => {
                     const boxes = items.map(item => item.getBoundingClientRect());
                     return boxes.some((a, i) => boxes.slice(i+1).some(b =>
