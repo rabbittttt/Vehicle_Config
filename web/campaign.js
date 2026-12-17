@@ -3,6 +3,7 @@
 const campaignEditor = (() => {
   const draftName = '车型日程与填报草稿';
   const summaryName = '阶段汇总';
+  const storeName = '渠道门店数';
   const dailyName = '小订进度';
   const summaryLabels = new Map(Object.entries({
     '小订转大定量':'总小转大', '直接大定量':'总直接大定', '大定量':'总大定',
@@ -14,7 +15,7 @@ const campaignEditor = (() => {
     dailyOrders:dailyName, smallOrderCancellations:'小订期退订进度', conversions:'小转大进度',
     directOrders:'直接大定进度', launchCancellations:'首销期退订进度',
   };
-  const configSheetNames = new Set([summaryName, ...Object.values(reportMetrics)]);
+  const configSheetNames = new Set([summaryName, storeName, ...Object.values(reportMetrics)]);
   const isConfigSheet = sheet => configSheetNames.has(sheet.name);
   const smallOrderMetrics = new Set([dailyName, reportMetrics.smallOrderCancellations, reportMetrics.conversions]);
   const noSmallOrders = row => row[8]==='NA' && row[9]==='NA';
@@ -29,13 +30,14 @@ const campaignEditor = (() => {
   const hasPendingProjection = () => Boolean(saved?.projectionPending);
   const sheet = name => current?.sheets.find(item => item.name === name);
   const reportingSheets = () => current.sheets.filter(info=>Object.values(reportMetrics).includes(info.name));
+  const snapshot = ({sheets,channelStores}) => ({sheets,channelStores});
   async function draftRequest(path,changes,extra={},request=api) {
     const body={revision:saved.revision,viewToken:saved.viewToken,merge:true,edits:changes,...extra};
     try {
       return await request(path,body);
     } catch(error) {
       if (error.status!==409 || !error.details?.needsBase) throw error;
-      return request(path,{...body,baseSheets:saved.sheets});
+      return request(path,{...body,baseSheets:snapshot(saved)});
     }
   }
 
@@ -115,6 +117,7 @@ const campaignEditor = (() => {
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
   const preciseRate = new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:20});
   function publicationField(name,field) {
+    if (name===storeName) return field;
     return field==='D1' && name===reportMetrics.launchCancellations ? 'D1(累加小订期)' : fieldLabel(field);
   }
   function publicationFormatter(before,after,rate) {
@@ -129,7 +132,7 @@ const campaignEditor = (() => {
     const title=publicationField(section,field);
     const format=publicationFormatter(before,after,section===summaryName && /率|占比/.test(field));
     const context=section===summaryName ? item : `${section} · ${item}`;
-    if (field==='表头') return [context,'调整表头'];
+    if (section!==storeName && field==='表头') return [context,'调整表头'];
     if (field==='代际名' && action!=='修改') return [context,action+(section===summaryName?'车型阶段':'进度记录')];
     return [context,`${title} ${format(before)} → ${format(after)}`];
   }
@@ -143,7 +146,7 @@ const campaignEditor = (() => {
   function renderPublicationSheet(section,change) {
     const {name,added,updated,removed,details}=change;
     const counts=[['新增',added],['修改',updated],['移出',removed]].filter(([,n])=>n)
-      .map(([label,n])=>label+' '+n+' 行').join('、');
+      .map(([label,n])=>label+' '+n+(name===storeName?' 个品牌':' 行')).join('、');
     const title=`<div class="publish-sheet-title"><strong>${esc(name)}</strong><span>${esc(counts)}</span></div>`;
     if (!details?.length) {
       section.innerHTML=title+`<p>${esc(change.fields.map(fieldLabel).join('、') || '表结构或计算设置有变更')}</p>`;
@@ -154,10 +157,11 @@ const campaignEditor = (() => {
     const kinds=new Map();
     for (const item of sorted) kinds.set(item.kind,(kinds.get(item.kind)||0)+1);
     const breakdown=kinds.size>1 ? `<div class="publish-kinds">${[...kinds].map(([k,n])=>esc(k)+' '+n+' 项').join(' · ')}</div>` : '';
-    const filters=`<div class="publish-filters"><input type="search" aria-label="${esc(name)}搜索车型或字段" placeholder="搜索车型或字段">
+    const hint=name===storeName?'搜索品牌或渠道':'搜索车型或字段';
+    const filters=`<div class="publish-filters"><input type="search" aria-label="${esc(name)}${hint}" placeholder="${hint}">
       <select aria-label="${esc(name)}变更类型"><option value="">全部类型（${details.length}）</option>${[...kinds].map(([k,n])=>option(k,k+'（'+n+'）')).join('')}</select></div>`;
     section.innerHTML=`<div class="publish-sheet-bar"><div>${title}${breakdown}</div>${filters}</div>
-      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr><th>车型与阶段</th><th>字段</th><th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
+      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr>${name===storeName?'<th>品牌</th><th>渠道</th>':'<th>车型与阶段</th><th>字段</th>'}<th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
       <div class="pagination"></div>`;
     const search=section.querySelector('input'), kind=section.querySelector('select');
     const nav=section.querySelector('.pagination'), size=25;
@@ -189,21 +193,21 @@ const campaignEditor = (() => {
     const latest=await api('campaign/state');
     if (attempt && latest.publishedRevision >= attempt.edition) {
       const edition=await api('campaign/published?view=editor&revision='+attempt.edition);
-      if (JSON.stringify(edition.sheets)===JSON.stringify(attempt.sheets)) {
+      if (JSON.stringify(snapshot(edition))===JSON.stringify(snapshot(attempt))) {
         accept(latest);
         return null;
       }
     }
     const dirty=isDirty();
     const differentBase=(saved.viewToken || latest.revision!==saved.revision) &&
-      JSON.stringify(saved.sheets)!==JSON.stringify(latest.sheets);
+      JSON.stringify(snapshot(saved))!==JSON.stringify(snapshot(latest));
     if (dirty && differentBase) {
       throw Error(draftName+'有并发修改，请先保存草稿，再核对发布变更。');
     }
     if (!(dirty?current:latest).hasUnpublishedChanges) {
       // Opening the review alone keeps the editor's private merged view.
       if (!dirty) accept({...latest,revision:saved.revision,viewToken:saved.viewToken,
-        sheets:saved.sheets,reviewDailyTotals:saved.reviewDailyTotals});
+        ...snapshot(saved),reviewDailyTotals:saved.reviewDailyTotals});
       return null;
     }
     const candidate={revision:latest.revision,edits};
@@ -230,7 +234,7 @@ const campaignEditor = (() => {
         if (error.status===409) throw changedDuringReview();
         if (!error.status || error.status >= 500) {
           uncertainPublish = {edits:candidate.edits,edition:preview.publishedRevision+1,
-            sheets:dirty?current.sheets:latest.sheets};
+            ...snapshot(dirty?current:latest)};
         }
         throw error;
       }
@@ -336,6 +340,51 @@ const campaignEditor = (() => {
     const detail = [used(period) ? '发布：'+period : '', used(days) ? days+' 天' : ''].filter(Boolean).join(' · ');
     return dates && detail ? `${esc(dates)}<small>${esc(detail)}</small>` : esc(dates || detail || '—');
   }
+  const storeSubjects = () => [...new Set([...vehicleBrands, ...Object.keys(current.channelStores)])].filter(matchesBrand);
+  const storeValue = (subject,channel) => {
+    const values=current?.channelStores?.[subject];
+    return values && Object.hasOwn(values,channel) ? values[channel] : null;
+  };
+  const channels = () => [...new Set(Object.values(current.channelStores).flatMap(Object.keys))];
+
+  function renderChannelStores(query) {
+    const available=Boolean(current.channelStores);
+    $('#actions').innerHTML = readonly || !available ? '' : action('add-channel','新增渠道');
+    const subjects=available ? storeSubjects() : [];
+    const names=available ? channels().filter(name=>matched([name,...subjects],query)) : [];
+    const body=pageRows(names).map(name=>{
+      const values=subjects.map(subject=>{
+        const n=storeValue(subject,name);
+        return `<td data-label="${esc(subject)}"${n===null?' class="unconfigured"':''}>${displayValue(n)}</td>`;
+      }).join('');
+      const edit=readonly?'':`<td class="operation">${action('edit-channel','编辑',`class="link" data-channel="${esc(name)}" aria-label="编辑${esc(name)}"`)}</td>`;
+      return `<tr><td class="identity-name">${esc(name)}</td>${values}${edit}</tr>`;
+    }).join('');
+    const headers=['渠道',...subjects,...(readonly?[]:['操作'])];
+    $('#content').innerHTML = body ? `<div class="channel-stores">${table(headers,body)}</div>`
+      : !available ? empty('尚未收到订单分析的渠道门店数') : empty(query?'没有匹配的渠道':'暂无渠道',Boolean(query));
+  }
+
+  function editChannel(channel) {
+    const subjects=storeSubjects();
+    const nameField=channel?'':'<label class="wide">渠道<input name="channel" required maxlength="120"></label>';
+    const inputs=subjects.map((subject,i)=>`<label>${esc(subject)}<input name="c${i}" type="number" inputmode="numeric" min="0" step="1" max="${Number.MAX_SAFE_INTEGER}" placeholder="未配置" value="${storeValue(subject,channel)??''}"></label>`).join('');
+    modal(channel?channel+' · 门店数':'新增渠道',`<form class="form campaign-form">${nameField}${inputs}</form>`,async values=>{
+      const name=channel || values.get('channel').trim();
+      if (!name) throw Error('请填写渠道名称');
+      if (!channel && channels().includes(name)) throw Error('该渠道已存在');
+      const changes=[];
+      subjects.forEach((subject,i)=>{
+        const text=values.get('c'+i);
+        const value=text===''?null:Number(text);
+        if (value!==storeValue(subject,name)) changes.push({sheet:storeName,subject,channel:name,value});
+      });
+      if (!channel && !changes.length) throw Error('请填写至少一个品牌的门店数');
+      await apply(changes);
+    },'应用');
+    bindSubmit();
+  }
+
   function renderSchedule(query) {
     $('#actions').innerHTML = readonly ? '' : action('add-stage','新增车型');
     const headings = ['车型与阶段','车型资料','发布信息','小订期','首销期','操作'];
@@ -780,6 +829,7 @@ const campaignEditor = (() => {
       renderReport(query);
     }
     else if (view==='businessTotals') renderTotals(query);
+    else if (view==='channelStores') renderChannelStores(query);
     else renderSchedule(query);
   }
 
@@ -1177,6 +1227,7 @@ const campaignEditor = (() => {
       return reviewTotals(s,row,subject);
     }
     if(readonly)return;
+    if(kind==='add-channel'||kind==='edit-channel')return editChannel(target.channel);
     if(kind==='delete-model') {
       const name=sheet(summaryName).rows[row-1][0];
       return run(async()=>{
@@ -1254,7 +1305,7 @@ const campaignEditor = (() => {
       changes.length ? ()=>apply(changes) : null,'应用');
     if (!changes.length) $('#cancel').textContent='关闭';
   }
-  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
+  return {ready,isDirty,storeValue,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),

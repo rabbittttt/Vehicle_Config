@@ -14,6 +14,7 @@ from openpyxl.styles import Alignment
 from openpyxl.styles.numbers import is_datetime
 from openpyxl.utils import get_column_letter
 
+import channel_stores
 from excel_style import style_header
 from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
                               event_time, manual_series_name, normalize_benefit_category, series_members,
@@ -132,6 +133,28 @@ def workbook(scope, rows, template=False):
     return output.getvalue()
 
 
+def append_channel_stores(book, stores):
+    ws = book.create_sheet(channel_stores.TITLE)
+    for row in channel_stores.matrix(stores):
+        ws.append(row)
+        for cell in ws[ws.max_row]:
+            if isinstance(cell.value, str):
+                cell.data_type = 's'
+    for cell in ws[1]:
+        style_header(cell)
+        ws.column_dimensions[cell.column_letter].width = 30 if cell.column == 1 else 16
+    ws.freeze_panes = 'B2'
+
+
+def channel_rows(book, cached, batch):
+    title = channel_stores.TITLE
+    rows = batch.worksheet_value_rows(book[title], cached[title], MAX_ROWS+1, 256, batch.cells+200_000)
+    for n,(cells,_) in enumerate(rows,1):
+        if any(c.data_type in ('f','e') for c in cells):
+            raise ValueError(f'{title} 第 {n} 行请填写值')
+        yield [c.value.strip() if isinstance(c.value,str) else c.value for c in cells]
+
+
 def category_workbook(schedule, rows, models, template=False):
     book = build_export_workbook(empty_workbook() if template else schedule, {'scope':'schedule','models':models,'template':template})
     book.active.title = '车型与日程'
@@ -140,6 +163,7 @@ def category_workbook(schedule, rows, models, template=False):
             raise ValueError('车型资料导出格式无效')
         for scope in COLUMNS:
             append_profile_sheet(book, scope, [] if template else rows.get(scope, []), template)
+        append_channel_stores(book, {} if template else schedule.get(channel_stores.KEY, {}))
         output = BytesIO()
         book.save(output)
         return output.getvalue()
@@ -531,19 +555,21 @@ def _review_benefit_models(incoming, allowed, data, display_names):
 def category_preview(base, file, data, models, *, display_names=None):
     batch = WorkbookBatch([file])
     _, raw = batch.decode(file)
-    profile_titles = {title for title,_ in COLUMNS.values()}
+    profile_titles = {title for title,_ in COLUMNS.values()} | {channel_stores.TITLE}
     def includes(title):
         name = title.strip()
         return title in profile_titles or name == '车型与日程' or SHEET_ALIASES.get(name, name) == SUMMARY
     book, cached = batch.open_selected(raw, includes)
     with closing(book), closing(cached):
         if not book.sheetnames:
-            raise ValueError('车型资料文件需要车型与日程、购车权益、营销事件或竞品车型工作表')
+            raise ValueError('车型资料文件需要车型与日程、购车权益、营销事件、竞品车型或渠道门店数工作表')
         edits = []
         if any(title not in profile_titles for title in book.sheetnames):
             edits = module_import_edits(base, raw, 'schedule', display_names=display_names)
             if edits:
                 base = apply_edits(base, edits, display_names=display_names)
+        if channel_stores.TITLE in book.sheetnames:
+            edits.extend(channel_stores.import_edits(base, channel_rows(book, cached, batch)))
         stages = next(sheet for sheet in base['sheets'] if sheet['name']==SUMMARY)
         scheduled = {row[0] for row in stages['rows'][1:] if row and row[0]}
         profiles = {}

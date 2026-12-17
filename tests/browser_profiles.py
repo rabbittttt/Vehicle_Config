@@ -68,7 +68,7 @@ def check(browser):
                     page.locator('#confirm').click()
             book=load_workbook(BytesIO(event.value.path().read_bytes()))
             assert book.active.title=='车型与日程'
-            assert book.sheetnames==['车型与日程','购车权益','营销事件','竞品车型']
+            assert book.sheetnames==['车型与日程','购车权益','营销事件','竞品车型','渠道门店数']
             return book
 
         def upload(book):
@@ -797,7 +797,7 @@ def check_deferred_benefit_publication(browser):
                     rule = rules.get()['draft']
                     rule['data']['gen_names'][0]['target'] = '新代际'
                     rules.save(rule['data'],rule['revision'],'甲')
-                    headings = ['车型与日程、小订首销填报','代际规则、电池与选配']
+                    headings = ['车型与日程、小订首销填报、渠道门店数','代际规则、电池与选配']
                 else:
                     draft['events'] = [dict(id='e',name='车展',time='2026-12-12',models=['智界'])]
                     draft['rivals'] = [dict(id='r',name='竞品甲',version='',price='',models=['车型甲'])]

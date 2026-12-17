@@ -318,7 +318,7 @@ def test_publication_refreshes_other_drafts(browser, width=1120):
         switch_view(page, "schedule", "benefits")
         page.locator("#publish").click()
         dialog = page.locator("#dialog")
-        expect(dialog.get_by_role("heading", level=3)).to_have_text(["车型与日程、小订首销填报"])
+        expect(dialog.get_by_role("heading", level=3)).to_have_text(["车型与日程、小订首销填报、渠道门店数"])
 
         # A colleague saves in two other modules after the preview was opened.
         benefit = dict(id="benefit", model=model, version="", details="核对期间新增的权益", start="2020-01-01", end="")
@@ -393,7 +393,7 @@ def test_publication_retry(browser, *, lose_campaign_response=False, concurrent_
         confirm = page.get_by_role("button", name="确认发布", exact=True)
         dialog = page.locator("#dialog")
         publish.click()
-        for group in ("车型与日程、小订首销填报", "代际规则、电池与选配"):
+        for group in ("车型与日程、小订首销填报、渠道门店数", "代际规则、电池与选配"):
             expect(dialog).to_contain_text(group)
         page.locator("#cancel").click()
         expect(dialog).to_be_hidden()

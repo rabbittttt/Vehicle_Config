@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 
 from catalog import Conflict, now, read_history_page
 import product_profiles
+import channel_stores
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
     BACKFILLED, DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES,
@@ -277,6 +278,14 @@ def publication_changes(published, candidate):
         changes.append({'name':name, 'added':counts['新增'], 'removed':counts['移除'], 'updated':counts['修改'],
                         'stageCount':len(stages), 'stages':list(stages)[:4],
                         'fieldCount':len(fields), 'fields':list(fields)[:6], 'details':details})
+    stores = list(channel_stores.differences(published, candidate))
+    if stores:
+        subjects = list(dict.fromkeys(row[1] for row in stores))
+        fields = list(dict.fromkeys(row[3] for row in stores))
+        changes.append(dict(name=channel_stores.TITLE, added=0, removed=0, updated=len(subjects),
+                            stageCount=len(subjects), stages=[[s,''] for s in subjects[:4]],
+                            fieldCount=len(fields), fields=fields[:6],
+                            details=[_preview_detail(*row) for row in stores]))
     return changes
 
 
@@ -286,6 +295,7 @@ def _history_value(cell):
 
 
 def publication_details(before, after):
+    yield from channel_stores.differences(before, after)
     previous = {s['name']:s for s in before['sheets']}
     current = {s['name']:s for s in after['sheets']}
     for name in IMPORT_SHEETS:
@@ -454,9 +464,17 @@ class CampaignStore:
         row['display_names'] = names
         return row
 
-    @staticmethod
-    def _draft(row):
-        return normalize_generation_names(decode_workbook(row['data']), row['display_names'])
+    def _editor_data(self, payload):
+        data = decode_workbook(payload)
+        # Old editions predate channel counts. Never re-seed a web edition, even if empty.
+        if channel_stores.KEY not in data:
+            legacy = channel_stores.legacy_counts(self.root.parent)
+            if legacy is not None:
+                data[channel_stores.KEY] = legacy
+        return data
+
+    def _draft(self, row):
+        return normalize_generation_names(self._editor_data(row['data']), row['display_names'])
 
     @staticmethod
     def _edition(revision, data):
@@ -496,10 +514,9 @@ class CampaignStore:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
 
-    @staticmethod
-    def _response(row, data=None, error='', *, shared=None):
+    def _response(self, row, data=None, error='', *, shared=None):
         if data is None:
-            data = backfill_totals(CampaignStore._draft(row))
+            data = backfill_totals(self._draft(row))
         return {
             **data,
             'reviewDailyTotals': review_daily_totals(data),
@@ -508,7 +525,7 @@ class CampaignStore:
             'generationDisplayNames': row['display_names'],
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
-            'hasUnpublishedChanges': (data if shared is None else shared) != decode_workbook(row['published_data']),
+            'hasUnpublishedChanges': (data if shared is None else shared) != self._editor_data(row['published_data']),
             'projectionPending': bool(error),
             'projectionError': error,
             'edits': [],
@@ -540,7 +557,7 @@ class CampaignStore:
                               (edition,)).fetchall()
         if not rows or rows[0]['revision'] != edition:
             raise ValueError('发布记录不存在')
-        return publication_details(decode_workbook(rows[1]['data']), decode_workbook(rows[0]['data']))
+        return publication_details(self._editor_data(rows[1]['data']), self._editor_data(rows[0]['data']))
 
     def published(self, revision=None, *, editor=False):
         with closing(self.connect()) as db:
@@ -552,7 +569,7 @@ class CampaignStore:
                 if row is None:
                     raise ValueError('找不到指定的车型日程与填报发布版本')
                 payload = row['data']
-        data = normalize_daily_identities(decode_workbook(payload)) if editor else json.loads(payload)
+        data = normalize_daily_identities(self._editor_data(payload)) if editor else json.loads(payload)
         return self._edition(revision, data)
 
     @staticmethod
@@ -562,12 +579,11 @@ class CampaignStore:
         if row['revision'] != revision:
             raise Conflict('车型日程与填报草稿已被其他人修改，请重新载入后核对')
 
-    @staticmethod
-    def _base(db,row,revision,view_token,base_sheets,current=None):
+    def _base(self, db,row,revision,view_token,base_sheets,current=None):
         if type(revision) is not int or revision<0:
             raise ValueError('缺少有效的草稿版本')
         if revision==row['revision'] and view_token is None:
-            return current if current is not None else backfill_totals(CampaignStore._draft(row))
+            return current if current is not None else backfill_totals(self._draft(row))
         return recalled_base(db,revision,view_token,base_sheets,_normalize_stored_sheets)
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
@@ -592,7 +608,7 @@ class CampaignStore:
             row = self._editing_row(db)
         self._check(row, revision)
         data = _edited_workbook(self._draft(row), edits, display_names=row['display_names'])
-        changes = publication_changes(decode_workbook(row['published_data']), data)
+        changes = publication_changes(self._editor_data(row['published_data']), data)
         error = ''
         if changes:
             try:
@@ -601,10 +617,9 @@ class CampaignStore:
                 error = str(exc)
         return {'revision':revision, 'publishedRevision':row['published_revision'], 'changes':changes, 'error':error}
 
-    @staticmethod
-    def _update(db, row, data, action, actor, *, previous=None):
+    def _update(self, db, row, data, action, actor, *, previous=None):
         if previous is None:
-            previous = backfill_totals(CampaignStore._draft(row))
+            previous = backfill_totals(self._draft(row))
         remember_base(db,row['revision'],previous)
         revision = row['revision'] + 1
         edition = row['published_revision']
@@ -655,7 +670,7 @@ class CampaignStore:
             if publish:
                 data = normalize_generation_names(data, row['display_names'], strict=True)
                 validate_publication(data)
-                if data == decode_workbook(row['published_data']):
+                if data == self._editor_data(row['published_data']):
                     raise ValueError('没有需要发布的车型日程与填报变更')
             if publish or data != draft:
                 self._update(db, row, encode(data), '发布' if publish else '草稿', actor)
@@ -684,4 +699,4 @@ class CampaignStore:
             raise ValueError('车型日程与填报数据尚未发布')
         if source == 'draft':
             return backfill_totals(self._draft(row))
-        return normalize_daily_identities(decode_workbook(row['published_data']))
+        return normalize_daily_identities(self._editor_data(row['published_data']))

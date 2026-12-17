@@ -7,6 +7,7 @@ import json
 import re
 import zlib
 
+import channel_stores
 from catalog import Conflict
 from stage_workbook import (BACKFILLED, DAILY, NO_PREORDER, PREORDER_DATES, PRIMARY, SECONDARY, SUMMARY,
                             _date, _detail_rows, _get, _header, _is_date, _key, _text)
@@ -64,7 +65,7 @@ def recalled_base(db,revision,token,submitted,rename):
         return json.loads(zlib.decompress(row['data']))
     if submitted is None:
         raise MergeConflict('请重传打开时的编辑基线',needsBase=True)
-    data = {'sheets':submitted}
+    data = submitted if isinstance(submitted,dict) else {'sheets':submitted}
     # A browser opened before the rename may return the original signed baseline.
     if _digest(data)==row['digest']:
         return rename(data)
@@ -264,6 +265,20 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
         before,shared = Records(base),Records(latest)
 
     patch_shared, patch_visible = [], []
+    stores = {(e['subject'].strip(), e['channel'].strip()) for e in edits if e['sheet']==channel_stores.TITLE}
+    for subject, channel in sorted(stores):
+        original, remote, own = (data.get(channel_stores.KEY, {}).get(subject, {}).get(channel)
+                                 for data in (base, latest, local))
+        if own == original:
+            continue
+        cell = Cell(channel_stores.TITLE, subject, '', 0, channel)
+        choice = 'mine'
+        if own != remote and (original != remote or cell.id in resolutions):
+            choice = decide(cell, original, remote, own, False)
+        patch = dict(sheet=cell.sheet, subject=subject, channel=channel, value=own)
+        if choice == 'mine' and remote != own:
+            patch_shared.append(patch)
+        patch_visible.append(patch if choice == 'mine' else dict(patch,value=remote))
     cells = {}
     for n,field in touches.summary:
         cells[Cell(SUMMARY,*_key(local_rows[n-1],1),0,field)] = None

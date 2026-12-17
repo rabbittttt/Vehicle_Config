@@ -1057,8 +1057,11 @@ const scheduleExcel = (() => {
       JSON.stringify(original.benefitModelMatches?.[source])!==JSON.stringify(target));
     if (!result.edits.length && !changes.length && !choices.length) return notice('与当前资料一致');
     const next={...data}, groups=[];
-    const rows=campaignEditor.describeScheduleChanges(result.edits);
+    const rows=campaignEditor.describeScheduleChanges(result.edits.filter(edit=>edit.sheet!==viewLabels.channelStores));
     if (rows.length) groups.push(`<dt>车型与日程</dt><dd>${rows.length} 处更改</dd>`);
+    const counts=result.edits.filter(edit=>edit.sheet===viewLabels.channelStores);
+    if (counts.length) groups.push(`<dt>渠道门店数</dt><dd>${counts.length} 处更改</dd>`);
+    for (const {subject,channel,value} of counts) rows.push([subject+' · '+channel,campaignEditor.storeValue(subject,channel) ?? '',value]);
     if (choices.length) {
       groups.push('<dt>权益车型匹配</dt><dd>'+choices.length+' 款车型</dd>');
       for (const [source,target] of choices) rows.push(['权益车型匹配',source,source===target?'保留原名':[target].flat().join('、')]);
@@ -1070,7 +1073,7 @@ const scheduleExcel = (() => {
       groups.push(`<dt>${viewLabels[key]}</dt><dd>${entries.changes.length} 处更改</dd>`);
       rows.push(...entries.changes);
     }
-    const detailRows=rows.map(cells=>`<tr><td>${esc(cells[0])}</td><td${cells[1]?' class="diff-before"':''}>${esc(cells[1])}</td><td${cells[2]?' class="diff-after"':''}>${esc(cells[2])}</td></tr>`).join('');
+    const detailRows=rows.map(cells=>`<tr><td>${esc(cells[0])}</td><td${cells[1]!==''?' class="diff-before"':''}>${esc(cells[1])}</td><td${cells[2]!==''?' class="diff-after"':''}>${esc(cells[2])}</td></tr>`).join('');
     const details=`<div class="scroll"><table class="diff"><thead><tr><th>车型 / 项目</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${detailRows}</tbody></table></div>`;
     modal('导入预览',`<div class="file-list"><span>${esc(file.name)}</span></div><dl>${groups.join('')}</dl>${details}`,async()=>{
       // The campaign preview can fail. Complete it before replacing the profile tables.

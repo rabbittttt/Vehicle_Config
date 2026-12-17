@@ -13,6 +13,7 @@ from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
 
+import channel_stores
 from excel_style import style_header
 from generation_names import generation_display_names
 from xlsx_input import MAX_BYTES, WorkbookBatch
@@ -1475,6 +1476,9 @@ def apply_edits(data, edits, *, observe=None, display_names=None):
     for edit in edits:
         if not isinstance(edit,dict) or not isinstance(edit.get('sheet'),str) or 'value' not in edit:
             raise ValueError('修改记录缺少表名或值')
+        if edit['sheet'] == channel_stores.TITLE:
+            channel_stores.edit_counts(result, edit)
+            continue
         if edit['sheet'] in RENAMED_SHEETS:
             edit = {**edit, 'sheet':RENAMED_SHEETS[edit['sheet']]}
         if edit['sheet'] not in sheets:

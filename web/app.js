@@ -3,14 +3,14 @@ const $ = s => document.querySelector(s);
 const frameAccount = window.vehicleConfigFrameAccount;
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sections = {
-  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule',...productProfiles.scopes],
+  schedule: typeof productProfiles==='undefined'?['schedule']:['schedule',...productProfiles.scopes,'channelStores'],
   generation: ['gen_names', 'merge_groups'],
   options: ['battery_rules', 'option_names', 'option_prices'],
   reporting: ['businessTotals', ...Object.keys(campaignEditor.reportMetrics)],
   history: ['history'],
 };
 const viewLabels = {
-  schedule:'车型与日程', benefits:'购车权益', rivals:'竞品车型', events:'营销事件', ...orderRules.titles,
+  schedule:'车型与日程', channelStores:'渠道门店数', benefits:'购车权益', rivals:'竞品车型', events:'营销事件', ...orderRules.titles,
   ...campaignEditor.reportMetrics, businessTotals:campaignEditor.summaryName,
   launchCancellations:'首销期退订进度（仅小订退订）',
 };
@@ -23,11 +23,11 @@ let page=1, brand='', model='', year='';
 let scheduleToolsAvailable=false;
 const pageSize=40;
 const queries={};
-const searchScope=()=>isProfileView()?view:tab;
+const searchScope=()=>isProfileView() || view==='channelStores'?view:tab;
 const searchValue=()=>queries[searchScope()] || '';
 const isReportingView=()=>tab==='reporting';
-const isProfileView=()=>tab==='schedule' && view!=='schedule';
-const isCampaignView=()=>view==='schedule' || isReportingView();
+const isProfileView=()=>tab==='schedule' && view!=='schedule' && view!=='channelStores';
+const isCampaignView=()=>view==='schedule' || view==='channelStores' || isReportingView();
 const isRuleView=()=>Object.hasOwn(orderRules.titles,view);
 const activeEditor=()=>isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
 const draftControls=()=>(tab==='schedule' || tab==='reporting') && typeof scheduleExcel!=='undefined'
@@ -44,7 +44,7 @@ function excelTools(group) {
   if (group==='generation' || group==='options') return orderRules;
 }
 const publishGroups = [
-  {title:'车型与日程、小订首销填报', editor:campaignEditor},
+  {title:'车型与日程、小订首销填报、渠道门店数', editor:campaignEditor},
   {title:'代际规则、电池与选配', editor:orderRules},
   ...(typeof productProfiles==='undefined'?[]:[{title:productProfiles.scopes.map(key=>viewLabels[key]).join('、'), editor:productProfiles}]),
 ];
@@ -199,7 +199,9 @@ function allProductNames() {
 function filters() {
   const products=allProductNames();
   model=campaignEditor.displayName(model);
-  const present=new Set(products.map(productBrand));
+  const stores=view==='channelStores';
+  for (const select of [$('#model'),$('#year')]) select.closest('label').hidden=stores;
+  const present=new Set(stores?vehicleBrands:products.map(productBrand));
   if (view==='events') for (const name of productProfiles.eventBrands()) present.add(name);
   const brands=[...vehicleBrands,'其他'].filter(b=>present.has(b));
   if (!present.has(brand)) brand='';
@@ -211,7 +213,7 @@ function filters() {
   if (!years.includes(year)) year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
   updateOptions($('#model'),option('','全部车型','')+names.map(n=>option(n,n,'')).join(''),model);
-  const count=[brand,model,year,searchValue()].filter(Boolean).length;
+  const count=(stores?[brand,searchValue()]:[brand,model,year,searchValue()]).filter(Boolean).length;
   setText(filterToggle,count?'筛选 · '+count:'筛选');
 }
 const renderedOptions=new WeakMap();
@@ -367,6 +369,11 @@ function historyList(source,changes) {
     `<li>${common?'':`<strong>${esc(subject)}</strong> `}${esc(detail)}</li>`).join('');
   return `${common?`<strong>${esc(lines[0][0])}</strong>`:''}<ul class="history-changes">${list}</ul>`;
 }
+function historyTitle(source,changes) {
+  if (source==='rules') return '订单规则';
+  if (source==='profiles') return '车型资料';
+  return changes?.some(row=>row[0]===viewLabels.channelStores) ? '车型资料与填报' : '日程与填报';
+}
 function historyPreview({source,id,preview}) {
   if (!preview) return preview===null?'详情暂不可用':'—';
   const {changes,total}=preview;
@@ -429,7 +436,7 @@ async function renderHistory(search=searchValue(),notifyRefresh=false) {
         `data-history-source="${esc(record.source)}" data-history-id="${esc(record.id)}"`;
       const link=`<button class="link" ${action}>查看差异</button>`;
       const time=new Date(record.time).toLocaleString('sv-SE');
-      return `<tr><td>${rules?'订单规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td>
+      return `<tr><td>${historyTitle(record.source,record.preview?.changes)} <small>#${esc(record.id)}</small></td>
         <td>${esc(record.kind)}${link}</td><td>${esc(record.actor)}</td><td>${esc(time)}</td><td>${historyPreview(record)}</td></tr>`;
     });
     const empty=hasActiveFilters()?'<strong>没有匹配的变更记录</strong><button type="button" data-clear>重置筛选</button>':'<strong>暂无变更记录</strong>';
@@ -451,10 +458,10 @@ async function showHistoryDetails(button) {
   const value=historyValue;
   const hasDiffValue=v=>Array.isArray(v)?v.some(x=>x!=null && x!==''):v!==null && v!==undefined && v!=='';
   const rows=changes.map(([section,item,action,field,before,after])=>
-    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign'?campaignEditor.fieldLabel(field):field)}</td><td${hasDiffValue(before)?' class="diff-before"':''}>${esc(value(before))}</td><td${hasDiffValue(after)?' class="diff-after"':''}>${esc(value(after))}</td></tr>`).join('');
+    `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign' && section!==viewLabels.channelStores?campaignEditor.fieldLabel(field):field)}</td><td${hasDiffValue(before)?' class="diff-before"':''}>${esc(value(before))}</td><td${hasDiffValue(after)?' class="diff-after"':''}>${esc(value(after))}</td></tr>`).join('');
   const nav=(p,label,disabled)=>`<button data-history-source="${esc(source)}" data-history-id="${esc(id)}" data-detail-page="${p}" ${disabled?'disabled':''}>${label}</button>`;
   const pages=n>1 || hasMore ? `<div class="pagination">${nav(n-1,'上一页',n===1)}第 ${n} 页${nav(n+1,'下一页',!hasMore)}</div>` : '';
-  modal((source==='campaign'?'日程与填报':'车型资料')+' #'+id, rows?
+  modal(historyTitle(source,changes)+' #'+id, rows?
     `<div class="scroll"><table class="diff"><thead><tr><th>变更项目</th><th>字段</th><th>修改前</th><th>修改后</th></tr></thead><tbody>${rows}</tbody></table></div>${pages}`:
     '<div class="empty">没有字段变更</div>');
   $('#cancel').textContent='关闭';
@@ -659,7 +666,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.page){page=Number(b.dataset.page);render();}
   if(b.hasAttribute('data-clear'))resetFilters();
 });
-const hasActiveFilters=()=>Boolean(brand || model || year || searchValue() || (view==='rivals' && typeof productProfiles!=='undefined' && productProfiles.hasLocalFilter?.()));
+const hasActiveFilters=()=>Boolean(brand || (view!=='channelStores' && (model || year)) || searchValue() || (view==='rivals' && typeof productProfiles!=='undefined' && productProfiles.hasLocalFilter?.()));
 function resetFilters() {
   brand=''; model=''; year='';
   queries[searchScope()]='';

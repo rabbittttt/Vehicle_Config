@@ -27,7 +27,7 @@ def read_history_page(db, page=1, query='', *, combined=False):
     order = 'id DESC'
     search = "id || ' ' || kind || ' ' || actor || ' ' || time"
     if combined:
-        table = """(SELECT id,kind,actor,time,'campaign' AS source,'日程与填报 车型与日程 小订首销填报' AS label FROM main.events
+        table = """(SELECT id,kind,actor,time,'campaign' AS source,'日程与填报 车型与日程 小订首销填报 渠道门店数' AS label FROM main.events
                     UNION ALL
                     SELECT id,kind,actor,time,'profiles' AS source,'车型资料 购车权益 竞品车型 营销事件' AS label FROM main.profile_versions WHERE kind!='保留草稿'
                     UNION ALL
