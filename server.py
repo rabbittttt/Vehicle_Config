@@ -1,4 +1,5 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from functools import lru_cache
 from itertools import islice
 import argparse, hmac, json, os, secrets, sys, zipfile
 from pathlib import Path
@@ -110,6 +111,21 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
         return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
     rules=rules or RuleStore(root)
     campaigns=CampaignStore(root,display_names=rules.published_display_names)
+
+    def history_changes(source, ident):
+        if source == 'campaign':
+            return campaigns.history_changes(ident)
+        if source == 'profiles':
+            return product_profiles.history_changes(campaigns.connect, ident)
+        return iter(rules.history(ident, changes_only=True)['changes'])
+
+    # Published editions and recorded edits are immutable. Cache only the visible lines and count.
+    @lru_cache(maxsize=120)
+    def history_preview(source, ident):
+        changes = history_changes(source, ident)
+        visible = list(islice(changes, 6))
+        return {'changes':visible, 'total':len(visible) + sum(1 for _ in changes)}
+
     if benefit_directory is None:
         benefit_directory=shared_directory(Path(root))/'权益'
     class Handler(BaseHTTPRequestHandler):
@@ -182,17 +198,27 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     page=int(params.get('page',['1'])[0])
                     query=params.get('q',[''])[0]
                     if path=='/api/change-history':
-                        return self.send(200,combined_history_page(campaigns.path,rules.path,page,query))
+                        result = combined_history_page(campaigns.path,rules.path,page,query)
+                        if params.get('preview') == ['1']:
+                            for record in result['history']:
+                                try:
+                                    record['preview'] = history_preview(record['source'],record['id'])
+                                except (KeyError, ValueError, IndexError, TypeError):
+                                    # One damaged legacy edition must not hide the other records.
+                                    record['preview'] = None
+                        return self.send(200,result)
                     owner={'/api/rules/history':rules,'/api/campaign/history':campaigns}[path]
                     return self.send(200,owner.history_page(page,query))
-                if path.startswith('/api/rules/history/'):return self.send(200,rules.history(int(path.rsplit('/',1)[1])))
-                if path.startswith(('/api/campaign/history/', '/api/profiles/history/')):
+                if path.startswith(('/api/campaign/history/', '/api/profiles/history/', '/api/rules/history/')):
+                    source = path.split('/')[2]
                     ident = int(path.rsplit('/',1)[1])
-                    page = int(parse_qs(urlsplit(self.path).query).get('page',['1'])[0])
+                    params = parse_qs(urlsplit(self.path).query)
+                    if source == 'rules' and 'page' not in params:
+                        return self.send(200,rules.history(ident))
+                    page = int(params.get('page',['1'])[0])
                     if page < 1:
                         raise ValueError('历史页码必须为正整数')
-                    changes = (campaigns.history_changes(ident) if path.startswith('/api/campaign/') else
-                               product_profiles.history_changes(campaigns.connect, ident))
+                    changes = history_changes(source, ident)
                     start = (page-1)*HISTORY_PAGE_SIZE
                     rows = list(islice(changes, start, start+HISTORY_PAGE_SIZE+1))
                     return self.send(200,{'changes':rows[:HISTORY_PAGE_SIZE], 'hasMore':len(rows)>HISTORY_PAGE_SIZE})

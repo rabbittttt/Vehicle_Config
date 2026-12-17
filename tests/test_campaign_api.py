@@ -196,6 +196,33 @@ class CampaignApiTests(unittest.TestCase):
         with self.post('save', body) as response:
             return json.load(response)
 
+    def test_history_preview_is_bounded_and_matches_the_full_comparison(self):
+        from campaign_store import CampaignStore
+        from product_profiles import save
+        store = CampaignStore(self.root)
+        store.save(0, [stage_field(i+2,1,f'车型{i}') for i in range(43)], '甲', publish=True)
+        save(store.connect, dict(benefits=[],rivals=[],events=[
+            dict(id='1',name='发布会',time='2026-12-01',models=['问界'])]),0,'乙',True)
+        changes = [dict(table='gen_names', id=str(i), field='记录', before=None,
+                        after=dict(source=str(i), target=f'标准{i}')) for i in range(8)]
+        with closing(sqlite3.connect(self.root/'rules'/'rules.sqlite3')) as db, db:
+            db.execute('INSERT INTO events VALUES(?,?,?,?,?,?)',
+                       (1,'草稿','丙','2026-12-03','{}',json.dumps(changes)))
+
+        def get(path):
+            with urlopen(self.base+path) as response:
+                return json.load(response)
+        records = get('change-history?preview=1')['history']
+        self.assertEqual(len(records),3)
+        for record in records:
+            source = record['source']
+            detail = get(f'{source}/history/1?page=1')
+            self.assertNotIn('data',detail)
+            self.assertEqual(record['preview']['changes'],detail['changes'][:6])
+            self.assertEqual(record['preview']['total'],{'campaign':43,'rules':8,'profiles':3}[source])
+        self.assertIn('data',get('rules/history/1'))
+        self.assertNotIn('preview',get('change-history')['history'][0])
+
     def test_history_detail_uses_the_selected_edition_and_publish_baseline(self):
         from campaign_store import CampaignStore
         from product_profiles import save

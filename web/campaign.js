@@ -117,14 +117,25 @@ const campaignEditor = (() => {
   function publicationField(name,field) {
     return field==='D1' && name===reportMetrics.launchCancellations ? 'D1(累加小订期)' : fieldLabel(field);
   }
-  function publicationRow(detail,name) {
-    const {stage,field,before,after,kind,rate,beforeSource,afterSource}=detail;
+  function publicationFormatter(before,after,rate) {
     const exact = rate && before!==after && rateText(before)===rateText(after);
-    const format = value=>{
+    return value=>{
       if (Array.isArray(value)) return value.map(displayValue).join('、');
       if (rate && Number.isFinite(value)) return exact ? preciseRate.format(value) : rateText(value);
       return numericText(value);
     };
+  }
+  function historyLine([section,item,action,field,before,after]) {
+    const title=publicationField(section,field);
+    const format=publicationFormatter(before,after,section===summaryName && /率|占比/.test(field));
+    const context=section===summaryName ? item : `${section} · ${item}`;
+    if (field==='表头') return [context,'调整表头'];
+    if (field==='代际名' && action!=='修改') return [context,action+(section===summaryName?'车型阶段':'进度记录')];
+    return [context,`${title} ${format(before)} → ${format(after)}`];
+  }
+  function publicationRow(detail,name) {
+    const {stage,field,before,after,kind,rate,beforeSource,afterSource}=detail;
+    const format=publicationFormatter(before,after,rate);
     const cell = (value,source,label,style)=>`<td class="${style}" data-label="${label}">${esc(format(value))}${source?`<small>${esc(source)}</small>`:''}</td>`;
     const title=publicationField(name,field);
     return `<tr><td>${esc(stage)}</td><td>${esc(title)}</td>${cell(before,beforeSource,'已发布','diff-before')}${cell(after,afterSource,'待发布','diff-after')}<td>${esc(kind)}</td></tr>`;
@@ -1243,7 +1254,7 @@ const campaignEditor = (() => {
       changes.length ? ()=>apply(changes) : null,'应用');
     if (!changes.length) $('#cancel').textContent='关闭';
   }
-  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,hasPendingPublish,
+  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),

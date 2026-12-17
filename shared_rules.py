@@ -259,9 +259,12 @@ class RuleStore:
                 self._event('发布', actor, data, preview['changes'])
             return self.get()
 
-    def history(self,ident):
+    def history(self,ident,*,changes_only=False):
         with self.lock:
-            row=self.db.execute('SELECT data,changes FROM events WHERE id=?',(ident,)).fetchone()
+            columns = 'changes' if changes_only else 'changes,data'
+            row=self.db.execute(f'SELECT {columns} FROM events WHERE id=?',(ident,)).fetchone()
             if not row:raise ValueError('规则版本不存在')
-            return {'data':active_snapshot(row[0]),
-                    'changes':[item for item in json.loads(row[1]) if item['table'] in TABLES]}
+            result={'changes':[item for item in json.loads(row[0]) if item['table'] in TABLES]}
+            if not changes_only:
+                result['data']=active_snapshot(row[1])
+            return result

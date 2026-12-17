@@ -206,6 +206,24 @@ const orderRules = (() => {
     $('#content').innerHTML = `<div class="scroll"><table class="rule-table"><thead><tr>${battery ? '<th>顺序</th>' : ''}${headings}${readonly?'':'<th>操作</th>'}</tr></thead><tbody>${body}</tbody></table></div>`;
   }
 
+  function historyLine({table, field, before, after}) {
+    if (field === '优先级') return [titles[table], `调整优先级（共 ${after.length} 条）`];
+    if ((!before || !after) && (table === 'gen_names' || table === 'option_names')) {
+      const {source, target} = after || before;
+      return [(after ? '新增' : '移除') + titles[table], `${source} → ${target}`];
+    }
+    const context = [titles[table]], changes = [];
+    for (const key of fields[table]) {
+      const old = text(before?.[key]) ?? '', next = text(after?.[key]) ?? '';
+      if (old === next && old === '') continue;
+      const subject = ['source','generation','name','category'].includes(key) ||
+        (table === 'battery_rules' && ['version','sku'].includes(key));
+      if (subject && (old === next || !before || !after)) context.push(next || old);
+      else if (old !== next) changes.push(`${label(table,key)} ${old === '' ? '—' : old} → ${next === '' ? '—' : next}`);
+    }
+    return [context.join(' · '), changes.join('；') || (!before ? '新增' : !after ? '移除' : '修改')];
+  }
+
   function diffHTML(changes) {
     if (!changes.length) return '<div class="empty">没有变更</div>';
     const describe = (table, value) => value == null ? '—' : Array.isArray(value) ? text(value) :
@@ -450,7 +468,7 @@ const orderRules = (() => {
   }
 
   return {
-    titles, modelNames, yearNames, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
+    titles, historyLine, modelNames, yearNames, ready, isDirty, hasPendingPublish, canUndo, canRedo, load, render: renderView,
     handleClick, save, preparePublish, undo, redo, openExport, template, importFiles,
   };
 })();

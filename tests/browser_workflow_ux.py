@@ -223,6 +223,44 @@ def test_reload_drafts(browser):
         page.close()
 
 
+def test_history_preview(browser):
+    with tempfile.TemporaryDirectory() as directory, isolated_server(directory) as (url, store, rules, _):
+        campaign = CampaignStore(store.root)
+        edits = [dict(sheet='阶段汇总',row=i+2,col=1,value=f'车型{i}') for i in range(43)]
+        campaign.save(0, edits, '日程维护人', publish=True)
+        draft = rules.get()['draft']
+        draft['data']['option_prices'][0]['price'] = 0
+        rules.save(draft['data'], draft['revision'], '规则维护人')
+        event = dict(id='a',time='2026-12-12',name='发布会 <A>',models=['问界'])
+        product_profiles.save(campaign.connect,dict(benefits=[],rivals=[],events=[event]),0,'营销维护人',True)
+        page = browser.new_page(viewport=dict(width=1440,height=900))
+        page.goto(url)
+        ready(page)
+        switch_view(page, 'history')
+        table = page.locator('.history-table')
+        expect(table).to_contain_text('发布会 <A>')
+        expect(table).to_contain_text('金额 3000 → 0')
+        assert table.locator('th').last.bounding_box()['width'] > table.bounding_box()['width'] * .45
+        row = table.locator('tr').filter(has_text='日程维护人')
+        expect(row.locator('li')).to_have_count(6)
+        toggle = row.locator('summary')
+        expect(toggle).to_contain_text('展开其余 37 项变更')
+        toggle.click()
+        expect(row.locator('li')).to_have_count(40)
+        row.get_by_role('button',name='加载更多').click()
+        expect(row.locator('li')).to_have_count(43)
+        expect(row.locator('li').last).to_contain_text('车型42')
+        toggle.click()
+        expect(row.locator('li:visible')).to_have_count(6)
+        page.set_viewport_size(dict(width=390,height=844))
+        toggle.click()
+        expect(row.locator('li:visible')).to_have_count(43)
+        assert table.evaluate('t=>t.parentElement.scrollWidth<=t.parentElement.clientWidth')
+        row.get_by_role('button',name='查看差异').click()
+        expect(page.locator('#dialog')).to_contain_text('车型0')
+        page.close()
+
+
 def test_readonly(browser):
     with tempfile.TemporaryDirectory() as directory, isolated_server(directory, readonly=True) as (url, store, rules, _):
         CampaignStore(store.root).save(0, [dict(sheet="阶段汇总", row=2, col=1, value="已发布车型")], "验收", publish=True)
@@ -420,6 +458,7 @@ if __name__ == "__main__":
         test_publication_retry(browser)
         test_publication_retry(browser, concurrent_rule_save=True)
         test_publication_retry(browser, lose_campaign_response=True)
+        test_history_preview(browser)
         test_readonly(browser)
         browser.close()
     print("Workflow UX passed: editor workflows, draft reload, keyboard and mobile access, and readonly tools.")

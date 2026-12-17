@@ -352,6 +352,59 @@ function paginator(total, rowsPerPage=pageSize) {
   $('#pagination').innerHTML=pages>1?`<span>第 ${page} / ${pages} 页</span><button data-page="${page-1}" ${page===1?'disabled':''}>上一页</button><button data-page="${page+1}" ${page===pages?'disabled':''}>下一页</button>`:'';
   return [(page-1)*rowsPerPage,page*rowsPerPage];
 }
+const historyValue=v=>Array.isArray(v)?v.filter(x=>x!=null).join('、'):v==null || v===''?'—':v;
+function historyList(source,changes) {
+  const lines=changes.map(change=>{
+    if (source==='campaign') return campaignEditor.historyLine(change);
+    if (source==='rules') return orderRules.historyLine(change);
+    const [section,item,action,field,before,after]=change;
+    const subject=field==='权益内容' ? item.split(' · ')[0] : item;
+    const detail=field==='车系' ? action+'车系' : `${field} ${historyValue(before)} → ${historyValue(after)}`;
+    return [`${section} · ${subject}`,detail];
+  });
+  const common=lines.length>1 && lines.every(([subject])=>subject===lines[0][0]);
+  const list=lines.map(([subject,detail])=>
+    `<li>${common?'':`<strong>${esc(subject)}</strong> `}${esc(detail)}</li>`).join('');
+  return `${common?`<strong>${esc(lines[0][0])}</strong>`:''}<ul class="history-changes">${list}</ul>`;
+}
+function historyPreview({source,id,preview}) {
+  if (!preview) return preview===null?'详情暂不可用':'—';
+  const {changes,total}=preview;
+  if (!total) return '—';
+  const first=historyList(source,changes);
+  if (total===changes.length) return first;
+  return first+`<details class="history-more" data-source="${esc(source)}" data-id="${esc(id)}" data-skip="${changes.length}">
+    <summary><span>展开其余 ${total-changes.length} 项变更</span><span>收起变更</span>（共 ${total} 项）</summary>
+    <div></div><button type="button" class="link" data-load-changes="1">加载更多</button></details>`;
+}
+async function loadHistoryChanges(button) {
+  const details=button.closest('details');
+  const {source,id,skip}=details.dataset;
+  const n=Number(button.dataset.loadChanges);
+  if (button.disabled) return;
+  button.disabled=true;
+  button.textContent='正在读取…';
+  try {
+    const {changes,hasMore}=await api(source+'/history/'+id+'?page='+n);
+    if (!details.isConnected) return;
+    const extra=n===1?changes.slice(Number(skip)):changes;
+    details.querySelector('div').insertAdjacentHTML('beforeend',historyList(source,extra));
+    button.dataset.loadChanges=String(n+1);
+    button.hidden=!hasMore;
+    button.textContent='加载更多';
+  } catch {
+    button.textContent='读取失败，重试';
+  } finally {
+    button.disabled=false;
+  }
+}
+$('#content').addEventListener('toggle',event=>{
+  const details=event.target;
+  if (details.open && details.matches('.history-more')) {
+    const first=details.querySelector('[data-load-changes="1"]');
+    if (first) loadHistoryChanges(first);
+  }
+},true);
 let historyRequest=0;
 async function renderHistory(search=searchValue(),notifyRefresh=false) {
   const request=++historyRequest, requestedView=view;
@@ -365,7 +418,7 @@ async function renderHistory(search=searchValue(),notifyRefresh=false) {
     content.dataset.historyView=requestedView;
   }
   try {
-    const result=await api('change-history?'+new URLSearchParams({page,q:search}));
+    const result=await api('change-history?'+new URLSearchParams({page,q:search,preview:1}));
     if(request!==historyRequest || view!==requestedView)return;
     page=result.page;
     paginator(result.total);
@@ -375,10 +428,12 @@ async function renderHistory(search=searchValue(),notifyRefresh=false) {
       const action=rules?`data-rule-action="history" data-rule-id="${esc(record.id)}"`:
         `data-history-source="${esc(record.source)}" data-history-id="${esc(record.id)}"`;
       const link=`<button class="link" ${action}>查看差异</button>`;
-      return `<tr><td>${rules?'订单规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td><td>${esc(record.kind)}</td><td>${esc(record.actor)}</td><td>${esc(new Date(record.time).toLocaleString())}</td><td>${link}</td></tr>`;
+      const time=new Date(record.time).toLocaleString('sv-SE');
+      return `<tr><td>${rules?'订单规则':record.source==='profiles'?'车型资料':'日程与填报'} <small>#${esc(record.id)}</small></td>
+        <td>${esc(record.kind)}${link}</td><td>${esc(record.actor)}</td><td>${esc(time)}</td><td>${historyPreview(record)}</td></tr>`;
     });
     const empty=hasActiveFilters()?'<strong>没有匹配的变更记录</strong><button type="button" data-clear>重置筛选</button>':'<strong>暂无变更记录</strong>';
-    content.innerHTML=rows.length?`<div class="scroll"><table><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
+    content.innerHTML=rows.length?`<div class="scroll"><table class="history-table"><thead><tr><th>来源</th><th>变更</th><th>操作人</th><th>时间</th><th>详情</th></tr></thead><tbody>${rows.join('')}</tbody></table></div>`:`<div class="empty">${empty}</div>`;
     if (notifyRefresh) notice('已刷新变更记录');
   } catch(error) {
     if(request!==historyRequest || view!==requestedView)return;
@@ -393,7 +448,7 @@ async function showHistoryDetails(button) {
   const {historySource:source,historyId:id,detailPage='1'}=button.dataset;
   const n=Number(detailPage);
   const {changes,hasMore}=await api(source+'/history/'+id+'?page='+n);
-  const value=v=>Array.isArray(v)?v.filter(x=>x!=null).join('、'):v==null || v===''?'—':v;
+  const value=historyValue;
   const hasDiffValue=v=>Array.isArray(v)?v.some(x=>x!=null && x!==''):v!==null && v!==undefined && v!=='';
   const rows=changes.map(([section,item,action,field,before,after])=>
     `<tr><td>${esc(section)} · ${esc(action)}<small>${esc(item)}</small></td><td>${esc(source==='campaign'?campaignEditor.fieldLabel(field):field)}</td><td${hasDiffValue(before)?' class="diff-before"':''}>${esc(value(before))}</td><td${hasDiffValue(after)?' class="diff-after"':''}>${esc(value(after))}</td></tr>`).join('');
@@ -600,6 +655,7 @@ document.addEventListener('click',e=>{
   if(b.dataset.campaignAction && isCampaignView())return campaignEditor.handle(b);
   if(b.dataset.ruleAction && (isRuleView() || tab==='history'))return orderRules.handleClick(b,view);
   if(b.dataset.historySource && tab==='history')return run(()=>showHistoryDetails(b));
+  if(b.dataset.loadChanges && tab==='history')return loadHistoryChanges(b);
   if(b.dataset.page){page=Number(b.dataset.page);render();}
   if(b.hasAttribute('data-clear'))resetFilters();
 });
