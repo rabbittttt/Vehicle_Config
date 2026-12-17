@@ -1353,9 +1353,13 @@ const campaignEditor = (() => {
     const publishedData=saved.publishedRevision?await api('campaign/published'):null;
     const exportData=publishedData||saved;
     const sheetBoxes=dataset=>dataset.sheets.filter(isConfigSheet).map(s=>check('sheets',s.name,s.name)).join('');
-    const modelBoxes=dataset=>{
+    const stageName=key=>JSON.parse(key).filter(Boolean).join(' · ');
+    const modelBoxes=(dataset,selected=[])=>{
       const rows=dataset.sheets.find(s=>s.name===summaryName).rows.slice(1);
-      return [...new Set(rows.filter(r=>r[0]).map(r=>r[1]||r[0]))].map(m=>check('models',m,m)).join('');
+      const keys=new Set(rows.filter(r=>r[0]).map(r=>JSON.stringify([r[0],r[1]||''])));
+      // Keep missing selections visible so a version switch cannot silently export every model.
+      const missing=selected.filter(key=>!keys.has(key));
+      return [...keys,...missing].map(key=>check('models',key,stageName(key)+(keys.has(key)?'':'（该版本无此阶段）'))).join('');
     };
     const models=modelBoxes(exportData);
     const sheetOptions=`<fieldset><legend>工作表</legend><div class="members campaign-export-sheets">${sheetBoxes(exportData)}</div></fieldset>
@@ -1367,7 +1371,7 @@ const campaignEditor = (() => {
       <details class="campaign-export-models" ${models?'':'hidden'}><summary>筛选车型（默认全部）</summary><div class="members">${models}</div></details></form>`,async values=>{
       const sheets=values.getAll('sheets');
       if(!sheets.length)throw Error('请至少选择一个工作表');
-      const selection={scope:'reporting',sheets,models:values.getAll('models'),source:values.get('source')};
+      const selection={scope:'reporting',sheets,models:values.getAll('models').map(key=>JSON.parse(key)),source:values.get('source')};
       if(sheets.includes(dailyName)) {
         const start=values.get('dateFrom'),end=values.get('dateTo');
         if(start && end && start>end)throw Error('小订截止日期不能早于开始日期');
@@ -1379,16 +1383,27 @@ const campaignEditor = (() => {
     const sheetArea=$('.campaign-export-sheets');
     const updateWindow=()=>{$('.campaign-window').hidden=!sheetArea.querySelector(`[value="${dailyName}"]`)?.checked;};
     sheetArea.onchange=updateWindow;
+    const area=$('.campaign-export-models');
+    const checkedKeys=()=>[...area.querySelectorAll('input:checked')].map(input=>input.value);
+    const showSelection=()=>{
+      const keys=checkedKeys();
+      area.querySelector('summary').textContent=keys.length
+        ? '筛选车型（已选 '+keys.length+'） · '+keys.slice(0,2).map(stageName).join('、')+(keys.length>2?'…':'')
+        : '筛选车型（默认全部）';
+    };
+    area.onchange=showSelection;
     $('[name="source"]').onchange=e=>{
-      const area=$('.campaign-export-models');
       const selected=e.target.value==='published'?publishedData:saved;
       const unchecked=new Set([...sheetArea.querySelectorAll('input:not(:checked)')].map(input=>input.value));
       sheetArea.innerHTML=sheetBoxes(selected);
       for(const input of sheetArea.querySelectorAll('input'))input.checked=!unchecked.has(input.value);
       updateWindow();
-      const names=modelBoxes(selected);
+      const keys=checkedKeys();
+      const names=modelBoxes(selected,keys);
       area.querySelector('.members').innerHTML=names;
+      for(const input of area.querySelectorAll('input')) input.checked=keys.includes(input.value);
       area.hidden=!names;
+      showSelection();
     };
   }
   async function importModule(files,scope) {

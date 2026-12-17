@@ -938,6 +938,64 @@ def check_daily_total_differences(browser, *, admin=False):
         page.close()
 
 
+def check_cancel_export(browser):
+    """The chosen stage must survive a source switch and match every exported sheet."""
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
+        target, other, stage = '智界 S7 2024款', '对照车型', '首发阶段'
+        name = '小订期退订进度'
+        roster = [(other,stage), (target,'二期'), *[(f'车型{i}','') for i in range(30)], (target,stage)]
+        setup = []
+        for row,(model,secondary) in enumerate(roster,2):
+            setup.append(dict(sheet='阶段汇总', row=row, col=1, value=model))
+            if secondary:
+                setup.append(dict(sheet='阶段汇总', row=row, col=2, value=secondary))
+            setup.append(dict(sheet=name, model=model, secondary=secondary, day=1, value=1))
+        # Only the final row has daily quantities. A different stage has direct orders only.
+        setup += [dict(sheet=name, model=m, secondary=s, day=1, value=None) for m,s in roster[:-1]]
+        counts = list(range(20))
+        setup += [dict(sheet=name, model=target, secondary=stage, day=i, value=v) for i,v in enumerate(counts,1)]
+        setup.append(dict(sheet='直接大定进度', model=other, secondary=stage, day=1, value=12))
+        campaign = CampaignStore(store.root)
+        campaign.save(0,setup,'验收',publish=True)
+        campaign.save(1,[dict(sheet=name,model=target,secondary=stage,day=20,value=99)],'验收')
+        page = browser.new_page(viewport={'width':1800,'height':850})
+        with page.expect_response(lambda r:r.url.endswith('/api/campaign/state')) as state:
+            page.goto(url)
+        ready(page)
+        rows = next(s['rows'] for s in state.value.json()['sheets'] if s['name']==name)
+        assert len(rows)==34 and 'D70' in rows[0]
+        tab(page,'reporting')
+        view(page,'smallOrderCancellations')
+        page.locator('#search').fill(target)
+        visible = report_row(page,target,stage)
+        for n,value in enumerate(counts[:-1]+[99],1):
+            expect(report_cell(visible,f'D{n}')).to_have_text(str(value))
+
+        for width,source,model in [(1440,'draft',target),(390,'published',target),(390,'draft',other)]:
+            page.set_viewport_size({'width':width,'height':850})
+            page.locator('#export').click()
+            area = page.locator('.campaign-export-models')
+            area.locator('summary').click()
+            expect(area.locator('input')).to_have_count(33)
+            label = model+' · '+stage
+            choice = area.get_by_role('checkbox',name=label,exact=True)
+            choice.check()
+            page.locator('[name=source]').select_option(source)
+            expect(choice).to_be_checked()
+            expect(area.locator('summary')).to_contain_text(label)
+            assert page.locator('#dialog-body').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+            with page.expect_request(lambda r:r.url.endswith('/api/campaign/export')) as sent:
+                book = download(page)
+            assert sent.value.post_data_json['models']==[[model,stage]]
+            assert [r[:2] for r in book['阶段汇总'][1:]]==[(model,stage)]
+            if model==other:
+                assert len(book[name])==1 and book['直接大定进度'][1][:3]==(other,stage,12)
+            else:
+                expected = counts if source=='published' else counts[:-1]+[99]
+                assert len(book[name])==2 and book[name][1][:22]==(target,stage,*expected)
+        page.close()
+
+
 def check_publication_details(browser):
     with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_):
         campaign = CampaignStore(store.root)
@@ -1385,6 +1443,7 @@ if __name__ == '__main__':
         check_order_analysis_fill(browser)
         check_daily_total_differences(browser)
         check_daily_total_differences(browser,admin=True)
+        check_cancel_export(browser)
         check_publication_details(browser)
         check_review_backfill(browser)
         check_readonly(browser)

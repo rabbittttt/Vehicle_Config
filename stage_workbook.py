@@ -1644,17 +1644,26 @@ def _export_sheets(selection, available):
 def reporting_workbook(data, selection, template=False):
     """Project the six reporting views. Daily columns use each stage's own D1."""
     sheets = _export_sheets(selection, IMPORT_SHEETS)
-    models = selection.get('models', [])
-    if not isinstance(models,list) or any(not isinstance(m,str) for m in models):
-        raise ValueError('导出车型条件无效')
-    models = set(models)
     start, end = (_date(selection[k]) if selection.get(k) else None for k in ('dateFrom','dateTo'))
     if start and end and start>end:
         raise ValueError('导出结束日期早于开始日期')
     source = {sheet['name']:sheet for sheet in data['sheets']} if data else {}
     summary = source[SUMMARY]['rows'][1:] if source else []
     starts = {_key(row,1):_get(row,8) for row in summary}
-    scheduled = set(starts)
+    models = selection.get('models', [])
+    if not isinstance(models,list):
+        raise ValueError('导出车型条件无效')
+    if all(isinstance(m,str) for m in models):
+        # Older clients select by a name in either column. Empty means every stage.
+        names = set(models)
+        scheduled = {key for key in starts if not names or names.intersection(key)}
+    elif all(isinstance(m,list) and len(m)==2 and all(isinstance(v,str) for v in m) and m[0]
+             for m in models):
+        scheduled = {tuple(m) for m in models}
+        if not scheduled.issubset(starts):
+            raise ValueError('所选车型阶段在该版本中不存在，请重新选择')
+    else:
+        raise ValueError('导出车型条件无效')
     book = Workbook()
     book.remove(book.active)
     remaining = MAX_CELLS
@@ -1667,7 +1676,7 @@ def reporting_workbook(data, selection, template=False):
             ws.append(['首销期留存大定' if col==26 else SUMMARY_FIELDS[col-1] for col in cols])
             row_number = 1
             for row in (() if template else summary):
-                if _get(row,0) and (not models or models.intersection(_key(row,1))):
+                if _get(row,0) and _key(row,1) in scheduled:
                     row_number += 1
                     ws.append([_get(row,col-1) for col in cols])
                     for j in range(1,len(cols)+1):
@@ -1682,7 +1691,7 @@ def reporting_workbook(data, selection, template=False):
                 sheet = source[name]
                 for _,row,head,secondary in _detail_rows(sheet):
                     key = _key(row,secondary)
-                    if key not in scheduled or (models and not models.intersection(key)):
+                    if key not in scheduled:
                         continue
                     values = records.setdefault(key,{}) if not template else {}
                     for i,axis in enumerate(head):

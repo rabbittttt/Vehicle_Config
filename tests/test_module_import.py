@@ -68,6 +68,29 @@ class ModuleImportTests(unittest.TestCase):
         changed = change_export(self.data,selection,[(SUMMARY,'C2',0),(SUMMARY,'D2',5)])
         self.assert_import_matches_edits(changed,'reporting',[summary_cell(2,26,0),summary_cell(2,28,5)])
 
+    def test_reporting_export_distinguishes_empty_and_named_stages(self):
+        name = '小订期退订进度'
+        data = apply_edits(self.data,[
+            summary_cell(4,1,'测试车型'),
+            dict(sheet=name,model='测试车型',secondary='',day=1,value=0),
+            dict(sheet=name,model='测试车型',secondary='一期',day=1,value=5),
+        ])
+        def export(models):
+            raw = export_workbook(data,dict(scope='reporting',models=models,sheets=[SUMMARY,name]))
+            book = load_workbook(BytesIO(raw),read_only=True)
+            try:
+                return [[row[1] for row in list(ws.values)[1:]] for ws in book]
+            finally:
+                book.close()
+        self.assertEqual(export([['测试车型','']]),[[None],[None]])
+        self.assertEqual(export([['测试车型','一期'],['测试车型','二期']]),[['一期','二期'],['一期']])
+        self.assertEqual(export(['测试车型']),export([]))
+        self.assertEqual(export(['一期']),export([['测试车型','一期']]))
+        with self.assertRaisesRegex(ValueError,'不存在'):
+            export([['测试车型','旧阶段']])
+        with self.assertRaisesRegex(ValueError,'无效'):
+            export([['测试车型',None]])
+
     def test_old_read_only_dates_can_only_be_reimported_unchanged(self):
         def old_file(value):
             return quantity_workbook({DAILY:[['代际名','二级代际名','只读日期 2026-11-01'],['测试车型','二期',value]]})
