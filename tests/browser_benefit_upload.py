@@ -323,6 +323,76 @@ def check_version_matching(browser, directory, width):
         page.close()
 
 
+def check_version_button_with_pending_models(browser, directory, width):
+    base = '问界 M9 2026款'
+    special = '问界 M9 Ultimate 2026款'
+    limited = special+' 先行者'
+    report = Workbook()
+    sheet = report.active
+    sheet.title = special+'by月'
+    sheet.append(['指标','统计类型','分类'])
+    sheet.append(['版本','数量','D5M 四驱 Ultra'])
+    sheet.append(['版本','数量','后驱 Max'])
+    report.save(Path(directory)/LOCK_WORKBOOK)
+    report.close()
+    with patch.dict(os.environ,SOP_SOURCE_DIR=directory), isolated_server(directory) as (url,store,*_):
+        campaign = CampaignStore(store.root)
+        campaign.save(0,[dict(sheet='阶段汇总',row=i,col=1,value=name)
+                         for i,name in enumerate([base,special,limited],2)],'验收',publish=True)
+        raw = dict(id='onepage-a',model=base,version='M9 Ultimate 2026款 · D5M',
+                   start='2026-12-01',end='',details='雷达行含代际名')
+        rows = [raw,dict(raw,id='onepage-b',version='Max · M9 Ultimate 2026款',details='版本行含代际名'),
+                dict(raw,id='onepage-c',baseModel=base,model=special+' / '+limited,version='',details='两行都是代际名')]
+        initial = save(campaign.connect,dict(benefits=rows,rivals=[]),0,'验收',False)
+        page = browser.new_page(viewport={'width':width,'height':844})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        page.locator('[data-view=benefits]').click()
+        ready(page)
+        dialog, title = page.locator('#dialog'), page.locator('#dialog-title')
+        expect(title).to_have_text('确认购车权益车型匹配')
+        page.locator('#cancel').click()
+        page.locator('[data-profile-action=match-versions]').click()
+        ready(page)
+        expect(title).to_have_text('确认购车权益版本匹配')
+        expect(dialog.locator('strong')).to_have_text(['D5M','Max'])
+        for trim in ['D5M 四驱 Ultra','后驱 Max']:
+            expect(dialog.get_by_role('checkbox',name=trim,exact=True)).to_be_checked()
+        assert read(campaign.connect)==initial
+        page.locator('#confirm').click()
+        ready(page)
+        expect(dialog).to_be_hidden()
+        page.locator('#save').click()
+        ready(page)
+        saved = read(campaign.connect)
+        assert 'benefitModelMatches' not in saved['draft']
+        assert saved['draft']['benefits'][0]['model']==base
+        page.reload()
+        ready(page)
+        page.locator('[data-view=benefits]').click()
+        ready(page)
+        page.locator('#cancel').click()
+        page.locator('[data-profile-action=match]').click()
+        expect(title).to_have_text('确认购车权益车型匹配')
+        expect(dialog.locator('.benefit-match-row')).to_have_count(2)
+        expect(dialog.locator('input:checked')).to_have_count(2)
+        for name in (special,limited):
+            expect(dialog.locator('input:checked[value="'+name+'"]')).to_have_count(1)
+        assert dialog.evaluate('el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth')
+        page.locator('#confirm').click()
+        ready(page)
+        expect(dialog).to_be_hidden()
+        page.locator('#save').click()
+        ready(page)
+        saved = read(campaign.connect)
+        assert 'benefitScopes' not in saved
+        assert [(r['model'],r['version'],r.get('sourceVersion')) for r in saved['draft']['benefits']]==[
+            (special,'D5M 四驱 Ultra','D5M'),(special,'后驱 Max','Max'),(limited,'',None)]
+        assert not saved['published']['benefits']
+        page.close()
+
+
 def check_clear(browser, directory, width):
     secret = 'test-proxy'
     with isolated_server(directory, proxy_secret=secret) as (url, store, *_):
@@ -388,6 +458,8 @@ if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='msedge')
         for width in (1440, 390):
+            with TemporaryDirectory() as directory:
+                check_version_button_with_pending_models(browser, directory, width)
             with TemporaryDirectory() as directory:
                 check_clear(browser, directory, width)
             with TemporaryDirectory() as directory, patch.dict(

@@ -51,17 +51,20 @@ const productProfiles = (() => {
     return 1;
   }
   const targetNames=value=>Array.isArray(value)?value:value?[value]:[];
-  const sourceOf=row=>row.sourceModel || state?.benefitOrigins?.[row.id] || row.model;
+  // Older one-page drafts can still have a generation in the combined version text.
+  // Only use the recovered headings for review until the operator confirms a match.
+  const recovered=row=>row.baseModel ? null : state?.benefitScopes?.[row.id];
+  const sourceOf=row=>recovered(row)?.model || row.sourceModel || state?.benefitOrigins?.[row.id] || row.model;
   function missingModels(data=draft, known=campaignEditor.modelNames(), includeAll=false) {
     const exact=new Set(known.map(name=>modelKey(campaignEditor.displayName(name))));
     const groups=new Map();
     for (const row of data.benefits) {
       const name=sourceOf(row);
       const previous=data.benefitModelMatches?.[name];
-      if (!includeAll) {
+      const needsConfirmation=recovered(row) || (row.baseModel && !previous);
+      if (!includeAll && !needsConfirmation) {
         const targets=targetNames(previous || name);
-        const needsConfirmation=row.baseModel && !previous;
-        if (previous===name || (!needsConfirmation && targets.every(t=>exact.has(modelKey(campaignEditor.displayName(t)))))) continue;
+        if (previous===name || targets.every(t=>exact.has(modelKey(campaignEditor.displayName(t))))) continue;
       }
       if (!groups.has(name)) groups.set(name,new Set());
       groups.get(name).add(row.sourceId || row.id);
@@ -92,8 +95,11 @@ const productProfiles = (() => {
         const id=prior?.id || (i===0 && !targets.some(t=>byName.has(t)) ? first.id : newId());
         const copy={...(prior || first),id,model:target,sourceId,sourceModel};
         const raw=onepageVersion(first);
-        if (!prior && raw) {
-          copy.sourceVersion=raw;
+        const scope=recovered(first);
+        if (scope) copy.baseModel=scope.baseModel;
+        if (scope || (!prior && raw)) {
+          if (raw) copy.sourceVersion=raw;
+          else delete copy.sourceVersion;
           copy.version=versionDecision(data,target,raw) ?? raw;
         }
         benefits.push(copy);
@@ -113,16 +119,32 @@ const productProfiles = (() => {
     }
     const canonical=name=>names.get(modelKey(campaignEditor.displayName(name)));
     const targets=[...names.values()].map(name=>({name,parts:matchParts(name)}));
-    const bases=new Map(data.benefits.filter(r=>r.baseModel).map(r=>[sourceOf(r),r.baseModel]));
+    const bases=new Map(), recoveredNames=new Set();
+    for (const row of data.benefits) {
+      const scope=recovered(row);
+      if (scope) recoveredNames.add(scope.model);
+      if (scope || row.baseModel) bases.set(sourceOf(row),scope?.baseModel || row.baseModel);
+    }
     const groups=rows.map(([source,count],i)=>{
-      const parts=matchParts(campaignEditor.displayName(source));
       const base=canonical(bases.get(source) || '');
+      // When both lower headings name a generation, compare each with the schedule.
+      const combined=matchParts(source);
+      const headings=bases.has(source) && (!combined.brand || source.includes(' / '+combined.brand))
+        ? source.split(' / ') : [source];
+      const sources=headings.map(heading=>matchParts(campaignEditor.displayName(heading)));
+      const year=matchParts(bases.get(source) || '').year;
+      for (const parts of sources) parts.year ||= year;
       const ranked=targets.map(t=>{
-        let score=matchScore(parts,t.parts);
-        // M9 Ultimate 2026款 先行者 is closer to M9 Ultimate than to the parent M9.
-        if (base && score===3 && t.name!==base && t.parts.parts!==t.parts.codes.join('&')
-            && parts.parts.startsWith(t.parts.parts)) score=3.5;
-        return {name:t.name,score};
+        const scores=sources.map(parts=>{
+          const score=matchScore(parts,t.parts);
+          if (score===4 && sources.some(other=>other.year===parts.year && other.parts!==parts.parts
+              && parts.parts.startsWith(other.parts))) return 4.5;
+          // M9 Ultimate 2026款 先行者 is closer to M9 Ultimate than to the parent M9.
+          if (base && score===3 && t.name!==base && t.parts.parts!==t.parts.codes.join('&')
+              && parts.parts.startsWith(t.parts.parts)) return 3.5;
+          return score;
+        });
+        return {name:t.name,score:Math.max(...scores)};
       }).sort((a,b)=>b.score-a.score);
       const best=ranked[0];
       const suggested=best?.score>=(bases.has(source)?3.5:3) && best.score!==ranked[1]?.score ? best.name : '';
@@ -149,7 +171,8 @@ const productProfiles = (() => {
         const previous=targetNames(data.benefitModelMatches?.[source]);
         const selected=picked.map(name=>name || source);
         const ordered=[...previous.filter(t=>selected.includes(t)),...selected.filter(t=>!previous.includes(t))];
-        if (same(ordered,previous) || (!previous.length && !bases.has(source) && selected.length===1 && selected[0]===canonical(source))) continue;
+        if (!recoveredNames.has(source) && (same(ordered,previous) ||
+            (!previous.length && !bases.has(source) && selected.length===1 && selected[0]===canonical(source)))) continue;
         choices.set(source,ordered);
       }
       if (!choices.size) return;
@@ -173,7 +196,7 @@ const productProfiles = (() => {
   }
   function onepageVersion(row) {
     if (!(row.sourceId || row.id).startsWith('onepage-')) return '';
-    return row.sourceVersion || (typeof row.version==='string' ? row.version : '');
+    return recovered(row)?.version ?? (row.sourceVersion || (typeof row.version==='string' ? row.version : ''));
   }
   function versionDecision(data,model,raw) {
     const choices=data.benefitVersionMatches?.[model];
@@ -204,16 +227,17 @@ const productProfiles = (() => {
     }
     return {related, suggested:complete ? [...recommended] : []};
   }
-  async function reviewBenefits(options={}) {
-    return reviewBenefitModels(options) || reviewBenefitVersions(options);
+  async function reviewBenefits() {
+    return reviewBenefitModels() || reviewBenefitVersions();
   }
   async function pendingVersions(data,includeAll=false) {
     const groups=new Map();
     for (const row of data.benefits) {
       const raw=onepageVersion(row);
       if (!raw) continue;
-      const key=JSON.stringify([row.model,raw]);
-      if (!groups.has(key)) groups.set(key,{model:row.model,raw,rows:[]});
+      const model=recovered(row)?.model || row.model;
+      const key=JSON.stringify([model,raw]);
+      if (!groups.has(key)) groups.set(key,{model,raw,rows:[]});
       groups.get(key).rows.push(row);
     }
     if (!groups.size) return {pending:[]};
@@ -266,7 +290,9 @@ const productProfiles = (() => {
         for (const row of rows) {
           // An individual period may have a manually edited scope. Keep that exception.
           if (row.sourceVersion && !same(row.version,versionDecision(data,model,raw) ?? raw)) continue;
-          updates.set(row.id,{...row,sourceVersion:raw,version:selected});
+          // Preserve the raw generation clue if versions are reviewed first.
+          const sourceVersion=recovered(row) ? row.sourceVersion || row.version : raw;
+          updates.set(row.id,{...row,sourceVersion,version:selected});
         }
       }
       const next={...data,benefitVersionMatches:decisions,benefits:data.benefits.map(row=>updates.get(row.id) || row)};
@@ -918,7 +944,7 @@ const productProfiles = (() => {
     if (view==='rivals' && action==='remove-series') return removeRivalSeries(b.dataset.model);
     if (view!=='benefits') return;
     if (action==='match') return reviewBenefitModels({missing:missingModels(draft,campaignEditor.modelNames(),true)});
-    if (action==='match-versions') return run(()=>reviewBenefits({includeAll:true}),'正在读取权益版本…');
+    if (action==='match-versions') return run(()=>reviewBenefitVersions({includeAll:true}),'正在读取权益版本…');
     if (action==='new') return run(()=>editBenefit(b.dataset.model));
     const row=draft.benefits.find(r=>r.id===b.dataset.id);
     if (!row) return;

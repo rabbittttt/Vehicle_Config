@@ -190,6 +190,22 @@ class ProductProfilesTests(unittest.TestCase):
                 self.assertNotIn('benefitOrigins', state(db))
                 self.assertFalse(any('benefit_import_periods' in q for q in queries))
 
+    def test_generation_only_legacy_version_is_consumed_after_confirmation(self):
+        with TemporaryDirectory() as directory:
+            connect=CampaignStore(directory).connect
+            base, model='问界 M9 2026款','问界 M9 Ultimate 2026款'
+            raw='M9 Ultimate 2026款'
+            row=dict(id='onepage-legacy',model=base,version=raw,sourceVersion=raw,
+                     start='2026-12-01',end='',details='选配金')
+            initial=save(connect,dict(benefits=[row],rivals=[]),0,'甲',False)
+            self.assertEqual(initial['benefitScopes'][row['id']]['version'],'')
+            matched=dict(row,model=model,baseModel=base,sourceId=row['id'],sourceModel=model,version='')
+            del matched['sourceVersion']
+            data=dict(benefits=[matched],rivals=[],benefitModelMatches={model:model})
+            saved=save(connect,data,initial['revision'],'甲',False)
+            self.assertNotIn('benefitScopes',saved)
+            self.assertEqual(read(connect)['draft'],data)
+
     def test_benefit_model_decisions_are_versioned_and_preserved_by_old_editors(self):
         with TemporaryDirectory() as directory:
             store = CampaignStore(directory)

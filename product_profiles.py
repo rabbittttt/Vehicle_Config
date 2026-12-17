@@ -7,6 +7,7 @@ import json
 import re
 from openpyxl import load_workbook
 
+from benefit_onepage import legacy_scope
 from catalog import Conflict, now
 from campaign_merge import MergeConflict
 
@@ -326,6 +327,10 @@ def state(db):
     origins = _legacy_benefit_origins(db, result['draft'])
     if origins:
         result['benefitOrigins'] = origins
+    scopes = {r['id']:scope for r in result['draft']['benefits']
+              if (scope := legacy_scope(r,origins.get(r['id'])))}
+    if scopes:
+        result['benefitScopes'] = scopes
     return result
 
 
@@ -590,6 +595,11 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
     # Older editors do not send fields introduced after their view loaded.
     previous = {r['id']:{k:r[k] for k in ('category','item','sourceId','sourceModel','sourceVersion','baseModel') if k in r}
                 for r in current['draft']['benefits']}
+    # A former version consisting solely of a generation has been consumed by model review.
+    for row in data['benefits']:
+        scope = current.get('benefitScopes',{}).get(row['id'])
+        if scope and not scope['version'] and row.get('sourceModel') == scope['model'] and row.get('baseModel'):
+            previous[row['id']].pop('sourceVersion',None)
     data = {**data, 'benefits':[{**previous.get(r['id'],{}),**r} for r in data['benefits']]}
     if data != current['draft'] or (publish and data != current['published']):
         db.execute('INSERT INTO profile_versions(kind,actor,time,data) VALUES(?,?,?,?)',

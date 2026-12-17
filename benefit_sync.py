@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 from openpyxl.utils.exceptions import InvalidFileException
 
 from catalog import Conflict
-from benefit_onepage import filename_period_key, parse_onepage
+from benefit_onepage import filename_period_key, legacy_scope, parse_onepage
 from campaign_merge import MergeConflict
 import product_profiles
 
@@ -41,13 +41,17 @@ def clear_benefits(connect, *, actor, revision, clear_matches=False):
         return product_profiles.save_in_transaction(db, draft, revision, actor, can_clear_benefits=True)
 
 
+def _scope_key(row):
+    version = row['version']
+    versions = tuple(sorted(version)) if isinstance(version,list) else (version,)
+    return row['model'], versions, row['category'], row['item']
+
+
 def _periods(rows):
     periods = defaultdict(dict)
     for row in rows:
         period = row['start'], row['end']
-        version = row['version']
-        versions = sorted(version) if isinstance(version,list) else [version]
-        key = [*period, row['model'], versions, row['category'], row['item']]
+        key = [*period, *_scope_key(row)]
         ident = 'onepage-' + hashlib.sha256(_json(key).encode()).hexdigest()
         entry = {**row,'id':ident}
         if ident in periods[period] and periods[period][ident] != entry:
@@ -90,15 +94,35 @@ def _mapped_rows(source, draft):
     return projected
 
 
+def _align_reviewed_headers(old, incoming, draft):
+    """Keep the original ID when a reviewed legacy heading now parses as a generation."""
+    reviewed = {r.get('sourceId',r['id']) for r in draft['benefits'] if r.get('baseModel')}
+    ids = {}
+    for row in old:
+        if row['id'] in reviewed:
+            row.update(legacy_scope(row) or {})
+        if row.get('baseModel'):
+            key = _scope_key(row)
+            if key in ids:
+                raise ValueError(f'{row["model"]} 的「{row["item"]}」有多条历史权益对应同一版本，请核对')
+            ids[key] = row['id']
+    for row in incoming:
+        if row.get('baseModel') and _scope_key(row) in ids:
+            row['id'] = ids[_scope_key(row)]
+
+
 def _merge_period(db, draft, period, modified, filename, rows):
     previous = db.execute('SELECT data FROM benefit_import_periods WHERE start=? AND end=?',period).fetchone()
-    encoded = _json(sorted(rows.values(), key=lambda row:row['id']))
+    old = json.loads(previous['data']) if previous else []
+    incoming = list(rows.values())
+    if old:
+        _align_reviewed_headers(old,incoming,draft)
+    encoded = _json(sorted(incoming, key=lambda row:row['id']))
     if not previous or previous['data'] != encoded:
-        old = json.loads(previous['data']) if previous else []
         try:
             draft = product_profiles._merge_draft(
                 {'benefits':_mapped_rows(old,draft),'rivals':[]}, draft,
-                {'benefits':_mapped_rows(rows.values(),draft),'rivals':[]}, {})
+                {'benefits':_mapped_rows(incoming,draft),'rivals':[]}, {})
         except MergeConflict as exc:
             conflict = exc.details['conflicts'][0]
             raise ValueError(f'{conflict["model"]}「{conflict["field"]}」与已保存的人工修改冲突，请核对草稿和源文件') from exc

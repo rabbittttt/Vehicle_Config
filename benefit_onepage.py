@@ -103,30 +103,56 @@ def _model(brand, series, generation):
     return ' '.join(filter(None, (brand, generation)))
 
 
-def _column_scope(meta):
-    """Both lower header rows can refine the generation or restrict the version."""
-    brand, series, generation = (meta.get(k, '') for k in ('品牌','车型','代际名'))
+_CODE = re.compile(r'(?:全新|焕新|新)?([a-z]+\d+|rx)', re.I)
+_YEAR = re.compile(r'(?:19|20)\d{2}年?款')
+_TRIM = re.compile(r'(?:d\d+[a-z]+|(?:max|pro|ultra)\+?(?:/(?:max|pro|ultra)\+?)*)', re.I)
+
+
+def _heading_parts(value):
+    """Separate explicit trims on their own line, without breaking a wrapped model name."""
+    parts = re.split(r'[\r\n·|]+',value)
+    if len(parts) > 1 and _YEAR.search(_compact(value)):
+        trims = []
+        while parts and _TRIM.fullmatch(_compact(parts[0])):
+            trims.append(parts.pop(0))
+        while parts and _TRIM.fullmatch(_compact(parts[-1])):
+            trims.append(parts.pop())
+        if trims:
+            return [' '.join(parts), *trims]
+    return [value]
+
+
+def _header_scope(brand, series, generation, headings):
+    """Classify each lower heading separately, retaining the parent for review."""
     def key(value):
         return _compact(unicodedata.normalize('NFKC',value)).casefold()
 
     base = _model(brand, series, generation) if generation not in EMPTY else ''
+    series_code = _CODE.search(key(series or base))
     names, labels = {}, {}
-    for field in ('主激光雷达', '版本'):
-        part = meta.get(field, '')
+    for part in headings:
         part = ' '.join(part.split())
         token = key(part)
         if part in EMPTY or token in {'all','全部','全系','全部版本',key(generation),key(base)}:
             continue
         # A radar code like D3P is a version constraint even when the trim reads All.
         stem = token.removeprefix(key(brand))
-        has_year = re.search(r'(?:19|20)\d{2}年?款',stem)
-        has_model = re.match(r'(?:全新|焕新|新)?(?:[a-z]+\d+|rx)',stem)
-        same_series = series and stem.startswith(key(series)) and stem != key(series)
-        if has_model and (has_year or same_series) and not re.fullmatch(r'd\d+[a-z]+',stem):
+        year = _YEAR.search(stem)
+        code = _CODE.match(_YEAR.sub('',stem))
+        same_series = code and series_code and code[1] == series_code[1]
+        if re.fullmatch(r'd\d+[a-z]+',stem):
+            labels.setdefault(token,part)
+            continue
+        if code and (year or (same_series and stem != series_code[1])):
             name = _model(brand,'',part)
-            names.setdefault(key(name),name)
+        elif year and not code and series_code:
+            # The series may be merged above a shortened heading, e.g. Ultimate 2026款.
+            name = _model(brand,series or series_code[1].upper(),part)
         else:
             labels.setdefault(token,part)
+            continue
+        if key(name) != key(base):
+            names.setdefault(key(name),name)
     if not names and not base:
         raise ValueError('缺少代际名')
     model = ' / '.join(names.values()) or base
@@ -135,6 +161,30 @@ def _column_scope(meta):
     if names:
         result['baseModel'] = base or _model(brand,'',series or model)
     return result
+
+
+def _column_scope(meta):
+    return _header_scope(meta.get('品牌',''), meta.get('车型',''), meta.get('代际名',''),
+                         (part for field in ('主激光雷达','版本') for part in _heading_parts(meta.get(field,''))))
+
+
+def legacy_scope(row, origin=None):
+    """Old imports joined both lower headings in the version field. Never edit the row on read."""
+    if row.get('baseModel') or not row.get('sourceId',row['id']).startswith('onepage-'):
+        return None
+    raw = row.get('sourceVersion') or row['version']
+    if not isinstance(raw,str) or not raw:
+        return None
+    base = row.get('sourceModel') or origin or row['model']
+    code = _CODE.search(base)
+    if not code:
+        return None
+    brand = base[:code.start()].strip()
+    scope = _header_scope(brand,code[1],base,raw.split(' · '))
+    if 'baseModel' in scope:
+        scope['baseModel'] = base
+        return scope
+    return None
 
 
 def _worksheet(sheet, cached, batch):

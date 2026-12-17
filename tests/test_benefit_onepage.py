@@ -130,6 +130,24 @@ class OnepageTests(unittest.TestCase):
         self.assertTrue(any(r['model']=='问界 M9 2026款' and r['version']=='' and 'baseModel' not in r
                             for r in self.parse(book)))
 
+    def test_short_year_first_and_multiple_lower_generations(self):
+        for radar,trim,model,version in [
+            ('Ultimate 2026款','D3P','问界 M9 Ultimate 2026款','D3P'),
+            ('M9 Ultimate 2026款\nD5M','All','问界 M9 Ultimate 2026款','D5M'),
+            ('D3P','M9 Ultimate 2026款 · Max/Max+/Ultra','问界 M9 Ultimate 2026款','D3P · Max/Max+/Ultra'),
+            ('M9\nUltra\n2026款','Max','问界 M9 Ultra 2026款','Max'),
+            ('D5M','2026款 M9 Ultimate','问界 2026款 M9 Ultimate','D5M'),
+            ('M9 Ultimate','Max/Max+/Ultra','问界 M9 Ultimate','Max/Max+/Ultra'),
+            ('M9 Ultimate 2026款','M9 Ultimate 2026款 先行者',
+             '问界 M9 Ultimate 2026款 / 问界 M9 Ultimate 2026款 先行者',''),
+        ]:
+            with self.subTest(radar=radar,trim=trim):
+                book,sheet=self.workbook()
+                sheet['C4'],sheet['C5']=radar,trim
+                first, = [r for r in self.parse(book) if r['item']=='选配金' and 'baseModel' in r]
+                self.assertEqual((first['model'],first['version'],first['baseModel']),
+                                 (model,version,'问界 M9 2026款'))
+
     def test_different_combined_series_are_not_folded(self):
         for generation in ['V800/V780 2026款', 'V800 2026款', '问界 V800/V680 2026款']:
             with self.subTest(generation=generation):

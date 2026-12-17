@@ -165,6 +165,36 @@ class BenefitSyncTests(unittest.TestCase):
         self.assertIn(dict(edited, details='终版'), state['draft']['benefits'])
         self.assertEqual(state['published'], confirmed)
 
+    def test_legacy_header_review_preserves_ids_and_updates_the_same_period(self):
+        name='权益一页纸 12.1-1.4.xlsx'
+        base,model='问界 M9 2026款','问界 M9 Ultimate 2026款'
+        path=self.file(name,'初版',version='M9 Ultimate 2026款')
+        # Simulate the previous importer joining the two lower headings in version.
+        with patch('benefit_sync.parse_onepage',return_value=[
+                dict(model=base,version='M9 Ultimate 2026款 · D5M',start='2026-12-01',end='2027-01-04',
+                     category='明补',item='选配金',details='初版')]):
+            legacy=self.upload(path)['state']
+        row,=legacy['draft']['benefits']
+        scope=legacy['benefitScopes'][row['id']]
+        self.assertEqual(scope,dict(baseModel=base,model=model,version='D5M'))
+        self.assertEqual(self.state(),legacy)
+        matched=dict(row,baseModel=base,sourceModel=model,sourceId=row['id'],model=model,
+                     version='四驱 Ultra',sourceVersion='D5M')
+        data=dict(rivals=[],benefits=[matched],benefitModelMatches={model:model},
+                  benefitVersionMatches={model:{'D5M':'四驱 Ultra'}})
+        saved=save(self.connect,data,legacy['revision'],'甲',True)
+        self.assertNotIn('benefitScopes',saved)
+        for details in ('修订','再修订'):
+            book=Workbook()
+            for entry in [('品牌',None,'问界'),('车型',None,'M9'),('代际名',None,'M9 2026款'),
+                          ('主激光雷达',None,'M9 Ultimate 2026款'),('版本',None,'D5M'),('明补','选配金',details)]:
+                book.active.append(entry)
+            book.save(path)
+            book.close()
+            updated=self.upload(path,modified_ms=int(datetime(2026,12,1).timestamp()*1000))['state']
+            self.assertEqual(updated['draft']['benefits'],[dict(matched,details=details)])
+            self.assertEqual(updated['published'],data)
+
     def test_confirmed_versions_reused_by_generation_preserve_overrides_and_source(self):
         name='权益一页纸 12.1-1.4.xlsx'
         raw='Max/Max+/Ultra'
