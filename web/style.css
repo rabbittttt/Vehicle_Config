@@ -784,6 +784,18 @@ footer #error-notice {
 [data-save-conflict] strong { display:block; color:var(--text); font-weight:500; white-space:pre-wrap; }
 .schedule-list :is(th,td) { padding-inline:clamp(8px,1.1vw,18px); }
 .schedule-list .operation { min-width:0; }
+#actions .store-period select { width:auto; max-width:min(280px,68vw); }
+#actions [data-campaign-action=remove-period] { color:var(--red); }
+@media (max-width:1000px) {
+  .view-toolbar:has(.store-period) { flex-wrap:wrap; }
+  .view-toolbar:has(.store-period) .view-tabs { flex-basis:100%; }
+  #actions:has(.store-period) { width:100%; justify-content:flex-end; gap:6px; }
+  .store-period { margin-inline-end:auto; }
+}
+@media (max-width:560px) {
+  .store-period { width:100%; }
+  #actions .store-period select { flex:1; min-width:0; max-width:none; }
+}
 .channel-stores :is(th,td) { padding-block:8px; }
 .channel-stores :is(th,td):not(:first-child) { text-align:center; font-variant-numeric:tabular-nums; }
 .channel-stores .operation { min-width:0; width:6rem; }

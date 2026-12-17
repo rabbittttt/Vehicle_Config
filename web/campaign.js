@@ -30,7 +30,7 @@ const campaignEditor = (() => {
   const hasPendingProjection = () => Boolean(saved?.projectionPending);
   const sheet = name => current?.sheets.find(item => item.name === name);
   const reportingSheets = () => current.sheets.filter(info=>Object.values(reportMetrics).includes(info.name));
-  const snapshot = ({sheets,channelStores}) => ({sheets,channelStores});
+  const snapshot = ({sheets,channelStores,channelStorePeriods}) => ({sheets,channelStores,channelStorePeriods});
   async function draftRequest(path,changes,extra={},request=api) {
     const body={revision:saved.revision,viewToken:saved.viewToken,merge:true,edits:changes,...extra};
     try {
@@ -58,6 +58,7 @@ const campaignEditor = (() => {
     redo = [];
     edits = next;
     current = result;
+    focusStoreEdits(changes);
     renderKeepingScroll();
   }
   async function stepLocal(back) {
@@ -67,7 +68,10 @@ const campaignEditor = (() => {
     const result = next.length ? await draftRequest('campaign/preview',next) : saved;
     if (back) { redo.push({changes:edits.slice(entry.offset),group:entry.group}); undo.pop(); }
     else { undo.push({offset:edits.length,group:entry.group}); redo.pop(); }
-    edits = next; current = result; renderKeepingScroll();
+    const changed=back?edits.slice(entry.offset):entry.changes;
+    edits = next; current = result;
+    focusStoreEdits(changed);
+    renderKeepingScroll();
   }
   function conflictValue(value) {
     if (value===null || value===undefined || value==='') return '（空）';
@@ -146,7 +150,7 @@ const campaignEditor = (() => {
   function renderPublicationSheet(section,change) {
     const {name,added,updated,removed,details}=change;
     const counts=[['新增',added],['修改',updated],['移出',removed]].filter(([,n])=>n)
-      .map(([label,n])=>label+' '+n+(name===storeName?' 个品牌':' 行')).join('、');
+      .map(([label,n])=>label+' '+n+(name===storeName?(label==='修改'?' 项':' 期'):' 行')).join('、');
     const title=`<div class="publish-sheet-title"><strong>${esc(name)}</strong><span>${esc(counts)}</span></div>`;
     if (!details?.length) {
       section.innerHTML=title+`<p>${esc(change.fields.map(fieldLabel).join('、') || '表结构或计算设置有变更')}</p>`;
@@ -157,11 +161,11 @@ const campaignEditor = (() => {
     const kinds=new Map();
     for (const item of sorted) kinds.set(item.kind,(kinds.get(item.kind)||0)+1);
     const breakdown=kinds.size>1 ? `<div class="publish-kinds">${[...kinds].map(([k,n])=>esc(k)+' '+n+' 项').join(' · ')}</div>` : '';
-    const hint=name===storeName?'搜索品牌或渠道':'搜索车型或字段';
+    const hint=name===storeName?'搜索日期、品牌或渠道':'搜索车型或字段';
     const filters=`<div class="publish-filters"><input type="search" aria-label="${esc(name)}${hint}" placeholder="${hint}">
       <select aria-label="${esc(name)}变更类型"><option value="">全部类型（${details.length}）</option>${[...kinds].map(([k,n])=>option(k,k+'（'+n+'）')).join('')}</select></div>`;
     section.innerHTML=`<div class="publish-sheet-bar"><div>${title}${breakdown}</div>${filters}</div>
-      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr>${name===storeName?'<th>品牌</th><th>渠道</th>':'<th>车型与阶段</th><th>字段</th>'}<th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
+      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr>${name===storeName?'<th>生效期 / 品牌</th><th>渠道 / 字段</th>':'<th>车型与阶段</th><th>字段</th>'}<th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
       <div class="pagination"></div>`;
     const search=section.querySelector('input'), kind=section.querySelector('select');
     const nav=section.querySelector('.pagination'), size=25;
@@ -340,16 +344,77 @@ const campaignEditor = (() => {
     const detail = [used(period) ? '发布：'+period : '', used(days) ? days+' 天' : ''].filter(Boolean).join(' · ');
     return dates && detail ? `${esc(dates)}<small>${esc(detail)}</small>` : esc(dates || detail || '—');
   }
-  const storeSubjects = () => [...new Set([...vehicleBrands, ...Object.keys(current.channelStores)])].filter(matchesBrand);
-  const storeValue = (subject,channel) => {
-    const values=current?.channelStores?.[subject];
+  let storeStart;
+  const storeDates = () => Object.keys(current?.channelStorePeriods || {}).sort();
+  const storeToday = () => {
+    const now=new Date();
+    return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
+  };
+  const effectiveStart = day => storeDates().filter(start=>start<=day).at(-1) || '';
+  const storeMatrix = (start=storeStart) => start ? current.channelStorePeriods?.[start] : current.channelStores;
+  const storeSubjects = () => [...new Set([...vehicleBrands,...Object.keys(storeMatrix())])].filter(matchesBrand);
+  const storeValue = (subject,channel,start) => {
+    const values=storeMatrix(start)?.[subject];
     return values && Object.hasOwn(values,channel) ? values[channel] : null;
   };
-  const channels = () => [...new Set(Object.values(current.channelStores).flatMap(Object.keys))];
+  const channels = () => [...new Set(Object.values(storeMatrix()).flatMap(Object.keys))];
+
+  function storeRange(start) {
+    const next=storeDates().find(day=>day>start);
+    if (!next) return start ? start+' 起' : '初始 · 全部日期';
+    return (start || '初始')+' 至 '+offsetDate(next,-1);
+  }
+
+  function focusStoreEdits(changes) {
+    const last=changes.filter(edit=>edit.sheet===storeName).at(-1);
+    if (last) storeStart=last.action ? effectiveStart(last.value) : last.effectiveFrom || '';
+  }
+
+  function storeActions() {
+    const dates=storeDates(), active=effectiveStart(storeToday());
+    if (storeStart===undefined || !storeMatrix()) storeStart=active;
+    const options=['',...dates].reverse().map(start=>option(start,
+      (dates.length && active===start?'当前 · ':'')+storeRange(start),storeStart)).join('');
+    $('#actions').innerHTML=`<label class="profile-date store-period">生效期<select id="store-period" ${dates.length?'':'disabled'}>${options}</select></label>`+
+      (readonly?'':action('add-period','新增一期')+action('add-channel','新增渠道')+
+        (storeStart?action('remove-period','移除此期','class="link"'):''));
+    $('#store-period').onchange=e=>{
+      storeStart=e.target.value;
+      page=1;
+      renderKeepingScroll();
+      $('#store-period').focus({preventScroll:true});
+    };
+  }
+
+  function addStorePeriod() {
+    const today=storeToday();
+    modal('新增一期',`<form class="form campaign-form">
+      <label>生效日期<input type="date" name="start" value="${storeDates().includes(today)?'':today}" required></label>
+      <label>复制自<output id="store-origin"></output></label></form>`,values=>{
+      const start=values.get('start');
+      if (storeDates().includes(start)) throw Error('该生效日期已存在');
+      return apply([{sheet:storeName,action:'addPeriod',value:start}]);
+    },'新增');
+    const input=$('#dialog input[name=start]');
+    input.oninput=()=>{
+      const date=input.value;
+      $('#store-origin').textContent=!date?'—':storeDates().includes(date)?'该生效日期已存在':effectiveStart(date) || '初始';
+    };
+    input.oninput();
+    bindSubmit();
+  }
+
+  function removeStorePeriod() {
+    const start=storeStart;
+    const previous=storeDates().filter(day=>day<start).at(-1);
+    modal('移除此期',`<p>${esc(storeRange(start))} 的门店数将改用 ${esc(previous || '初始')} 的配置。</p>`,
+      ()=>apply([{sheet:storeName,action:'removePeriod',value:start}]),'确认移除',{danger:true});
+  }
 
   function renderChannelStores(query) {
     const available=Boolean(current.channelStores);
-    $('#actions').innerHTML = readonly || !available ? '' : action('add-channel','新增渠道');
+    if (available) storeActions();
+    else $('#actions').replaceChildren();
     const subjects=available ? storeSubjects() : [];
     const names=available ? channels().filter(name=>matched([name,...subjects],query)) : [];
     const body=pageRows(names).map(name=>{
@@ -369,7 +434,7 @@ const campaignEditor = (() => {
     const subjects=storeSubjects();
     const nameField=channel?'':'<label class="wide">渠道<input name="channel" required maxlength="120"></label>';
     const inputs=subjects.map((subject,i)=>`<label>${esc(subject)}<input name="c${i}" type="number" inputmode="numeric" min="0" step="1" max="${Number.MAX_SAFE_INTEGER}" placeholder="未配置" value="${storeValue(subject,channel)??''}"></label>`).join('');
-    modal(channel?channel+' · 门店数':'新增渠道',`<form class="form campaign-form">${nameField}${inputs}</form>`,async values=>{
+    modal((channel || '新增渠道')+' · '+storeRange(storeStart),`<form class="form campaign-form">${nameField}${inputs}</form>`,async values=>{
       const name=channel || values.get('channel').trim();
       if (!name) throw Error('请填写渠道名称');
       if (!channel && channels().includes(name)) throw Error('该渠道已存在');
@@ -377,7 +442,7 @@ const campaignEditor = (() => {
       subjects.forEach((subject,i)=>{
         const text=values.get('c'+i);
         const value=text===''?null:Number(text);
-        if (value!==storeValue(subject,name)) changes.push({sheet:storeName,subject,channel:name,value});
+        if (value!==storeValue(subject,name)) changes.push({sheet:storeName,subject,channel:name,value,effectiveFrom:storeStart});
       });
       if (!channel && !changes.length) throw Error('请填写至少一个品牌的门店数');
       await apply(changes);
@@ -1227,6 +1292,8 @@ const campaignEditor = (() => {
       return reviewTotals(s,row,subject);
     }
     if(readonly)return;
+    if(kind==='add-period')return addStorePeriod();
+    if(kind==='remove-period')return removeStorePeriod();
     if(kind==='add-channel'||kind==='edit-channel')return editChannel(target.channel);
     if(kind==='delete-model') {
       const name=sheet(summaryName).rows[row-1][0];

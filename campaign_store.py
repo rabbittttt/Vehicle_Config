@@ -282,7 +282,8 @@ def publication_changes(published, candidate):
     if stores:
         subjects = list(dict.fromkeys(row[1] for row in stores))
         fields = list(dict.fromkeys(row[3] for row in stores))
-        changes.append(dict(name=channel_stores.TITLE, added=0, removed=0, updated=len(subjects),
+        counts = {kind:sum(row[2] == kind for row in stores) for kind in ('新增','移除','修改')}
+        changes.append(dict(name=channel_stores.TITLE, added=counts['新增'], removed=counts['移除'], updated=counts['修改'],
                             stageCount=len(subjects), stages=[[s,''] for s in subjects[:4]],
                             fieldCount=len(fields), fields=fields[:6],
                             details=[_preview_detail(*row) for row in stores]))

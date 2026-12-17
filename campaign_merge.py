@@ -265,17 +265,30 @@ def merge_workbooks(base, latest, edits, resolutions, revision, apply):
         before,shared = Records(base),Records(latest)
 
     patch_shared, patch_visible = [], []
-    stores = {(e['subject'].strip(), e['channel'].strip()) for e in edits if e['sheet']==channel_stores.TITLE}
-    for subject, channel in sorted(stores):
-        original, remote, own = (data.get(channel_stores.KEY, {}).get(subject, {}).get(channel)
+    store_edits = [e for e in edits if e['sheet']==channel_stores.TITLE]
+    if store_edits:
+        # Creating a period copies the entire preceding matrix. Never silently
+        # copy counts the editor has not reviewed, or discard a concurrent edit.
+        keys = (channel_stores.KEY, channel_stores.PERIODS)
+        structural = any(e.get('action') for e in store_edits)
+        changed_periods = base.get(channel_stores.PERIODS, {}).keys() != latest.get(channel_stores.PERIODS, {}).keys()
+        if changed_periods or (structural and any(base.get(k)!=latest.get(k) for k in keys)):
+            raise Conflict('渠道门店数的分期或复制来源已有更新，请重新载入草稿后核对')
+        if structural:
+            patch_shared.extend(store_edits)
+            patch_visible.extend(store_edits)
+            store_edits = []
+    stores = {(e.get('effectiveFrom',''), e['subject'].strip(), e['channel'].strip()) for e in store_edits}
+    for start, subject, channel in sorted(stores):
+        original, remote, own = (channel_stores.period(data, start).get(subject, {}).get(channel)
                                  for data in (base, latest, local))
         if own == original:
             continue
-        cell = Cell(channel_stores.TITLE, subject, '', 0, channel)
+        cell = Cell(channel_stores.TITLE, subject, start, 0, channel)
         choice = 'mine'
         if own != remote and (original != remote or cell.id in resolutions):
             choice = decide(cell, original, remote, own, False)
-        patch = dict(sheet=cell.sheet, subject=subject, channel=channel, value=own)
+        patch = dict(sheet=cell.sheet, subject=subject, channel=channel, effectiveFrom=start, value=own)
         if choice == 'mine' and remote != own:
             patch_shared.append(patch)
         patch_visible.append(patch if choice == 'mine' else dict(patch,value=remote))

@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,7 +10,8 @@ from openpyxl import load_workbook
 
 from campaign_merge import MergeConflict
 from campaign_store import CampaignStore
-from channel_stores import KEY, TITLE
+from catalog import Conflict
+from channel_stores import KEY, PERIODS, TITLE
 from profile_excel import category_preview, category_workbook
 from tests.test_profile_excel import legacy_file
 
@@ -84,9 +86,68 @@ class ChannelStoresTests(TestCase):
         payload = category_workbook(base, {}, [])
         with closing(load_workbook(BytesIO(payload))) as book:
             header, a, b = book[TITLE].values
-            self.assertEqual(header[:3], ('渠道','问界','智界'))
-            self.assertEqual(a[:3], ('渠道甲',10,None))
-            self.assertEqual(b[:3], ('渠道乙',None,20))
+            self.assertEqual(header[:4], ('生效日期','渠道','问界','智界'))
+            self.assertEqual(a[:4], ('初始','渠道甲',10,None))
+            self.assertEqual(b[:4], ('初始','渠道乙',None,20))
+
+    def test_insert_period_without_rewriting_later_dates_and_remove(self):
+        self.seed()
+        def add(day):
+            return dict(sheet=TITLE, action='addPeriod', value=day)
+        early, late = '2026-09-01', '2026-12-10'
+        self.store.save(0, [add(late), dict(edit(30), effectiveFrom=late)], '甲', publish=True)
+        self.store.save(1, [add(early), dict(edit(0), effectiveFrom=early)], '乙', merge=True)
+        state = self.store.get()
+        self.assertEqual(state[KEY], self.legacy)
+        self.assertEqual(state[PERIODS][late]['问界']['渠道甲'], 30)
+        self.assertEqual(state[PERIODS][early], {'问界': {'渠道甲': 0}, '智界': {'渠道乙': 20}})
+        self.assertNotIn(early, self.store.published()[PERIODS])
+        preview = self.store.publish_preview(2, [])['changes'][0]
+        self.assertEqual((preview['added'], preview['updated']), (1, 1))
+        self.store.save(2, [], '乙', publish=True)
+        self.assertIn([TITLE, early+' · 问界','修改','渠道甲',10,0], list(self.store.history_changes(2)))
+        for day in ['', '26-12-12', '2026-02-29', late]:
+            with self.assertRaises(ValueError):
+                self.store.preview(3, [add(day)])
+        self.store.save(3, [dict(sheet=TITLE, action='removePeriod', value=early)], '甲', publish=True)
+        self.assertNotIn(early, self.store.published()[PERIODS])
+        self.assertIn(early, self.store.published(2)[PERIODS])
+        self.assertEqual(self.store.published()[PERIODS][late]['问界']['渠道甲'], 30)
+
+    def test_concurrent_period_copy_and_independent_cells(self):
+        self.seed()
+        day = '2026-11-01'
+        new = dict(sheet=TITLE, action='addPeriod', value=day)
+        self.store.save(0, [edit(13)], '甲')
+        with self.assertRaises(Conflict):
+            self.store.save(0, [new], '乙', merge=True)
+        self.store.save(1, [new], '乙')
+        self.store.save(2, [edit(14)], '甲')
+        self.store.save(2, [dict(edit(15),effectiveFrom=day)], '乙', merge=True)
+        self.assertEqual(self.store.get()[KEY]['问界']['渠道甲'], 14)
+        self.assertEqual(self.store.get()[PERIODS][day]['问界']['渠道甲'], 15)
+        with self.assertRaises(MergeConflict) as caught:
+            self.store.save(2, [dict(edit(16),effectiveFrom=day)], '丙', merge=True)
+        self.assertEqual(caught.exception.details['conflicts'][0]['secondary'], day)
+
+    def test_excel_periods_copy_in_time_order_and_round_trip(self):
+        self.seed()
+        def incoming(*rows):
+            file = legacy_file(TITLE, ['生效日期','渠道','智界','问界'], rows)
+            return category_preview(self.store.export_data('draft'), file, {}, [])['edits']
+        edits = incoming(['2026/12/1','渠道甲',0,None], [date(2026,9,1),'渠道甲',None,22])
+        self.store.save(0, edits, '甲')
+        base = self.store.export_data('draft')
+        self.assertEqual(base[PERIODS]['2026-12-01']['问界']['渠道甲'], 22)
+        self.assertEqual(base[PERIODS]['2026-12-01']['智界']['渠道甲'], 0)
+        self.assertEqual(base[KEY], self.legacy)
+        file = dict(raw=category_workbook(base, {}, []))
+        self.assertEqual(category_preview(base, file, {'benefits':[], 'rivals':[], 'events':[]},
+                                          {'benefits':[], 'rivals':[]})['edits'], [])
+        with self.assertRaisesRegex(ValueError, '生效日期'):
+            incoming([None,'渠道甲',None,88])
+        with self.assertRaisesRegex(ValueError, '重复'):
+            incoming(['2026/9/1','渠道甲',10,None], ['2026-09-01','渠道甲',15,None])
 
     def test_reject_invalid_edits(self):
         self.seed()

@@ -133,17 +133,17 @@ def workbook(scope, rows, template=False):
     return output.getvalue()
 
 
-def append_channel_stores(book, stores):
+def append_channel_stores(book, schedule):
     ws = book.create_sheet(channel_stores.TITLE)
-    for row in channel_stores.matrix(stores):
+    for row in channel_stores.matrix(schedule):
         ws.append(row)
         for cell in ws[ws.max_row]:
             if isinstance(cell.value, str):
                 cell.data_type = 's'
     for cell in ws[1]:
         style_header(cell)
-        ws.column_dimensions[cell.column_letter].width = 30 if cell.column == 1 else 16
-    ws.freeze_panes = 'B2'
+        ws.column_dimensions[cell.column_letter].width = 30 if cell.column == 2 else 16
+    ws.freeze_panes = 'C2'
 
 
 def channel_rows(book, cached, batch):
@@ -163,7 +163,7 @@ def category_workbook(schedule, rows, models, template=False):
             raise ValueError('车型资料导出格式无效')
         for scope in COLUMNS:
             append_profile_sheet(book, scope, [] if template else rows.get(scope, []), template)
-        append_channel_stores(book, {} if template else schedule.get(channel_stores.KEY, {}))
+        append_channel_stores(book, {} if template else schedule)
         output = BytesIO()
         book.save(output)
         return output.getvalue()
