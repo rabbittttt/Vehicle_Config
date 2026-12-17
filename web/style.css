@@ -993,7 +993,18 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 .benefit-match-row input { margin:0; }
 .benefit-match-row summary { padding:8px 0; cursor:pointer; color:var(--muted); font-size:var(--type-note); }
 .benefit-match-row details[open] { max-height:240px; overflow:auto; }
-@media (max-width:620px) { .benefit-match-row { grid-template-columns:minmax(0,1fr); } }
+.benefit-match-row.joint-match { grid-template-columns:minmax(0,1fr) minmax(0,1.15fr) minmax(0,1.3fr); gap:16px; }
+.match-source { min-width:0; }
+.joint-match .match-source { align-self:start; background:var(--selected); padding:12px; border-radius:8px; }
+.match-source dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:6px 12px; font-size:var(--type-table); margin:12px 0 0; }
+.match-source dt { color:var(--muted); }
+.match-source dd { margin:0; font-weight:600; }
+.match-versions { min-width:0; }
+.match-versions fieldset + fieldset { border-top:1px solid var(--border); margin-top:10px; padding-top:10px; }
+.benefit-match-row input { flex-shrink:0; }
+@media (max-width:760px) {
+  .benefit-match-row, .benefit-match-row.joint-match { grid-template-columns:minmax(0,1fr); gap:12px; }
+}
 .rival-table { table-layout:fixed; }
 .rival-table thead th:first-child { width:14rem; }
 .rival-table tbody th { position:static; white-space:normal; overflow-wrap:anywhere; background:transparent; color:inherit; border-top:1px solid var(--border); }

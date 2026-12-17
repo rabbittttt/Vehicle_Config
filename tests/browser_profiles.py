@@ -168,7 +168,7 @@ def check(browser):
         assert sheet.max_row==1
         sheet.append(['尊界 V800 2030款','','','预告权益'])
         upload(book)
-        expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+        expect(page.locator('#dialog-title')).to_have_text('确认购车权益匹配')
         expect(dialog.get_by_role('checkbox',name='保留原名')).to_be_checked()
         dialog.get_by_role('button',name='取消').click()
         expect(content).not_to_contain_text('预告权益')
@@ -726,7 +726,7 @@ def check_benefit_matching(browser):
             fill_owner(page)
             page.locator('[data-view=benefits]').click()
             ready(page)
-            dialog = page.get_by_role('dialog',name='确认购车权益车型匹配')
+            dialog = page.get_by_role('dialog',name='确认购车权益匹配')
             suggested = dialog.get_by_role('checkbox',name=target,exact=True)
             expect(dialog.locator('.benefit-match-row')).to_have_count(1)
             expect(suggested).to_be_checked()
@@ -809,20 +809,19 @@ def check_deferred_benefit_publication(browser):
                 fill_owner(page)
                 dialog = page.locator('#dialog')
                 if local_match:
-                    # A confirmed but unsaved model choice must survive a partial publication.
+                    # Changing the generation updates the version options in this dialog.
                     page.locator('[data-view=benefits]').click()
                     ready(page)
-                    dialog.locator('summary').click()
+                    dialog.locator('.generation summary').click()
                     dialog.get_by_role('checkbox',name=name,exact=True).check()
-                    page.locator('#confirm').click()
-                    ready(page)
-                    expect(page.locator('#dialog-title')).to_have_text('确认购车权益版本匹配')
+                    expect(dialog.get_by_role('checkbox',name='后驱 Max',exact=True)).to_be_checked()
+                    dialog.get_by_role('checkbox',name='保留原名',exact=True).check()
                     page.locator('#cancel').click()
                 page.locator('#publish').click()
                 ready(page)
                 expect(page.locator('#dialog-title')).to_have_text('核对发布变更')
                 expect(dialog.get_by_role('heading',level=3)).to_have_text(headings)
-                expect(dialog).to_contain_text(match+'匹配待确认，本次不发布')
+                expect(dialog).to_contain_text('购车权益 · 匹配待确认，本次不发布')
                 expect(dialog).not_to_contain_text('待匹配权益')
                 expect(page.locator('#confirm')).to_be_enabled()
                 page.locator('#cancel').click()
@@ -842,11 +841,14 @@ def check_deferred_benefit_publication(browser):
                     history = page.request.get(url+'api/change-history').json()['history']
                     assert [h['kind'] for h in history if h['source']=='profiles']==['发布','保存草稿','发布']
                     if local_match:
-                        expect(page.locator('#save')).to_be_enabled()
+                        expect(page.locator('#save')).to_be_disabled()
                 # With no other changes, the next review must finish the pending match.
                 page.locator('#publish').click()
                 ready(page)
-                expect(page.locator('#dialog-title')).to_have_text('确认购车权益'+match+'匹配')
+                expect(page.locator('#dialog-title')).to_have_text('确认购车权益匹配')
+                if local_match:
+                    dialog.locator('.generation summary').click()
+                    dialog.get_by_role('checkbox',name=name,exact=True).check()
                 page.locator('#confirm').click()
                 ready(page)
                 expect(page.locator('#dialog-title')).to_have_text('核对发布变更')
@@ -858,9 +860,8 @@ def check_deferred_benefit_publication(browser):
                 assert final['draft']==final['published']
                 assert final['published']['benefits'][0]['details']=='待匹配权益'
                 if match=='版本':
-                    assert final['published']['benefitVersionMatches'][name]['Max']=='后驱 Max'
-                if local_match:
-                    assert final['published']['benefitModelMatches']=={'原车名':name}
+                    assert list(final['published']['benefitMatches'].values())==[{name:'后驱 Max'}]
+                    assert final['published']['benefits'][0]['model']==name
                 page.close()
 
 
@@ -958,7 +959,7 @@ def check_onepage_display(browser):
                 save(campaign.connect,dict(benefits=[extra_item,second,item],rivals=[]),0,'一页纸导入',False)
             page.locator('[data-view=benefits]').click()
             ready(page)
-            expect(page.locator('#dialog-title')).to_have_text('确认购车权益车型匹配')
+            expect(page.locator('#dialog-title')).to_have_text('确认购车权益匹配')
             expect(page.locator('.benefit-match-row')).to_have_count(1)
             expect(page.get_by_role('checkbox',name='保留原名')).to_be_checked()
             page.locator('#cancel').click()

@@ -64,7 +64,8 @@ class BenefitSyncTests(unittest.TestCase):
         target = '问界 M9 2026款 先行者'
         other = dict(events=[dict(id='a',name='活动',time='2026-12-15',models=['问界'])],
                      rivals=[dict(id='b',name='竞品',version='',price='',models=['问界 M9'])])
-        matches = dict(benefitModelMatches={source:target},benefitVersionMatches={target:{'Max':'后驱 Max'}})
+        matches = dict(benefitModelMatches={source:target},benefitVersionMatches={target:{'Max':'后驱 Max'}},
+                       benefitMatches={state['draft']['benefits'][0]['headerKey']:{target:'后驱 Max'}})
         before = save(self.connect,{**state['draft'],**other,**matches},state['revision'],'甲',True)
         archive, db = self.snapshot()
         cleared = clear_benefits(self.connect,actor='管理员',revision=before['revision'])
@@ -165,6 +166,38 @@ class BenefitSyncTests(unittest.TestCase):
         self.assertIn(dict(edited, details='终版'), state['draft']['benefits'])
         self.assertEqual(state['published'], confirmed)
 
+    def test_s9_legacy_headings_override_a_shared_match_and_reimport_independently(self):
+        source='享界 S9 老款'
+        models=['享界 S9 2025款','享界 S9 2024款']
+        headings=['增程版25','纯电版24']
+        path=self.source/'权益一页纸 2026.12.1-2027.1.4.xlsx'
+        def workbook(detail):
+            book=Workbook()
+            for row in [('品牌',None,'享界','享界'),('车型',None,'S9','S9'),('代际名',None,'S9 老款','S9 老款'),
+                        ('主激光雷达',None,'D3P','D3P'),('版本',None,*headings),('明补','选配金',detail,'纯电权益')]:
+                book.active.append(row)
+            book.save(path)
+            book.close()
+        workbook('旧权益')
+        old=[dict(model=source,version='D3P · '+heading,start='2026-12-01',end='2027-01-04',
+                  category='明补',item='选配金',details=details)
+             for heading,details in zip(headings,['旧权益','纯电权益'])]
+        with patch('benefit_sync.parse_onepage',return_value=old):
+            imported=self.upload(path)['state']
+        rows=imported['draft']['benefits']
+        keys=[imported['benefitHeaders'][r['id']] for r in rows]
+        self.assertEqual([json.loads(key) for key in keys],[[source,'D3P',h] for h in headings])
+        choices={keys[0]:{models[0]:['增程 Max','增程 Ultra']},keys[1]:{models[1]:'纯电 Max'}}
+        resolved=[dict(r,model=m,version=choices[k][m],headerKey=k,sourceId=r['id'],
+                       sourceModel=source,sourceVersion=r['version']) for r,k,m in zip(rows,keys,models)]
+        saved=save(self.connect,dict(benefits=resolved,rivals=[],benefitMatches=choices,
+                                  benefitModelMatches={source:models[1]}),imported['revision'],'甲',True)
+        workbook('修订权益')
+        result=self.upload(path)['state']
+        self.assertEqual(result['draft']['benefits'],[dict(resolved[0],details='修订权益'),resolved[1]])
+        self.assertEqual(result['published'],saved['published'])
+        self.assertEqual(self.upload(path)['state'],result)
+
     def test_legacy_header_review_preserves_ids_and_updates_the_same_period(self):
         name='权益一页纸 12.1-1.4.xlsx'
         base,model='问界 M9 2026款','问界 M9 Ultimate 2026款'
@@ -192,7 +225,8 @@ class BenefitSyncTests(unittest.TestCase):
             book.save(path)
             book.close()
             updated=self.upload(path,modified_ms=int(datetime(2026,12,1).timestamp()*1000))['state']
-            self.assertEqual(updated['draft']['benefits'],[dict(matched,details=details)])
+            self.assertEqual(updated['draft']['benefits'],[dict(matched,details=details,
+                             headerKey='["问界 M9 2026款","M9 Ultimate 2026款","D5M"]')])
             self.assertEqual(updated['published'],data)
 
     def test_confirmed_versions_reused_by_generation_preserve_overrides_and_source(self):

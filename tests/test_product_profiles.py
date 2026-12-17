@@ -22,6 +22,9 @@ class ProductProfilesTests(unittest.TestCase):
                            benefitModelMatches={'原名':'乙'},benefitVersionMatches={'乙':{'Max':'四驱 Max'}})
             other = dict(events=[dict(id='e',time='2026-12-02',name='车展',models=['智界'])],
                          rivals=[dict(id='r',name='竞品',models=['甲'],version='',price='')],rivalSeries=['新增车系'])
+            key='["享界 S9 老款","D3P","增程版25"]'
+            old['benefitMatches']={key:{'甲':'后驱 Max'}}
+            pending['benefitMatches']={key:{'乙':'四驱 Max'}}
             save(connect,dict(old,rivals=[]),0,'甲',True)
             saved = save(connect,dict(pending,rivals=[]),1,'乙',False)
             with self.assertRaises(Conflict):
@@ -40,6 +43,28 @@ class ProductProfilesTests(unittest.TestCase):
             final = save(connect,result['draft'],result['revision'],'乙',True)
             self.assertEqual(final['published'],result['draft'])
             self.assertEqual({row[0] for row in history_changes(connect,final['publishedRevision'])},{'购车权益'})
+
+    def test_joint_matches_validate_and_merge_per_column(self):
+        with TemporaryDirectory() as directory:
+            connect=CampaignStore(directory).connect
+            x='["享界 S9 老款","D3P","增程版25"]'
+            y='["享界 S9 老款","D3P","纯电版24"]'
+            a={'享界 S9 2025款':['增程 Max','增程 Ultra']}
+            b={'享界 S9 2024款':'纯电版'}
+            def data(choices):
+                return dict(benefits=[],rivals=[],benefitMatches=choices)
+            for invalid in [{x:{}},{x:{'甲':['重复','重复']}},{x:{'甲':42}},{'单个车型':a}]:
+                with self.assertRaises(ValueError):
+                    save(connect,data(invalid),0,'甲',False)
+            save(connect,data({x:a}),0,'甲',False)
+            both=save(connect,data({y:b}),0,'乙',False,resolutions={})
+            self.assertEqual(both['draft'],data({x:a,y:b}))
+            with self.assertRaises(Conflict):
+                save(connect,data({x:b}),0,'丙',False,resolutions={})
+            saved=save(connect,both['draft'],both['revision'],'乙',True)
+            changes=list(history_changes(connect,saved['publishedRevision']))
+            self.assertEqual({row[1] for row in changes},{'享界 S9 老款 · D3P · 增程版25','享界 S9 老款 · D3P · 纯电版24'})
+            self.assertEqual({row[3] for row in changes},{'权益匹配'})
 
     def test_first_partial_publication_writes_both_snapshots_atomically(self):
         with TemporaryDirectory() as directory:

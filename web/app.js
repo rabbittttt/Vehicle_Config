@@ -768,11 +768,11 @@ async function confirmClearBenefits() {
   if (productProfiles.isDirty()) throw Error('请先保存车型资料草稿');
   await productProfiles.refreshBenefits();
   const revision=productProfiles.revision(), draft=productProfiles.editing();
-  const matches=Object.keys(draft.benefitModelMatches || {}).length +
+  const matches=Object.keys(draft.benefitMatches || {}).length + Object.keys(draft.benefitModelMatches || {}).length +
     Object.values(draft.benefitVersionMatches || {}).reduce((count,entries)=>count+Object.keys(entries).length,0);
   modal('清空购车权益？',`<p>将清空所有周期的 <strong>${draft.benefits.length} 条</strong>草稿权益及一页纸导入记录。</p>
     <p class="muted">已发布版本、历史记录和 Excel 原件保留。</p>
-    ${matches?`<label class="check-label"><input id="clear-benefit-matches" type="checkbox">同时清除车型和版本匹配关系（${matches} 条）</label>`:''}`,
+    ${matches?`<label class="check-label"><input id="clear-benefit-matches" type="checkbox">同时清除权益匹配关系（${matches} 条）</label>`:''}`,
     async()=>{
       const clearMatches=$('#clear-benefit-matches')?.checked===true;
       const next=await writeApi('profiles/clear-benefits',{revision,clearMatches,confirm:true});

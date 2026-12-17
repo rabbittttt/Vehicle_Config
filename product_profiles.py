@@ -7,7 +7,7 @@ import json
 import re
 from openpyxl import load_workbook
 
-from benefit_onepage import legacy_scope
+from benefit_onepage import header_key, legacy_scope
 from catalog import Conflict, now
 from campaign_merge import MergeConflict
 
@@ -146,12 +146,19 @@ def _validate_version_choices(matches):
         if count>10000:
             raise ValueError('权益版本匹配超过 10000 条')
         for source,value in choices.items():
-            targets = benefit_targets(value)
-            if (not targets or (isinstance(value,list) and len(targets)<2)
-                    or any(not isinstance(s,str) or not s or len(s)>256 or s.strip()!=s
-                           or re.search(r'[\x00-\x1f\x7f]',s) for s in (model,source,*targets))
-                    or len(set(targets))!=len(targets) or len('\n'.join(targets))>32767):
-                raise ValueError('权益版本匹配名称无效或重复')
+            _validate_version_selection(model, value, source)
+
+
+def _validate_version_selection(model, value, source=None, *, allow_all=False):
+    targets = benefit_targets(value)
+    names = [model,*targets]
+    if source is not None:
+        names.append(source)
+    if ((not targets and not (allow_all and value=='')) or (isinstance(value,list) and len(targets)<2)
+            or any(not isinstance(s,str) or not s or len(s)>256 or s.strip()!=s
+                   or re.search(r'[\x00-\x1f\x7f]',s) for s in names)
+            or len(set(targets))!=len(targets) or len('\n'.join(targets))>32767):
+        raise ValueError('权益版本匹配名称无效或重复')
 
 
 def event_targets(models, display_names=None):
@@ -180,10 +187,46 @@ def event_time(value):
     raise ValueError('事件时间请填写有效的日期或日期和时分')
 
 
+def _headers(value):
+    if not isinstance(value,str) or len(value)>4800 or not value.startswith('["'):
+        raise ValueError('权益表头无效')
+    try:
+        parts = json.loads(value)
+    except (ValueError, RecursionError):
+        raise ValueError('权益表头无效') from None
+    if (not isinstance(parts,list) or len(parts)!=3 or not parts[0] or
+            any(not isinstance(p,str) or len(p)>256 or p.strip()!=p or re.search(r'[\x00-\x1f\x7f]',p)
+                for p in parts) or json.dumps(parts,ensure_ascii=False,separators=(',',':'))!=value):
+        raise ValueError('权益表头无效')
+    return parts
+
+
+def _validate_matches(matches):
+    if not isinstance(matches,dict) or len(matches)>10000:
+        raise ValueError('权益匹配格式无效')
+    count = 0
+    for key, decisions in matches.items():
+        _headers(key)
+        if not isinstance(decisions,dict) or not decisions:
+            raise ValueError('请选择权益适用代际')
+        count += len(decisions)
+        if count>10000 or len({''.join(name.split()).casefold() for name in decisions if isinstance(name,str)})!=len(decisions):
+            raise ValueError('权益匹配目标重复或超过上限')
+        for name,value in decisions.items():
+            _validate_version_selection(name, value, allow_all=True)
+
+
+def _match_label(choices):
+    return [' · '.join([name,'、'.join(benefit_targets(value)) or '全部版本'])
+            for name,value in choices.items()] if choices else None
+
+
 def validate(data):
     if (not isinstance(data, dict) or not EMPTY.keys() <= data.keys()
-            or data.keys() - FIELDS.keys() - {'rivalSeries','benefitModelMatches','benefitVersionMatches'}):
+            or data.keys() - FIELDS.keys() - {'rivalSeries','benefitModelMatches','benefitVersionMatches','benefitMatches'}):
         raise ValueError('车型资料格式无效')
+    if 'benefitMatches' in data:
+        _validate_matches(data['benefitMatches'])
     if 'benefitVersionMatches' in data:
         _validate_version_choices(data['benefitVersionMatches'])
     if 'benefitModelMatches' in data:
@@ -220,13 +263,17 @@ def validate(data):
                 keys.add('models')
             elif table == 'benefits':
                 row = normalize_benefit_category(row)
-                keys.update(row.keys() & {'name','category','item','sourceVersion','baseModel'})
+                keys.update(row.keys() & {'name','category','item','sourceVersion','baseModel','headerKey'})
+                if 'headerKey' in row:
+                    _headers(row['headerKey'])
                 if 'sourceId' in row or 'sourceModel' in row:
                     keys.update(('sourceId','sourceModel'))
             if row.keys() != keys:
                 raise ValueError('资料字段不完整')
             for field in keys - {'models'}:
                 value = row[field]
+                if field == 'headerKey':
+                    continue
                 if table == 'benefits' and field == 'version' and isinstance(value, list):
                     if (len(value) < 2 or any(not isinstance(v, str) or not v or v != v.strip()
                                              or len(v) > 256 for v in value)
@@ -258,7 +305,7 @@ def validate(data):
             elif table == 'benefits':
                 if 'sourceId' in row and (not row['sourceId'] or not row['sourceModel']):
                     raise ValueError('权益来源编号和车型不能为空')
-                if any(not row[k] for k in ('baseModel','sourceVersion') if k in row):
+                if row.get('baseModel')=='' or (row.get('sourceVersion')=='' and not row.get('headerKey')):
                     raise ValueError('权益原始代际或版本不能为空')
                 if row.get('category') and row['category'] not in BENEFIT_CATEGORIES:
                     raise ValueError('权益分类不在可选范围内')
@@ -331,6 +378,10 @@ def state(db):
               if (scope := legacy_scope(r,origins.get(r['id'])))}
     if scopes:
         result['benefitScopes'] = scopes
+    headers = {r['id']:key for r in result['draft']['benefits']
+               if 'headerKey' not in r and (key := header_key(r,origins.get(r['id'])))}
+    if headers:
+        result['benefitHeaders'] = headers
     return result
 
 
@@ -348,6 +399,13 @@ def history_changes(connect, ident):
             AND (? != '发布' OR kind='发布') ORDER BY id DESC LIMIT 1""", (ident, current['kind'])).fetchone()
     before = json.loads(previous['data']) if previous else EMPTY
     after = json.loads(current['data'])
+    old_joint, new_joint = before.get('benefitMatches',{}), after.get('benefitMatches',{})
+    for key in sorted(old_joint.keys() | new_joint.keys()):
+        left, right = old_joint.get(key), new_joint.get(key)
+        if left != right:
+            action = '新增' if left is None else '移除' if right is None else '修改'
+            yield ['购车权益', ' · '.join(filter(None,_headers(key))), action, '权益匹配',
+                   _match_label(left), _match_label(right)]
     old_matches = before.get('benefitModelMatches', {})
     new_matches = after.get('benefitModelMatches', {})
     for source in sorted(old_matches.keys() | new_matches.keys()):
@@ -446,6 +504,34 @@ def _merge_draft(base, current, local, resolutions):
 
     result = dict(current)
     model_choices = {}
+    if 'benefitMatches' in local:
+        original, latest, edited = (item.get('benefitMatches',{}) for item in (base,current,local))
+        merged = latest.copy()
+        # Compare the choices and all of their copies together. Two editors can
+        # choose the same split but generate different IDs for the extra targets.
+        def indexed(data):
+            rows = {}
+            for row in data['benefits']:
+                key = header_key(row)
+                if key:
+                    rows.setdefault(key,{})[row['id']] = row
+            return rows
+        base_rows, current_rows, local_rows = map(indexed,(base,current,local))
+        for key in original.keys() | edited.keys() | latest.keys():
+            if original.get(key) == latest.get(key) == edited.get(key):
+                continue
+            before = original.get(key),base_rows.get(key)
+            remote = latest.get(key),current_rows.get(key)
+            mine = edited.get(key),local_rows.get(key)
+            if mine == before:
+                continue
+            if remote != before and mine != remote:
+                raise Conflict(f'「{" · ".join(_headers(key))}」的权益或匹配已修改，请重新载入草稿后核对')
+            if key in edited:
+                merged[key] = edited[key]
+            else:
+                merged.pop(key,None)
+        result['benefitMatches'] = merged
     if 'benefitVersionMatches' in local:
         original, latest, edited = map(version_choices,(base,current,local))
         merged = latest.copy()
@@ -538,7 +624,7 @@ def publish_other_profiles(connect, data, revision, actor):
             del other[key]
 
     def snapshot(source):
-        return {**other, **{key:source[key] for key in ('benefits','benefitModelMatches','benefitVersionMatches')
+        return {**other, **{key:source[key] for key in ('benefits','benefitModelMatches','benefitVersionMatches','benefitMatches')
                             if key in source}}
 
     with closing(connect()) as db, db:
@@ -587,13 +673,13 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
             current['draft']['benefits'] or (publish and current['published']['benefits'])):
         raise PermissionError('仅工作台管理员可清空购车权益或发布清空结果')
     # Keep decisions unknown to older editors, but allow explicit removal.
-    for field in ('rivalSeries','benefitModelMatches','benefitVersionMatches','events'):
+    for field in ('rivalSeries','benefitModelMatches','benefitVersionMatches','benefitMatches','events'):
         if field not in data and current['draft'].get(field):
             data[field] = current['draft'][field]
         elif field in data and not data[field]:
             del data[field]
     # Older editors do not send fields introduced after their view loaded.
-    previous = {r['id']:{k:r[k] for k in ('category','item','sourceId','sourceModel','sourceVersion','baseModel') if k in r}
+    previous = {r['id']:{k:r[k] for k in ('category','item','sourceId','sourceModel','sourceVersion','baseModel','headerKey') if k in r}
                 for r in current['draft']['benefits']}
     # A former version consisting solely of a generation has been consumed by model review.
     for row in data['benefits']:

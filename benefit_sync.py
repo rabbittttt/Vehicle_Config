@@ -13,7 +13,7 @@ from zipfile import BadZipFile
 from openpyxl.utils.exceptions import InvalidFileException
 
 from catalog import Conflict
-from benefit_onepage import filename_period_key, legacy_scope, parse_onepage
+from benefit_onepage import filename_period_key, header_key, legacy_scope, parse_onepage
 from campaign_merge import MergeConflict
 import product_profiles
 
@@ -33,7 +33,7 @@ def clear_benefits(connect, *, actor, revision, clear_matches=False):
             raise Conflict('车型资料已更新，请重新载入草稿后再清空')
         draft = {**current['draft'], 'benefits':[]}
         if clear_matches:
-            draft.update(benefitModelMatches={}, benefitVersionMatches={})
+            draft.update(benefitModelMatches={}, benefitVersionMatches={}, benefitMatches={})
         # Created lazily on the first upload. Originals and prior versions stay intact.
         for table in ('benefit_import_periods', 'benefit_import_files'):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
@@ -52,6 +52,8 @@ def _periods(rows):
     for row in rows:
         period = row['start'], row['end']
         key = [*period, *_scope_key(row)]
+        if 'headerKey' in row:
+            key.append(row['headerKey'])
         ident = 'onepage-' + hashlib.sha256(_json(key).encode()).hexdigest()
         entry = {**row,'id':ident}
         if ident in periods[period] and periods[period][ident] != entry:
@@ -71,7 +73,8 @@ def _mapped_rows(source, draft):
     projected = []
     for row in source:
         name, ident = row['model'], row['id']
-        targets = product_profiles.benefit_targets(matches.get(name, name))
+        decision = draft.get('benefitMatches',{}).get(header_key(row))
+        targets = tuple(decision) if decision else product_profiles.benefit_targets(matches.get(name, name))
         if len(projected)+len(targets) > 10000:
             raise ValueError('匹配后的购车权益超过 10000 条')
         for index, target in enumerate(targets):
@@ -83,10 +86,12 @@ def _mapped_rows(source, draft):
                 item['id'] = prior['id']
             elif index or ident in used_ids:
                 item['id'] = 'onepage-copy-' + hashlib.sha256(_json([ident,target]).encode()).hexdigest()
-            if (prior and 'sourceId' in prior) or (not prior and (len(targets)>1 or target!=name)):
+            if decision or (prior and 'sourceId' in prior) or (not prior and (len(targets)>1 or target!=name)):
                 item.update(sourceId=ident, sourceModel=name)
             raw = row['version']
-            if isinstance(raw, str) and raw:
+            if decision:
+                item.update(sourceVersion=raw, version=decision[target], headerKey=header_key(row))
+            elif isinstance(raw, str) and raw:
                 selected = version_matches.get(target,{}).get(raw)
                 if selected or (prior and prior.get('sourceVersion')==raw):
                     item.update(sourceVersion=raw, version=selected or raw)
@@ -98,17 +103,22 @@ def _align_reviewed_headers(old, incoming, draft):
     """Keep the original ID when a reviewed legacy heading now parses as a generation."""
     reviewed = {r.get('sourceId',r['id']) for r in draft['benefits'] if r.get('baseModel')}
     ids = {}
+    legacy = defaultdict(list)
     for row in old:
         if row['id'] in reviewed:
             row.update(legacy_scope(row) or {})
-        if row.get('baseModel'):
-            key = _scope_key(row)
-            if key in ids:
-                raise ValueError(f'{row["model"]} 的「{row["item"]}」有多条历史权益对应同一版本，请核对')
-            ids[key] = row['id']
+        key = _scope_key(row)
+        if 'headerKey' in row:
+            ids[key,row['headerKey']] = row['id']
+        else:
+            legacy[key].append(row['id'])
     for row in incoming:
-        if row.get('baseModel') and _scope_key(row) in ids:
-            row['id'] = ids[_scope_key(row)]
+        key = _scope_key(row)
+        ident = ids.get((key,row.get('headerKey')))
+        if not ident and legacy.get(key):
+            ident = legacy[key].pop()
+        if ident:
+            row['id'] = ident
 
 
 def _merge_period(db, draft, period, modified, filename, rows):

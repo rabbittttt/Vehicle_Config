@@ -2,6 +2,7 @@
 from collections import defaultdict
 from datetime import date
 from itertools import groupby
+import json
 import re
 import unicodedata
 from xml.etree.ElementTree import iterparse
@@ -163,14 +164,42 @@ def _header_scope(brand, series, generation, headings):
     return result
 
 
+def _header_key(base, radar, trim):
+    return json.dumps([base, radar, trim],ensure_ascii=False,separators=(',',':'))
+
+
 def _column_scope(meta):
-    return _header_scope(meta.get('品牌',''), meta.get('车型',''), meta.get('代际名',''),
-                         (part for field in ('主激光雷达','版本') for part in _heading_parts(meta.get(field,''))))
+    headings = [meta.get(field,'') for field in ('主激光雷达','版本')]
+    scope = _header_scope(meta.get('品牌',''), meta.get('车型',''), meta.get('代际名',''),
+                          (part for heading in headings for part in _heading_parts(heading)))
+    if any(headings):
+        scope['headerKey'] = _header_key(scope.get('baseModel',scope['model']), *(' '.join(h.split()) for h in headings))
+    return scope
+
+
+def header_key(row, origin=None):
+    """Reconstruct earlier one-page headings from the original labels, never the selected trims."""
+    if row.get('headerKey'):
+        return row['headerKey']
+    if not row.get('sourceId',row['id']).startswith('onepage-'):
+        return None
+    source = row.get('sourceModel') or origin or row['model']
+    raw = row.get('sourceVersion',row['version'])
+    if not isinstance(raw,str):
+        return None
+    if row.get('baseModel'):
+        return _header_key(row['baseModel'],source,raw)
+    if not raw:
+        return None
+    left,sep,right = raw.partition(' · ')
+    if not sep and not re.fullmatch(r'd\d+[a-z]+',left,re.I):
+        left,right = '',left
+    return _header_key(source,left,right)
 
 
 def legacy_scope(row, origin=None):
     """Old imports joined both lower headings in the version field. Never edit the row on read."""
-    if row.get('baseModel') or not row.get('sourceId',row['id']).startswith('onepage-'):
+    if row.get('headerKey') or row.get('baseModel') or not row.get('sourceId',row['id']).startswith('onepage-'):
         return None
     raw = row.get('sourceVersion') or row['version']
     if not isinstance(raw,str) or not raw:
@@ -321,7 +350,7 @@ def parse_onepage(content, *, filename, reference_date):
             raise ValueError('权益一页纸的第一张表不是可读取的工作表')
         sheet = book.worksheets[0]
         for coordinate, row in _parse_sheet(sheet, cached[sheet.title], batch, filename, reference_date):
-            key = (row['model'], row['version'], row['category'], row['item'])
+            key = (row.get('headerKey'), row['model'], row['version'], row['category'], row['item'])
             groups[key].append((coordinate, row))
     finally:
         book.close()
