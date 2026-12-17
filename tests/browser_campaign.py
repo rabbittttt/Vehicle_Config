@@ -1334,10 +1334,50 @@ def check_release_order(browser):
         page.close()
 
 
+def check_channel_stores(browser):
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url,store,*_):
+        seed = Path(directory) / 'orderiq' / 'channel-stores-legacy.json'
+        seed.parent.mkdir()
+        seed.write_text(json.dumps({'问界':{'渠道甲':10,'渠道乙':30}, '智界':{'渠道甲':20}}), encoding='utf-8')
+        page = browser.new_page(viewport={'width':1360,'height':850})
+        page.goto(url)
+        ready(page)
+        fill_owner(page)
+        view(page,'channelStores')
+        def cell(brand,channel):
+            return page.locator(f'[data-subject="{brand}"][data-channel="{channel}"]')
+
+        for width,brand,channel,day,count in [
+                (1360,'问界','渠道甲','2026-02-02','11'),
+                (390,'智界','渠道甲','2026-02-04','21'),
+                (390,'问界','渠道乙','2026-02-03','31')]:
+            page.set_viewport_size({'width':width,'height':844})
+            cell(brand,channel).click()
+            expect(page.locator('#dialog-title')).to_have_text(brand+' · '+channel)
+            page.locator('#store-add').click()
+            page.locator('.store-entry [name=date]').first.fill(day)
+            page.locator('.store-entry [name=amount]').first.fill(count)
+            confirm(page)
+            assert page.locator('#content').evaluate('el=>el.scrollWidth<=el.clientWidth')
+
+        page.locator('#store-day').fill('2026-02-03')
+        expect(cell('问界','渠道甲').locator('.store-count')).to_have_text('11')
+        expect(cell('智界','渠道甲').locator('.store-count')).to_have_text('20')
+        expect(cell('问界','渠道乙').locator('.store-count')).to_have_text('31')
+        page.locator('#save').click()
+        ready(page)
+        changes = CampaignStore(store.root).get()['channelStoreChanges']
+        assert changes == {'2026-02-02':{'问界':{'渠道甲':11}},
+                           '2026-02-04':{'智界':{'渠道甲':21}},
+                           '2026-02-03':{'问界':{'渠道乙':31}}}
+        page.close()
+
+
 if __name__ == '__main__':
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel='msedge')
         check(browser)
+        check_channel_stores(browser)
         check_stage_matrix(browser)
         check_release_order(browser)
         check_legacy_daily_stage_identity(browser)

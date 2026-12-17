@@ -8,8 +8,12 @@ TITLE = '渠道门店数'
 BRANDS = ('问界', '智界', '享界', '尊界', '尚界')
 KEY = 'channelStores'
 PERIODS = 'channelStorePeriods'
+CHANGES = 'channelStoreChanges'
+INHERIT = '沿用上期'
+UNKNOWN = '未配置'
 DATE_COLUMN = '生效日期'
 INITIAL = '初始'
+COLUMNS = ('品牌', '渠道', DATE_COLUMN, '门店数')
 
 
 def legacy_counts(root):
@@ -54,81 +58,121 @@ def effective_date(value):
     raise ValueError('渠道门店数的生效日期须为有效的 YYYY-MM-DD 日期')
 
 
-def period(data, start):
+def _assign(matrix, subject, channel, value):
+    if value is not None:
+        matrix.setdefault(subject, {})[channel] = value
+    elif subject in matrix:
+        matrix[subject].pop(channel, None)
+        if not matrix[subject]:
+            del matrix[subject]
+
+
+def _entries(matrix):
+    for subject, channels in matrix.items():
+        for channel, value in channels.items():
+            yield subject, channel, value
+
+
+def unpack(data):
+    """Old full matrices carried unrelated cells forward. Only transitions start a new period."""
+    snapshots = data.pop(PERIODS, {})
+    if snapshots and CHANGES not in data:
+        prior = data.get(KEY, {})
+        for start, stores in sorted(snapshots.items()):
+            for subject in dict.fromkeys([*stores, *prior]):
+                left, right = prior.get(subject, {}), stores.get(subject, {})
+                for channel in dict.fromkeys([*right, *left]):
+                    if left.get(channel) != right.get(channel):
+                        data.setdefault(CHANGES, {}).setdefault(start, {}).setdefault(subject, {})[channel] = right.get(channel)
+            prior = stores
+    return data
+
+
+def project(data):
+    """Publish the full snapshots expected by existing reports, retaining explicit same-value dates."""
+    if not data.get(CHANGES):
+        return
+    stores = deepcopy(data[KEY])
+    snapshots = {}
+    for start, changes in sorted(data[CHANGES].items()):
+        for subject, channel, value in _entries(changes):
+            _assign(stores, subject, channel, value)
+        snapshots[start] = deepcopy(stores)
+    data[PERIODS] = snapshots
+
+
+def record(data, start, subject, channel):
     if not start:
-        return data.get(KEY, {})
-    return data.get(PERIODS, {}).get(start)
-
-
-def preceding(data, start):
-    earlier = max((day for day in data.get(PERIODS, {}) if day < start), default='')
-    return period(data, earlier)
+        return data.get(KEY, {}).get(subject, {}).get(channel)
+    return data.get(CHANGES, {}).get(start, {}).get(subject, {}).get(channel, INHERIT)
 
 
 def edit_counts(data, edit):
     if KEY not in data:
         raise ValueError('尚未收到渠道门店数，请先启动新版订单分析并刷新页面')
     action = edit.get('action')
-    if action in ('addPeriod', 'removePeriod'):
-        start = effective_date(edit['value'])
-        if action == 'addPeriod':
-            if period(data, start) is not None:
-                raise ValueError(f'渠道门店数已有 {start} 生效的配置')
-            data.setdefault(PERIODS, {})[start] = deepcopy(preceding(data, start))
-        else:
-            if period(data, start) is None:
-                raise ValueError('该期渠道门店数不存在')
-            del data[PERIODS][start]
-            if not data[PERIODS]:
-                del data[PERIODS]
-        return
-    if action is not None:
-        raise ValueError('未知的渠道门店数操作')
+    if action not in (None, 'removePeriod') or (action and 'effectiveFrom' not in edit):
+        raise ValueError('请刷新页面后按品牌和渠道维护生效日期')
+    subject, channel = name(edit.get('subject')), name(edit.get('channel'))
     start = edit.get('effectiveFrom', '')
-    stores = period(data, effective_date(start) if start != '' else '')
-    if stores is None:
-        raise ValueError('该期渠道门店数不存在')
-    subject = name(edit.get('subject'))
-    channel = name(edit.get('channel'))
-    if subject not in BRANDS and subject not in stores and subject not in data[KEY]:
+    if subject not in BRANDS and subject not in data[KEY] and not any(
+            subject in changes for changes in data.get(CHANGES, {}).values()):
         raise ValueError('渠道门店数的品牌无效')
     value = edit['value']
-    if value is None:
-        if subject in stores:
-            stores[subject].pop(channel, None)
-            if not stores[subject]:
-                del stores[subject]
-    else:
-        stores.setdefault(subject, {})[channel] = count(value)
+    if value is not None:
+        count(value)
+    if start == '':
+        if action:
+            raise ValueError('初始配置不能移除生效期')
+        _assign(data[KEY], subject, channel, value)
+        return
+    effective_date(start)
+    if not action:
+        # An explicit null means unconfigured from this date. An absent key inherits.
+        data.setdefault(CHANGES, {}).setdefault(start, {}).setdefault(subject, {})[channel] = value
+        return
+    if value is not None or record(data, start, subject, channel) == INHERIT:
+        raise ValueError('该品牌和渠道的生效记录不存在')
+    changes = data[CHANGES][start]
+    _assign(changes, subject, channel, None)
+    if not changes:
+        del data[CHANGES][start]
+    if not data[CHANGES]:
+        del data[CHANGES]
+
+
+def schedules(data):
+    result = {}
+    for start, matrix in [('', data.get(KEY, {})), *sorted(data.get(CHANGES, {}).items())]:
+        for subject, channel, value in _entries(matrix):
+            result.setdefault((subject, channel), {})[start] = value
+    return result
 
 
 def differences(before, after):
-    dates = sorted(set(before.get(PERIODS, {})) | set(after.get(PERIODS, {})))
-    for start in ['', *dates]:
-        left, right = period(before, start), period(after, start)
-        if left is None:
-            yield [TITLE, start, '新增', '生效日期', None, start]
-            left = preceding(after, start)
-        elif right is None:
-            yield [TITLE, start, '移除', '生效日期', start, None]
-            right = preceding(after, start)
-        for subject in dict.fromkeys([*right, *left]):
-            label = subject if not dates else f'{start or INITIAL} · {subject}'
-            a, b = left.get(subject, {}), right.get(subject, {})
-            for field in dict.fromkeys([*b, *a]):
-                if a.get(field) != b.get(field):
-                    yield [TITLE, label, '修改', field, a.get(field), b.get(field)]
+    old, new = schedules(before), schedules(after)
+    for subject, channel in dict.fromkeys([*new, *old]):
+        a = old.get((subject, channel), {})
+        b = new.get((subject, channel), {})
+        left = right = None
+        for start in sorted(a.keys() | b.keys()):
+            left, right = a.get(start, left), b.get(start, right)
+            if a.get(start, INHERIT) == b.get(start, INHERIT):
+                continue
+            action = '修改'
+            if start and start not in a:
+                action = '新增'
+            elif start and start not in b:
+                action = '移除'
+            label = f'{start} · {subject}' if start else subject
+            yield [TITLE, label, action, channel, left, right]
 
 
 def matrix(data):
-    periods = {**data.get(PERIODS, {}), '': data.get(KEY, {})}
-    subjects = list(dict.fromkeys([*BRANDS, *(key for values in periods.values() for key in values)]))
-    yield [DATE_COLUMN, '渠道', *subjects]
-    for start in sorted(periods, reverse=True):
-        stores = periods[start]
-        channels = dict.fromkeys(key for s in subjects for key in stores.get(s, {}))
-        for channel in channels:
-            yield [start or INITIAL, channel, *(stores.get(s, {}).get(channel) for s in subjects)]
+    yield list(COLUMNS)
+    for (subject, channel), changes in schedules(data).items():
+        for start, value in reversed(changes.items()):
+            yield [subject, channel, start or INITIAL, UNKNOWN if value is None else value]
 
 
 def _excel_date(value, required):
@@ -144,55 +188,73 @@ def _excel_date(value, required):
     return effective_date(value)
 
 
+def _excel_count(value):
+    if value == UNKNOWN:
+        return None
+    if isinstance(value, str) and re.fullmatch(r'[0-9]{1,16}', value.strip()):
+        value = int(value)
+    if type(value) is float and value.is_integer():
+        value = int(value)
+    return count(value)
+
+
 def import_edits(base, rows):
     head = next(rows, [])
-    dated = head[:1] == [DATE_COLUMN]
-    offset = 1 if dated else 0
-    if head[offset:offset+1] != ['渠道'] or len(head) <= offset+1:
-        raise ValueError('渠道门店数需要生效日期、渠道和品牌列')
+    single = tuple(head) == COLUMNS
+    offset = int(head[:1] == [DATE_COLUMN])
     subjects = head[offset+1:]
-    if len(set(head)) != len(head) or any(s not in BRANDS and s not in base.get(KEY, {}) for s in subjects):
-        raise ValueError('渠道门店数表头含重复或未知品牌')
-    seen, groups = set(), {}
+    schedules_before = schedules(base)
+    allowed = set(BRANDS).union(subject for subject, _ in schedules_before)
+    if not single:
+        if head[offset:offset+1] != ['渠道'] or not subjects:
+            raise ValueError('渠道门店数需要品牌、渠道、生效日期和门店数四列')
+        if len(set(head)) != len(head) or any(s not in allowed for s in subjects):
+            raise ValueError('渠道门店数表头含重复或未知品牌')
+
+    incoming = {}
     for i, row in enumerate(rows, 2):
         if not any(v not in (None, '') for v in row):
             continue
-        if len(row) > len(head) or len(row) <= offset:
-            raise ValueError(f'渠道门店数第 {i} 行列数不正确')
+        if len(row) > len(head):
+            raise ValueError(f'渠道门店数第 {i} 行有未命名的列')
+        row = list(row) + [None] * (len(head) - len(row))
         try:
-            start = _excel_date(row[0] if dated else None, dated or bool(base.get(PERIODS)))
-        except ValueError:
-            raise ValueError(f'渠道门店数第 {i} 行请填写生效日期或「{INITIAL}」') from None
-        channel = name(row[offset])
-        if (start, channel) in seen:
-            raise ValueError(f'渠道门店数第 {i} 行同一期渠道重复：{channel}')
-        seen.add((start, channel))
-        for subject, value in zip(subjects, row[offset+1:]):
-            if value is None or (isinstance(value, str) and not value.strip()):
-                continue
-            if isinstance(value, str) and re.fullmatch(r'[0-9]{1,16}', value.strip()):
-                value = int(value)
-            if type(value) is float and value.is_integer():
-                value = int(value)
-            try:
-                count(value)
-            except ValueError as exc:
-                raise ValueError(f'渠道门店数第 {i} 行 {subject}：{exc}') from exc
-            groups.setdefault(start, []).append((subject, channel, value))
+            if single:
+                subject, channel, day, value = row
+                cells = [(subject, value)]
+            else:
+                channel, day = row[offset], row[0] if offset else None
+                cells = zip(subjects, row[offset+1:])
+            for subject, value in cells:
+                if value is None or (isinstance(value, str) and not value.strip()):
+                    continue
+                if subject not in allowed:
+                    raise ValueError('请核对品牌')
+                pair = subject, name(channel)
+                start = _excel_date(day, single or offset or bool(schedules_before.get(pair, {}).keys() - {''}))
+                group = incoming.setdefault(pair, {})
+                if start in group:
+                    raise ValueError(f'{subject} · {channel} 的生效日期重复')
+                group[start] = _excel_count(value)
+        except ValueError as exc:
+            raise ValueError(f'渠道门店数第 {i} 行：{exc}') from exc
 
-    # Process chronologically so a new period inherits the preceding imported values.
-    work = deepcopy({k: base[k] for k in (KEY, PERIODS) if k in base})
-    for start in sorted(groups):
-        if period(work, start) is None:
-            create = dict(sheet=TITLE, action='addPeriod', value=start)
-            edit_counts(work, create)
-            yield create
-        for subject, channel, value in groups[start]:
-            if period(work, start).get(subject, {}).get(channel) == value:
-                continue
-            change = dict(sheet=TITLE, subject=subject, channel=channel, value=value)
-            if start:
-                change['effectiveFrom'] = start
-                change['previous'] = period(work, start).get(subject, {}).get(channel)
-            edit_counts(work, change)
-            yield change
+    for (subject, channel), values in incoming.items():
+        previous = schedules_before.get((subject, channel), {})
+        inherited = None
+        for day in sorted(previous.keys() | values.keys()):
+            prior = previous.get(day, inherited)
+            if day in values:
+                value = values[day]
+                # The old wide export duplicated every unchanged count on every date.
+                duplicate = not single and day not in previous and prior == value
+                if not duplicate and value != previous.get(day, INHERIT if day else None):
+                    change = dict(sheet=TITLE, subject=subject, channel=channel, value=value)
+                    if day:
+                        change['effectiveFrom'] = day
+                    if prior is not None:
+                        change['previous'] = prior
+                    yield change
+                inherited = value
+            else:
+                inherited = prior

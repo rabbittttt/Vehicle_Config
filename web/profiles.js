@@ -1087,10 +1087,8 @@ const scheduleExcel = (() => {
     if (rows.length) groups.push(`<dt>车型与日程</dt><dd>${rows.length} 处更改</dd>`);
     const counts=result.edits.filter(edit=>edit.sheet===viewLabels.channelStores);
     if (counts.length) groups.push(`<dt>渠道门店数</dt><dd>${counts.length} 处更改</dd>`);
-    for (const {action,subject,channel,value,effectiveFrom,previous} of counts) {
-      if (action==='addPeriod') rows.push(['新增生效期','',value]);
-      else rows.push([[effectiveFrom || '初始',subject,channel].join(' · '),
-        (effectiveFrom ? previous : campaignEditor.storeValue(subject,channel,'')) ?? '',value]);
+    for (const {subject,channel,value,effectiveFrom,previous} of counts) {
+      rows.push([[subject,channel,effectiveFrom || '初始'].join(' · '),previous ?? '未配置',value ?? '未配置']);
     }
     if (choices.length) {
       groups.push('<dt>权益车型匹配</dt><dd>'+choices.length+' 款车型</dd>');

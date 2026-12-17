@@ -784,29 +784,50 @@ footer #error-notice {
 [data-save-conflict] strong { display:block; color:var(--text); font-weight:500; white-space:pre-wrap; }
 .schedule-list :is(th,td) { padding-inline:clamp(8px,1.1vw,18px); }
 .schedule-list .operation { min-width:0; }
-#actions .store-period select { width:auto; max-width:min(280px,68vw); }
-#actions [data-campaign-action=remove-period] { color:var(--red); }
+#actions .store-period input { width:auto; min-width:0; }
+.channel-stores :is(th,td) { padding-block:6px; }
+.channel-stores :is(th,td):not(:first-child) { text-align:center; font-variant-numeric:tabular-nums; }
+.channel-stores td:not(:first-child) { padding-inline:4px; }
+.channel-stores .store-value { width:100%; border-radius:8px; font-weight:500; min-height:38px; }
+.channel-stores .store-value small { font-weight:400; line-height:1.4; }
+.channel-stores .unconfigured { color:var(--muted); }
+.channel-stores .store-next { color:var(--accent-text); }
+#dialog:has(.store-editor) { width:min(540px,calc(100% - 24px)); }
+.store-editor .form { margin-bottom:12px; }
+.store-entry { display:grid; grid-template-columns:minmax(136px,1.4fr) minmax(64px,1fr) 82px; gap:12px; align-items:center; padding:8px 0; }
+.store-entry input { min-width:0; width:100%; }
+.store-fields { color:var(--muted); font-size:var(--type-note); }
+.store-entry .link { justify-self:end; white-space:nowrap; font-size:var(--type-table); }
+.store-entry [data-remove-period] { color:var(--red); }
+.store-entry.removed input { text-decoration:line-through; opacity:.6; }
+.store-entry.removed button { color:var(--accent-text); }
+.store-entries .store-entry { border-top:1px solid var(--border); }
 @media (max-width:1000px) {
   .view-toolbar:has(.store-period) { flex-wrap:wrap; }
   .view-toolbar:has(.store-period) .view-tabs { flex-basis:100%; }
-  #actions:has(.store-period) { width:100%; justify-content:flex-end; gap:6px; }
+  #actions:has(.store-period) { width:100%; gap:6px; }
   .store-period { margin-inline-end:auto; }
 }
-@media (max-width:560px) {
-  .store-period { width:100%; }
-  #actions .store-period select { flex:1; min-width:0; max-width:none; }
-}
-.channel-stores :is(th,td) { padding-block:8px; }
-.channel-stores :is(th,td):not(:first-child) { text-align:center; font-variant-numeric:tabular-nums; }
-.channel-stores .operation { min-width:0; width:6rem; }
-.channel-stores .unconfigured { color:var(--muted); }
 @media (max-width:760px) {
   .channel-stores thead { display:none; }
-  .channel-stores tbody tr { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; padding:4px 12px 10px; border-bottom:1px solid var(--border); }
+  .channel-stores tbody tr { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:2px; padding:6px 12px 10px; border-bottom:1px solid var(--border); }
+  .channel-stores tbody tr:has(td:nth-child(2):last-child) { grid-template-columns:1fr 1fr; align-items:center; }
+  .channel-stores tbody tr:has(td:nth-child(2):last-child) .identity-name { grid-column:1; }
+  .channel-stores .store-next time { display:block; }
+  .channel-stores .store-value { display:flex; flex-direction:column; align-items:center; justify-content:flex-start; }
+  .channel-stores .store-year { display:block; }
+  .channel-stores .store-year.same-year { display:none; }
+  .channel-stores .store-value small { white-space:normal; font-size:11px; }
   .channel-stores table.campaign-table tbody tr td { min-width:0; border:0; width:auto; padding:4px 0; }
-  .channel-stores .identity-name { grid-column:1 / -2; }
-  .channel-stores .operation { grid-area:1 / -2; justify-self:end; }
-  .channel-stores [data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:12px; margin-bottom:3px; }
+  .channel-stores .identity-name { grid-column:1 / -1; font-weight:600; }
+  .channel-stores [data-label]::before { content:attr(data-label); display:block; color:var(--muted); font-size:12px; }
+  .channel-stores .store-value { min-height:44px; padding:6px 0 2px; }
+  .store-entry { grid-template-columns:minmax(0,1.6fr) minmax(58px,1fr) 44px; gap:6px; }
+  .store-entry input { padding-inline:4px; }
+  .store-fields .link { grid-row:1; grid-column:1 / -1; }
+}
+@media (max-width:380px) {
+  .store-period:has(+ [data-campaign-action=store-today]) span { display:none; }
 }
 .schedule-list .identity-name { font-weight:600; }
 .vehicle-specs { display:grid; gap:2px; margin:0; }

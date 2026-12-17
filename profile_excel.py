@@ -143,7 +143,7 @@ def append_channel_stores(book, schedule):
     for cell in ws[1]:
         style_header(cell)
         ws.column_dimensions[cell.column_letter].width = 30 if cell.column == 2 else 16
-    ws.freeze_panes = 'C2'
+    ws.freeze_panes = 'D2'
 
 
 def channel_rows(book, cached, batch):

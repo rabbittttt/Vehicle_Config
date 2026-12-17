@@ -64,6 +64,7 @@ def _preorder_date_rows(sheet):
 def _report_payload(editor_payload):
     """Existing report readers accept only ISO dates or null in date columns."""
     data = json.loads(editor_payload)
+    channel_stores.project(data)
     for sheet in data['sheets']:
         marked = []
         for number, row, columns in _preorder_date_rows(sheet):
@@ -466,7 +467,7 @@ class CampaignStore:
         return row
 
     def _editor_data(self, payload):
-        data = decode_workbook(payload)
+        data = channel_stores.unpack(decode_workbook(payload))
         # Old editions predate channel counts. Never re-seed a web edition, even if empty.
         if channel_stores.KEY not in data:
             legacy = channel_stores.legacy_counts(self.root.parent)
@@ -585,7 +586,7 @@ class CampaignStore:
             raise ValueError('缺少有效的草稿版本')
         if revision==row['revision'] and view_token is None:
             return current if current is not None else backfill_totals(self._draft(row))
-        return recalled_base(db,revision,view_token,base_sheets,_normalize_stored_sheets)
+        return channel_stores.unpack(recalled_base(db,revision,view_token,base_sheets,_normalize_stored_sheets))
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
         with self._write() as db:

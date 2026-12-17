@@ -30,7 +30,7 @@ const campaignEditor = (() => {
   const hasPendingProjection = () => Boolean(saved?.projectionPending);
   const sheet = name => current?.sheets.find(item => item.name === name);
   const reportingSheets = () => current.sheets.filter(info=>Object.values(reportMetrics).includes(info.name));
-  const snapshot = ({sheets,channelStores,channelStorePeriods}) => ({sheets,channelStores,channelStorePeriods});
+  const snapshot = ({sheets,channelStores,channelStoreChanges}) => ({sheets,channelStores,channelStoreChanges});
   async function draftRequest(path,changes,extra={},request=api) {
     const body={revision:saved.revision,viewToken:saved.viewToken,merge:true,edits:changes,...extra};
     try {
@@ -58,7 +58,6 @@ const campaignEditor = (() => {
     redo = [];
     edits = next;
     current = result;
-    focusStoreEdits(changes);
     renderKeepingScroll();
   }
   async function stepLocal(back) {
@@ -68,9 +67,7 @@ const campaignEditor = (() => {
     const result = next.length ? await draftRequest('campaign/preview',next) : saved;
     if (back) { redo.push({changes:edits.slice(entry.offset),group:entry.group}); undo.pop(); }
     else { undo.push({offset:edits.length,group:entry.group}); redo.pop(); }
-    const changed=back?edits.slice(entry.offset):entry.changes;
     edits = next; current = result;
-    focusStoreEdits(changed);
     renderKeepingScroll();
   }
   function conflictValue(value) {
@@ -137,6 +134,7 @@ const campaignEditor = (() => {
     const format=publicationFormatter(before,after,section===summaryName && /率|占比/.test(field));
     const context=section===summaryName ? item : `${section} · ${item}`;
     if (section!==storeName && field==='表头') return [context,'调整表头'];
+    if (section===storeName && action!=='修改') return [context,`${action}生效记录 · ${title} ${format(before)} → ${format(after)}`];
     if (field==='代际名' && action!=='修改') return [context,action+(section===summaryName?'车型阶段':'进度记录')];
     return [context,`${title} ${format(before)} → ${format(after)}`];
   }
@@ -150,7 +148,7 @@ const campaignEditor = (() => {
   function renderPublicationSheet(section,change) {
     const {name,added,updated,removed,details}=change;
     const counts=[['新增',added],['修改',updated],['移出',removed]].filter(([,n])=>n)
-      .map(([label,n])=>label+' '+n+(name===storeName?(label==='修改'?' 项':' 期'):' 行')).join('、');
+      .map(([label,n])=>label+' '+n+(name===storeName?' 条':' 行')).join('、');
     const title=`<div class="publish-sheet-title"><strong>${esc(name)}</strong><span>${esc(counts)}</span></div>`;
     if (!details?.length) {
       section.innerHTML=title+`<p>${esc(change.fields.map(fieldLabel).join('、') || '表结构或计算设置有变更')}</p>`;
@@ -165,7 +163,7 @@ const campaignEditor = (() => {
     const filters=`<div class="publish-filters"><input type="search" aria-label="${esc(name)}${hint}" placeholder="${hint}">
       <select aria-label="${esc(name)}变更类型"><option value="">全部类型（${details.length}）</option>${[...kinds].map(([k,n])=>option(k,k+'（'+n+'）')).join('')}</select></div>`;
     section.innerHTML=`<div class="publish-sheet-bar"><div>${title}${breakdown}</div>${filters}</div>
-      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr>${name===storeName?'<th>生效期 / 品牌</th><th>渠道 / 字段</th>':'<th>车型与阶段</th><th>字段</th>'}<th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
+      <div class="scroll"><table aria-label="${esc(name)}发布明细"><thead><tr>${name===storeName?'<th>生效日期 / 品牌</th><th>渠道</th>':'<th>车型与阶段</th><th>字段</th>'}<th>已发布</th><th>待发布</th><th>变更类型</th></tr></thead><tbody></tbody></table></div>
       <div class="pagination"></div>`;
     const search=section.querySelector('input'), kind=section.querySelector('select');
     const nav=section.querySelector('.pagination'), size=25;
@@ -344,109 +342,141 @@ const campaignEditor = (() => {
     const detail = [used(period) ? '发布：'+period : '', used(days) ? days+' 天' : ''].filter(Boolean).join(' · ');
     return dates && detail ? `${esc(dates)}<small>${esc(detail)}</small>` : esc(dates || detail || '—');
   }
-  let storeStart;
-  const storeDates = () => Object.keys(current?.channelStorePeriods || {}).sort();
   const storeToday = () => {
     const now=new Date();
     return new Date(now.getTime()-now.getTimezoneOffset()*60000).toISOString().slice(0,10);
   };
-  const effectiveStart = day => storeDates().filter(start=>start<=day).at(-1) || '';
-  const storeMatrix = (start=storeStart) => start ? current.channelStorePeriods?.[start] : current.channelStores;
-  const storeSubjects = () => [...new Set([...vehicleBrands,...Object.keys(storeMatrix())])].filter(matchesBrand);
-  const storeValue = (subject,channel,start) => {
-    const values=storeMatrix(start)?.[subject];
-    return values && Object.hasOwn(values,channel) ? values[channel] : null;
-  };
-  const channels = () => [...new Set(Object.values(storeMatrix()).flatMap(Object.keys))];
+  let storeDay=storeToday();
 
-  function storeRange(start) {
-    const next=storeDates().find(day=>day>start);
-    if (!next) return start ? start+' 起' : '初始 · 全部日期';
-    return (start || '初始')+' 至 '+offsetDate(next,-1);
-  }
-
-  function focusStoreEdits(changes) {
-    const last=changes.filter(edit=>edit.sheet===storeName).at(-1);
-    if (last) storeStart=last.action ? effectiveStart(last.value) : last.effectiveFrom || '';
-  }
-
-  function storeActions() {
-    const dates=storeDates(), active=effectiveStart(storeToday());
-    if (storeStart===undefined || !storeMatrix()) storeStart=active;
-    const options=['',...dates].reverse().map(start=>option(start,
-      (dates.length && active===start?'当前 · ':'')+storeRange(start),storeStart)).join('');
-    $('#actions').innerHTML=`<label class="profile-date store-period">生效期<select id="store-period" ${dates.length?'':'disabled'}>${options}</select></label>`+
-      (readonly?'':action('add-period','新增一期')+action('add-channel','新增渠道')+
-        (storeStart?action('remove-period','移除此期','class="link"'):''));
-    $('#store-period').onchange=e=>{
-      storeStart=e.target.value;
-      page=1;
-      renderKeepingScroll();
-      $('#store-period').focus({preventScroll:true});
+  // Each cell owns its timeline. A change elsewhere never starts a new period here.
+  function storeSchedules() {
+    const rows=new Map();
+    const add=(start,matrix)=>{
+      for (const [subject,counts] of Object.entries(matrix)) {
+        for (const [name,value] of Object.entries(counts)) {
+          if (!rows.has(name)) rows.set(name,new Map());
+          const row=rows.get(name);
+          if (!row.has(subject)) row.set(subject,new Map());
+          row.get(subject).set(start,value);
+        }
+      }
     };
+    add('',current.channelStores);
+    for (const day of Object.keys(current.channelStoreChanges || {}).sort()) {
+      add(day,current.channelStoreChanges[day]);
+    }
+    return rows;
   }
 
-  function addStorePeriod() {
-    const today=storeToday();
-    modal('新增一期',`<form class="form campaign-form">
-      <label>生效日期<input type="date" name="start" value="${storeDates().includes(today)?'':today}" required></label>
-      <label>复制自<output id="store-origin"></output></label></form>`,values=>{
-      const start=values.get('start');
-      if (storeDates().includes(start)) throw Error('该生效日期已存在');
-      return apply([{sheet:storeName,action:'addPeriod',value:start}]);
-    },'新增');
-    const input=$('#dialog input[name=start]');
-    input.oninput=()=>{
-      const date=input.value;
-      $('#store-origin').textContent=!date?'—':storeDates().includes(date)?'该生效日期已存在':effectiveStart(date) || '初始';
+  function storeCell(subject,channel,periods) {
+    const days=[...periods.keys()];
+    const start=days.filter(day=>day<=storeDay).at(-1);
+    const next=days.find(day=>day>storeDay);
+    const n=periods.get(start);
+    const formatDay=day=>{
+      const year=day.slice(0,4);
+      const sameYear=year===storeDay.slice(0,4);
+      return `<time datetime="${esc(day)}"><span class="store-year${sameYear?' same-year':''}">${esc(year)}-</span>${esc(day.slice(5))}</time>`;
     };
-    input.oninput();
-    bindSubmit();
-  }
-
-  function removeStorePeriod() {
-    const start=storeStart;
-    const previous=storeDates().filter(day=>day<start).at(-1);
-    modal('移除此期',`<p>${esc(storeRange(start))} 的门店数将改用 ${esc(previous || '初始')} 的配置。</p>`,
-      ()=>apply([{sheet:storeName,action:'removePeriod',value:start}]),'确认移除',{danger:true});
+    const date=start?`<small>${formatDay(start)} 起</small>`:'';
+    const future=next?`<small class="store-next">下期 ${formatDay(next)}</small>`:'';
+    const text=`<span class="store-count">${esc(displayValue(n))}</span>${date}${future}`;
+    const title=[subject,channel,start || '初始',n==null?'未配置':n+' 家',next && '下期 '+next].filter(Boolean).join(' · ');
+    const attrs=`class="link store-value${n==null?' unconfigured':''}" data-subject="${esc(subject)}" data-channel="${esc(channel)}" aria-label="${esc(title)}"`;
+    return `<td data-label="${esc(subject)}" title="${esc(title)}">${action('store-cell',text,attrs)}</td>`;
   }
 
   function renderChannelStores(query) {
-    const available=Boolean(current.channelStores);
-    if (available) storeActions();
-    else $('#actions').replaceChildren();
-    const subjects=available ? storeSubjects() : [];
-    const names=available ? channels().filter(name=>matched([name,...subjects],query)) : [];
-    const body=pageRows(names).map(name=>{
-      const values=subjects.map(subject=>{
-        const n=storeValue(subject,name);
-        return `<td data-label="${esc(subject)}"${n===null?' class="unconfigured"':''}>${displayValue(n)}</td>`;
-      }).join('');
-      const edit=readonly?'':`<td class="operation">${action('edit-channel','编辑',`class="link" data-channel="${esc(name)}" aria-label="编辑${esc(name)}"`)}</td>`;
-      return `<tr><td class="identity-name">${esc(name)}</td>${values}${edit}</tr>`;
+    if (!current.channelStores) {
+      $('#actions').replaceChildren();
+      pageRows([]);
+      $('#content').innerHTML=empty('尚未收到订单分析的渠道门店数');
+      return;
+    }
+    $('#actions').innerHTML=`<label class="profile-date store-period"><span>查看日期</span><input id="store-day" aria-label="查看日期" type="date" value="${esc(storeDay)}"></label>`+
+      (storeDay===storeToday()?'':action('store-today','今天'))+(readonly?'':action('add-channel','新增渠道'));
+    $('#store-day').onchange=e=>{
+      storeDay=e.target.value || storeToday();
+      renderKeepingScroll();
+    };
+    const schedules=storeSchedules();
+    const all=new Set(vehicleBrands);
+    for (const row of schedules.values()) for (const name of row.keys()) all.add(name);
+    const subjects=[...all].filter(matchesBrand);
+    const names=[...schedules.keys()].filter(name=>matched([name,...subjects],query));
+    const body=pageRows(names).map(channel=>{
+      const values=subjects.map(subject=>storeCell(subject,channel,schedules.get(channel).get(subject) || new Map())).join('');
+      return `<tr><td class="identity-name">${esc(channel)}</td>${values}</tr>`;
     }).join('');
-    const headers=['渠道',...subjects,...(readonly?[]:['操作'])];
-    $('#content').innerHTML = body ? `<div class="channel-stores">${table(headers,body)}</div>`
-      : !available ? empty('尚未收到订单分析的渠道门店数') : empty(query?'没有匹配的渠道':'暂无渠道',Boolean(query));
+    $('#content').innerHTML=body?`<div class="channel-stores">${table(['渠道',...subjects],body)}</div>`
+      :empty(query?'没有匹配的渠道':'暂无渠道',Boolean(query));
   }
 
-  function editChannel(channel) {
-    const subjects=storeSubjects();
-    const nameField=channel?'':'<label class="wide">渠道<input name="channel" required maxlength="120"></label>';
-    const inputs=subjects.map((subject,i)=>`<label>${esc(subject)}<input name="c${i}" type="number" inputmode="numeric" min="0" step="1" max="${Number.MAX_SAFE_INTEGER}" placeholder="未配置" value="${storeValue(subject,channel)??''}"></label>`).join('');
-    modal((channel || '新增渠道')+' · '+storeRange(storeStart),`<form class="form campaign-form">${nameField}${inputs}</form>`,async values=>{
-      const name=channel || values.get('channel').trim();
+  function editStoreCell(subject,channel) {
+    const schedules=storeSchedules();
+    const existing=schedules.get(channel)?.get(subject) || new Map();
+    const add=channel===undefined;
+    const identity=add?`<div class="form">
+      <label>品牌<select name="subject">${vehicleBrands.map(b=>option(b,b,brand)).join('')}</select></label>
+      <label>渠道<input name="channel" maxlength="120" required></label></div>`:'';
+    const periodRow=(day,value,fresh=false)=>{
+      const date=day==='' && !fresh?'<span>初始</span>':
+        `<input type="date" name="date" aria-label="生效日期" value="${esc(day)}" ${readonly?'disabled':'required'}>`;
+      const remove=!readonly && (day || fresh)?`<button type="button" class="link" data-remove-period>${fresh?'取消':'移除'}</button>`:'';
+      return `<div class="store-entry" ${fresh?'data-fresh':''}>${date}
+        <input type="number" name="amount" inputmode="numeric" min="0" step="1" max="${Number.MAX_SAFE_INTEGER}"
+          placeholder="未配置" aria-label="门店数" value="${value??''}" ${readonly?'disabled':fresh?'required':''}>${remove}</div>`;
+    };
+    const periods=[...existing].filter(([day])=>day).reverse().map(([day,n])=>periodRow(day,n)).join('');
+    const initialRow=!existing.size && !readonly?periodRow(storeDay,null,true):'';
+    const plus=readonly?'':'<button type="button" id="store-add" class="link">＋ 新增一期</button>';
+    const html=`<form class="store-editor">${identity}
+      <div class="store-entry store-fields"><span>生效日期</span><span>门店数</span>${plus}</div>
+      <div class="store-entries">${initialRow}${periods}${periodRow('',existing.get(''))}</div></form>`;
+    modal(add?'新增渠道':subject+' · '+channel,html,readonly?null:async values=>{
+      const name=add?values.get('channel').trim():channel;
+      const brandName=add?values.get('subject'):subject;
       if (!name) throw Error('请填写渠道名称');
-      if (!channel && channels().includes(name)) throw Error('该渠道已存在');
-      const changes=[];
-      subjects.forEach((subject,i)=>{
-        const text=values.get('c'+i);
-        const value=text===''?null:Number(text);
-        if (value!==storeValue(subject,name)) changes.push({sheet:storeName,subject,channel:name,value,effectiveFrom:storeStart});
-      });
-      if (!channel && !changes.length) throw Error('请填写至少一个品牌的门店数');
-      await apply(changes);
+      if (add && schedules.has(name)) throw Error('渠道已存在，请在对应品牌下编辑');
+      const updated=new Map();
+      for (const row of $('#dialog-body').querySelectorAll('.store-entries .store-entry:not(.removed)')) {
+        const day=row.querySelector('[name=date]')?.value || '';
+        const raw=row.querySelector('[name=amount]').value;
+        if (row.hasAttribute('data-fresh') && raw==='') continue;
+        if (updated.has(day)) throw Error('生效日期重复：'+day);
+        if (day || raw!=='') updated.set(day,raw===''?null:Number(raw));
+      }
+      if (add && !updated.size) throw Error('请填写门店数');
+      const edits=[];
+      for (const effectiveFrom of new Set([...existing.keys(),...updated.keys()])) {
+        if (existing.get(effectiveFrom)===updated.get(effectiveFrom)) continue;
+        const edit={sheet:storeName,subject:brandName,channel:name,effectiveFrom,value:updated.get(effectiveFrom)??null};
+        if (effectiveFrom && !updated.has(effectiveFrom)) edit.action='removePeriod';
+        edits.push(edit);
+      }
+      await apply(edits);
     },'应用');
+    if (readonly) return;
+    const entries=$('#dialog-body .store-entries');
+    if (initialRow) {
+      const suggested=entries.querySelector('[name=amount]');
+      const initial=entries.lastElementChild.querySelector('[name=amount]');
+      initial.oninput=()=>{suggested.required=initial.value==='';};
+    }
+    $('#store-add').onclick=()=>{
+      const used=[...entries.querySelectorAll('[name=date]:enabled')].some(input=>input.value===storeDay);
+      entries.insertAdjacentHTML('afterbegin',periodRow(used?'':storeDay,null,true));
+      entries.querySelector(used?'[name=date]':'[name=amount]').focus();
+    };
+    entries.onclick=e=>{
+      const button=e.target.closest('[data-remove-period]');
+      if (!button) return;
+      const row=button.parentElement;
+      if (row.hasAttribute('data-fresh')) return row.remove();
+      const removed=row.classList.toggle('removed');
+      for (const control of row.querySelectorAll('input')) control.disabled=removed;
+      button.textContent=removed?'撤销':'移除';
+    };
     bindSubmit();
   }
 
@@ -1291,10 +1321,10 @@ const campaignEditor = (() => {
       if(kind==='stage')return rowForm(s,row,scheduleColumns,subject+' · 车型与日程',scheduleGroups);
       return reviewTotals(s,row,subject);
     }
+    if(kind==='store-today') {storeDay=storeToday();return renderKeepingScroll();}
+    if(kind==='store-cell')return editStoreCell(target.subject,target.channel);
     if(readonly)return;
-    if(kind==='add-period')return addStorePeriod();
-    if(kind==='remove-period')return removeStorePeriod();
-    if(kind==='add-channel'||kind==='edit-channel')return editChannel(target.channel);
+    if(kind==='add-channel')return editStoreCell();
     if(kind==='delete-model') {
       const name=sheet(summaryName).rows[row-1][0];
       return run(async()=>{
@@ -1372,7 +1402,7 @@ const campaignEditor = (() => {
       changes.length ? ()=>apply(changes) : null,'应用');
     if (!changes.length) $('#cancel').textContent='关闭';
   }
-  return {ready,isDirty,storeValue,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
+  return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),
