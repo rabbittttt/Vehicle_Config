@@ -3,6 +3,7 @@
   --bg: #f4f6f9;
   --surface: #fff;
   --table-head: #f9fafc;
+  --summary-readonly: #f7f8fa;
   --row-hover: #fafbff;
   --row-selected: #f5f8ff;
   --text: #0b0d17;
@@ -45,6 +46,7 @@
     --bg: #13171e;
     --surface: #1b202b;
     --table-head: #202632;
+    --summary-readonly: #232934;
     --row-hover: #232b3b;
     --row-selected: #26344b;
     --text: #edf0f6;
@@ -895,9 +897,10 @@ footer #error-notice {
 .campaign-totals tr > :last-child {
   position:sticky; right:0; background:var(--surface); box-shadow:-1px 0 var(--border); text-align:center;
 }
+.campaign-totals thead { --table-head:var(--neutral-bg); }
 .campaign-totals thead tr > :last-child { background:var(--table-head); z-index:3; }
 .campaign-totals tbody :is(.summary-rate,.summary-readonly),
-.campaign-form output[data-review-total] { background:color-mix(in srgb, var(--table-head) 50%, var(--surface)); }
+.campaign-form output[data-review-total] { background:var(--summary-readonly); }
 .campaign-form output[data-review-total] { padding-inline:8px; border-radius:4px; }
 .campaign-totals th.summary-rate { min-width:5em; }
 .campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; white-space:normal; word-break:keep-all; line-height:1.35; }
