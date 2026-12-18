@@ -308,7 +308,7 @@ const campaignEditor = (() => {
   // Allow long column names to wrap at a word boundary on smaller screens.
   const summaryHeading = label => esc(label).replace(/^(小订及首销期|小订后|小订|首销期|总直接|直接大定|留存大定|大定到)/,'$1<wbr>');
   function quantityClass(index) {
-    return readonly || (!canReviewTotals && readOnlyTotalColumns.includes(index)) ? 'summary-readonly' : 'summary-input';
+    return readonly || readOnlyTotalColumns.includes(index) ? 'summary-readonly' : 'summary-input';
   }
   // Zero-based summary columns: ratio, numerator, denominator.
   // Same order as the reporting export. Only quantities belong in the editing form.

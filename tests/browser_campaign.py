@@ -866,6 +866,14 @@ def check_daily_total_differences(browser, *, admin=False):
         expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(differences)
         dialog = page.get_by_role('dialog')
         if admin:
+            expect(target.locator('td.summary-readonly')).to_have_count(5)
+            expect(target.locator('td.summary-input')).to_have_count(2)
+            target.locator('td.summary-readonly').first.hover()
+            assert target.evaluate('''row=>{
+                const color=selector=>getComputedStyle(row.querySelector(selector)).backgroundColor;
+                return color('.summary-readonly')===color('.summary-rate') &&
+                    color('.summary-readonly')!==color('.summary-input');
+            }''')
             for width,amount in [(1440,'1'),(390,'')]:
                 page.set_viewport_size({'width':width,'height':850})
                 action(page,'totals').click()

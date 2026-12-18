@@ -911,6 +911,9 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 #content > .report-matrix { max-height:none; }
 @media (hover:hover) {
   .report-matrix tbody tr:hover > :is(th,td) { background:var(--row-hover); }
+  .campaign-totals tbody tr:hover > :is(.summary-rate,.summary-readonly) {
+    background:color-mix(in srgb, var(--row-hover) 65%, var(--border));
+  }
   .report-matrix .report-value:hover { background:var(--selected); color:var(--accent-text); }
 }
 @media (max-width:700px) {
