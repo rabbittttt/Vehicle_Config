@@ -541,9 +541,10 @@ const campaignEditor = (() => {
       const {r,row}=stage;
       const cells=summaryColumns.map(index=>{
         if (rateColumns.has(index)) return `<td class="summary-rate">${rateText(r[index])}</td>`;
-        const differences=totalChecks(info,row,index).filter(note=>note.short).map(note=>
-          `<small class="campaign-discrepancy" title="${esc(note.detail)}">${esc(note.short)}</small>`).join('');
-        return `<td class="${quantityClass(index)}">${esc(numericText(r[index]))}${differences}</td>`;
+        const notes=totalChecks(info,row,index).map(({short,detail})=>short
+          ? `<small class="campaign-discrepancy" title="${esc(detail)}">${esc(short)}</small>`
+          : `<small class="campaign-daily-issue">${esc(detail).replaceAll('，','<br>')}</small>`).join('');
+        return `<td class="${quantityClass(index)}">${esc(numericText(r[index]))}${notes}</td>`;
       }).join('');
       return `<tr data-model="${esc(stage.model)}" data-secondary="${esc(stage.secondary)}">${reportIdentity(stage,noSmallOrders(r)?'<small>无小订</small>':'')}${cells}<td class="report-actions">${action('totals','核对',`class="link" data-row="${row}"`)}</td></tr>`;
     }).join('');

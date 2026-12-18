@@ -949,6 +949,15 @@ def check_daily_total_differences(browser, *, admin=False):
             view(page,'directOrders')
             edit_day(page,1,'')
             view(page,'businessTotals')
+            quantities = target.locator('td.summary-readonly')
+            expect(target.locator('.campaign-daily-issue')).to_have_count(2)
+            for index,value in ((2,'0'),(3,'7')):
+                cell = quantities.nth(index)
+                issue = cell.locator('.campaign-daily-issue')
+                expect(issue).to_have_text('直接大定进度缺 D1')
+                expect(issue).to_have_css('display','block')
+                assert cell.inner_text().splitlines()[:2] == [value,'直接大定进度缺 D1']
+            expect(quantities.nth(3).locator('.campaign-discrepancy')).to_have_text('汇总差额 +3')
             action(page,'totals').click()
             for index in (19,18):
                 expect(dialog.locator(f'#review-total-check-{index} .muted')).to_have_text('直接大定进度缺 D1')
@@ -958,6 +967,7 @@ def check_daily_total_differences(browser, *, admin=False):
             view(page,'directOrders')
             edit_day(page,1,2)
             view(page,'businessTotals')
+            expect(target.locator('.campaign-daily-issue')).to_have_count(0)
             expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(differences)
         page.close()
 

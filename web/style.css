@@ -845,6 +845,10 @@ footer #error-notice {
 .campaign-rates dd output { display:inline; min-height:0; padding:0; color:var(--text); font-variant-numeric:tabular-nums; }
 .campaign-rates dd small { display:block; color:var(--muted); overflow-wrap:anywhere; }
 .campaign-discrepancy { display:block; color:var(--pending-text); font-size:var(--type-note); font-variant-numeric:tabular-nums; }
+.campaign-daily-issue {
+  color:var(--red); margin-inline:auto; width:max-content; max-width:12em; white-space:normal;
+  word-break:keep-all; overflow-wrap:anywhere; line-height:1.4;
+}
 .report-matrix {
   max-width:100%; max-height:clamp(16rem,calc(100dvh - 245px),70rem);
   scrollbar-width:thin; scroll-padding-inline-start:clamp(11rem,17vw,16rem);
