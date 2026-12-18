@@ -113,7 +113,7 @@ class BackfillTests(unittest.TestCase):
         self.assertEqual(review(fixed,17),0)
         self.assertEqual(review_daily_totals(fixed)[2][17],0)
 
-    def test_compact_quantity_sheet_uses_stage_total_and_stops_at_a_missing_day(self):
+    def test_compact_quantity_sheet_only_requires_days_within_stage(self):
         base = apply_edits(empty_workbook(), schedule())
         book = load_workbook(BytesIO(export_workbook(base)))
         try:
@@ -134,7 +134,12 @@ class BackfillTests(unittest.TestCase):
         progress = sheet(waiting,'小转大进度')
         self.assertEqual(progress['headerRows'],[1])
         self.assertEqual(review(imported,17),20)
-        self.assertIsNone(review(waiting,17))
+        # D3 is empty and D4 is populated, but the scheduled launch ends at D2.
+        self.assertEqual(review(waiting,17),2)
+        self.assertEqual(review_daily_totals(imported)[2][17],2)
+        extended = apply_edits(waiting,[header_edit(12,'2026-02-04')])
+        self.assertIsNone(review(extended,17))
+        self.assertEqual(review(apply_edits(extended,[observation('小转大进度',3,0)]),17),7)
         for data in (imported,waiting):
             progress = sheet(data,'小转大进度')
             quantity = dict(zip(*progress['rows'][:2]))
@@ -159,10 +164,47 @@ class BackfillTests(unittest.TestCase):
         correction = dict(sheet='直接大定进度',row=2,col=col,value=0)
         self.assertEqual(review(apply_edits(full,[correction]),20),0)
         self.assertIsNone(review(apply_edits(full,[observation('直接大定进度',2,None)]),19))
-        self.assertIsNone(review(apply_edits(full,[observation(name,3,4) for name in names]),19))
+        extra = apply_edits(full,[observation(name,3,4) for name in names])
+        self.assertEqual(review(extra,19),7)
+        self.assertEqual(review(apply_edits(extra,[header_edit(12,'2026-02-03')]),19),15)
         extended = apply_edits(full,[header_edit(12,'2026-02-03')])
         self.assertIsNone(review(extended,17))
         self.assertEqual(review(apply_edits(extended,[observation('小转大进度',3,0)]),17),3)
+
+    def test_daily_blocks_join_by_date_and_stage_without_double_counting(self):
+        data = apply_edits(empty_workbook(),schedule())
+        daily = sheet(data,DAILY)
+        daily['rows'] = [
+            ['代际名','2025-12-31','2026-01-01','二级代际名'], ['甲',80,4,'一期'],
+            ['代际名','二级代际名','2026-01-01','2026-01-02','2026-01-03'],
+            ['甲','一期',4,0,90], ['甲','二期',6,7,8],
+        ]
+        daily['headerRows'] = [1,3]
+        self.assertEqual(review(backfill_totals(data),16),4)
+        for value, reason in ((None,'小订进度缺 D2'),(-1,'小订进度 D2 数量无效')):
+            daily['rows'][3][3] = value
+            issues = {}
+            self.assertNotIn(16,review_daily_totals(data,issues=issues)[2])
+            self.assertEqual(issues[2][16],reason)
+        daily['rows'][3][2:4] = [5,0]
+        issues = {}
+        self.assertNotIn(16,review_daily_totals(data,issues=issues)[2])
+        self.assertEqual(issues[2][16],'小订进度 D1 有多条不同的数量')
+
+    def test_review_names_missing_days_and_only_the_affected_gross_components(self):
+        data = apply_edits(empty_workbook(),schedule()+[header_edit(12,'2026-02-05'),
+            observation('小转大进度',1,0),observation('小转大进度',4,3),observation('小转大进度',6,4),
+            *[observation('直接大定进度',i,0) for i in range(1,6)]])
+        issues = {}
+        totals = review_daily_totals(data,issues=issues)
+        self.assertEqual(totals[2],{20:0})
+        self.assertEqual(issues[2][17],'小转大进度缺 D2～D3、D5')
+        self.assertEqual(issues[2][19],issues[2][17])
+        self.assertEqual(issues[2][22],'首销期退订进度缺 D1～D5')
+        no_launch_end = apply_edits(data,[header_edit(12,None)])
+        issues = {}
+        review_daily_totals(no_launch_end,issues=issues)
+        self.assertEqual(issues[2][19],'首销期起止日期缺失或无效')
 
     def test_stage_cutoff_and_read_only_legacy_total(self):
         name = '小转大进度'

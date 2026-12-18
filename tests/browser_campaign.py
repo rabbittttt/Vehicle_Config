@@ -834,8 +834,11 @@ def check_daily_total_differences(browser, *, admin=False):
         edits = [dict(sheet='阶段汇总',row=2,col=col,value=value) for col,value in
                  [(1,model),(9,'2026-01-01'),(10,'2026-01-01'),(11,'2026-01-02'),(12,'2026-01-02'),(22,4)]]
         edits.append(dict(sheet='小订进度',model=model,date='2026-01-01',value=10))
+        # Extra observations after each one-day period must not hide real differences.
+        edits.append(dict(sheet='小订进度',model=model,date='2026-01-02',value=0))
         for name,count in [('小转大进度',3),('直接大定进度',2),('小订期退订进度',1),('首销期退订进度',3)]:
             edits.append(dict(sheet=name,model=model,day=1,value=count))
+            edits.append(dict(sheet=name,model=model,day=2,value=9))
         book = load_workbook(BytesIO(export_workbook(apply_edits(empty_workbook(),edits))))
         for col,count in [(16,9),(17,4),(20,0),(19,7)]:
             book['阶段汇总'].cell(2,col,count)
@@ -943,6 +946,19 @@ def check_daily_total_differences(browser, *, admin=False):
             confirm(page)
             expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(differences)
             expect(rate_warning).to_have_count(0)
+            view(page,'directOrders')
+            edit_day(page,1,'')
+            view(page,'businessTotals')
+            action(page,'totals').click()
+            for index in (19,18):
+                expect(dialog.locator(f'#review-total-check-{index} .muted')).to_have_text('直接大定进度缺 D1')
+            expect(dialog.locator('#review-total-check-18 .campaign-discrepancy')).to_contain_text('汇总差额 +3')
+            assert dialog.evaluate('el=>el.scrollWidth <= el.clientWidth+1')
+            page.locator('#cancel').click()
+            view(page,'directOrders')
+            edit_day(page,1,2)
+            view(page,'businessTotals')
+            expect(target.locator('td:not(.summary-rate) .campaign-discrepancy')).to_have_text(differences)
         page.close()
 
 

@@ -1215,11 +1215,10 @@ def module_import_edits(data, raw_bytes, scope, *, display_names=None):
 
 
 def _quantity_records(sheet):
-    """Only one physical quantity row may own a total for each stage."""
+    """Historical sheets can split the same stage across several date blocks."""
     records = {}
     for _,row,head,secondary in _detail_rows(sheet):
-        key = _key(row,secondary)
-        records[key] = None if key in records else (head,row)
+        records.setdefault(_key(row,secondary), []).append((head,row))
     return records
 
 
@@ -1227,70 +1226,95 @@ def _whole_count(value):
     return type(value) is int and value >= 0 or type(value) is float and value >= 0 and value.is_integer()
 
 
-def _daily_sum(record, stage):
-    if record is None or NO_PREORDER in stage[8:10]:
-        return None
-    head,row = record
-    columns = [(day, _get(row,j)) for j,day in enumerate(head) if _is_date(day)]
-    filled = {day:amount for day,amount in columns if amount is not None}
-    if not filled or not all(_whole_count(amount) for amount in filled.values()):
-        return None
-    first,last = _get(stage,8),_get(stage,9)
-    if first and last:
-        complete = min(filled)==first and max(filled)==last and len(filled)==_days(first,last)
-    else:
-        complete = not first and not last and len(filled)==len(columns)
-    return sum(filled.values()) if complete else None
+def _missing_days(amounts, length):
+    # Bound the message and avoid expanding a potentially very long date range.
+    gaps = []
+    first = 1
+    for day in [*sorted(amounts), length+1]:
+        if day > first:
+            if len(gaps) == 3:
+                return '、'.join(gaps) + f' 等 {length-len(amounts)} 天'
+            gaps.append(f'D{first}' if day == first+1 else f'D{first}～D{day-1}')
+        first = day+1
+    return '、'.join(gaps)
 
 
-def _progress_counts(record, length):
-    if record is None or not length or length < 1:
-        return None
-    head, row = record
-    amounts = {int(day[1:]): value for day, value in zip(head, row)
-               if value is not None and _quantity_axis(CONVERTED, day)}
-    if len(amounts) == length and min(amounts) == 1 and max(amounts) == length and all(_whole_count(value) for value in amounts.values()):
-        return amounts
-    return None
+def _stage_quantity(name, records, stage):
+    """Count each in-period day once. Extra observations belong to neither the sum nor the completeness test."""
+    daily = name == DAILY
+    offset = 8 if daily else 10
+    start, end = _get(stage,offset), _get(stage,offset+1)
+    if daily and not start and not end and len(records) == 1:
+        # Older undated summaries used the full set of dates in their own block.
+        head, row = records[0]
+        values = [_get(row,j) for j,stamp in enumerate(head) if _is_date(stamp)]
+        if values and all(_whole_count(value) for value in values):
+            return sum(values), None
+    length = _days(start,end)
+    if length is None or length < 1:
+        return None, ('小订期' if daily else '首销期') + '起止日期缺失或无效'
+    origin = date.fromisoformat(start) if daily else None
+    amounts = {}
+    for head,row in records:
+        for axis,value in zip(head,row):
+            if value is None or not _quantity_axis(name,axis):
+                continue
+            day = (date.fromisoformat(axis)-origin).days+1 if daily else int(axis[1:])
+            if not 1 <= day <= length:
+                continue
+            if not _whole_count(value):
+                return None, f'{name} D{day} 数量无效'
+            if day in amounts and amounts[day] != value:
+                return None, f'{name} D{day} 有多条不同的数量'
+            amounts[day] = value
+    if len(amounts) != length:
+        return None, f'{name}缺 {_missing_days(amounts,length)}'
+    return sum(amounts.values()), None
 
 
-def _observed_totals(sheets, *, include_cancellations=False):
-    progress_totals = dict(PROGRESS_TOTALS)
+def _observed_totals(sheets, *, include_cancellations=False, issues=None):
+    metrics = {DAILY:16, **PROGRESS_TOTALS}
     if include_cancellations:
         # Launch D1 already includes cancellations through the first launch day.
-        progress_totals['首销期退订进度'] = ORDER_CANCEL_TOTAL
-    sources = {name:_quantity_records(sheets[name]) for name in (DAILY,*progress_totals)}
+        metrics['首销期退订进度'] = ORDER_CANCEL_TOTAL
+    sources = {name:_quantity_records(sheets[name]) for name in metrics}
     stages = {}
     for n,row in enumerate(sheets[SUMMARY]['rows'][1:],2):
         key = _key(row,1)
         if key[0]:
-            stages[key] = None if key in stages else (n,row)
+            stages.setdefault(key,[]).append((n,row))
     totals = {}
-    for key,stage in stages.items():
-        if stage is None:
+    for key,entries in stages.items():
+        if len(entries) != 1:
+            if issues is not None:
+                for n,_ in entries:
+                    issues[n] = dict.fromkeys((*metrics.values(),19), '阶段汇总中车型与二级代际重复')
             continue
-        n,row = stage
+        n,row = entries[0]
         no_preorder = NO_PREORDER in row[8:10]
-        amounts = {16:_daily_sum(sources[DAILY].get(key),row)}
-        length = _days(_get(row,10),_get(row,11))
-        for name,col in progress_totals.items():
-            if not no_preorder or name == DIRECT:
-                counts = _progress_counts(sources[name].get(key),length)
-                if counts is not None:
-                    amounts[col] = sum(counts.values())
-        direct = amounts.get(20)
-        if direct is not None:
-            if no_preorder:
-                amounts[19] = direct
-            elif amounts.get(17) is not None:
-                amounts[19] = amounts[17] + direct
-        totals[n] = {col:value for col,value in amounts.items() if value is not None}
+        amounts, reasons = {}, {}
+        for name,col in metrics.items():
+            if no_preorder and name != DIRECT:
+                continue
+            amount, reason = _stage_quantity(name, sources[name].get(key,()), row)
+            if reason:
+                reasons[col] = reason
+            else:
+                amounts[col] = amount
+        parts = (20,) if no_preorder else (17,20)
+        if all(col in amounts for col in parts):
+            amounts[19] = sum(amounts[col] for col in parts)
+        else:
+            reasons[19] = '，'.join(dict.fromkeys(reasons[col] for col in parts if col in reasons))
+        totals[n] = amounts
+        if issues is not None and reasons:
+            issues[n] = reasons
     return totals
 
 
-def review_daily_totals(data):
+def review_daily_totals(data, *, issues=None):
     sheets = {s['name']:s for s in data['sheets']}
-    return _observed_totals(sheets, include_cancellations=True)
+    return _observed_totals(sheets, include_cancellations=True, issues=issues)
 
 
 def normalize_total_sources(sheet):

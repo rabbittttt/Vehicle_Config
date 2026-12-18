@@ -519,9 +519,12 @@ class CampaignStore:
     def _response(self, row, data=None, error='', *, shared=None):
         if data is None:
             data = backfill_totals(self._draft(row))
+        issues = {}
+        daily_totals = review_daily_totals(data, issues=issues)
         return {
             **data,
-            'reviewDailyTotals': review_daily_totals(data),
+            'reviewDailyTotals': daily_totals,
+            'reviewDailyIssues': issues,
             'summaryRates': [[rate-1, top-1, bottom-1] for rate,(top,bottom) in RATIOS.items()],
             'available': True,
             'generationDisplayNames': row['display_names'],

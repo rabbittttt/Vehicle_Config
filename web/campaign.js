@@ -209,7 +209,7 @@ const campaignEditor = (() => {
     if (!(dirty?current:latest).hasUnpublishedChanges) {
       // Opening the review alone keeps the editor's private merged view.
       if (!dirty) accept({...latest,revision:saved.revision,viewToken:saved.viewToken,
-        ...snapshot(saved),reviewDailyTotals:saved.reviewDailyTotals});
+        ...snapshot(saved),reviewDailyTotals:saved.reviewDailyTotals,reviewDailyIssues:saved.reviewDailyIssues});
       return null;
     }
     const candidate={revision:latest.revision,edits};
@@ -515,7 +515,7 @@ const campaignEditor = (() => {
     const source=index===21?'填报总计':'手动填报值';
     compare('逐日差额',reported,observed,`${source} ${numericText(reported)}，逐日合计 ${numericText(observed)}`);
     if (current.reviewDailyTotals && !Number.isFinite(observed) && used(reported)) {
-      notes.push({detail:'缺少可核对的完整逐日明细'});
+      notes.push({detail:current.reviewDailyIssues?.[row]?.[index+1] || '缺少可核对的完整逐日明细'});
     }
     if (index===18) {
       const direct=amount(19), converted=noSmallOrders(record)?0:amount(16);

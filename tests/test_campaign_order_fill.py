@@ -6,7 +6,7 @@ from unittest.mock import patch
 from openpyxl import Workbook
 
 from campaign_order_fill import build_order_preview
-from stage_workbook import CONVERTED, DAILY, DIRECT, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook
+from stage_workbook import CONVERTED, DAILY, DIRECT, PRIMARY, SECONDARY, SUMMARY, apply_edits, empty_workbook, review_daily_totals
 
 
 def schedule(model='甲', secondary='', small=('2026-01-01', '2026-01-02'),
@@ -37,6 +37,25 @@ def preview(data, facts, today='2026-01-05', scope=None):
 
 
 class OrderPreviewTests(unittest.TestCase):
+    def test_review_and_order_analysis_share_stage_boundaries_for_all_five_totals(self):
+        data = workbook(schedule())
+        facts = {'甲':days(small=[4,0,15], small_cancel=[1,2,3], cumulative_cancel=[1,3,None],
+                          converted=[9,1,2], direct=[9,3,4], net=[9,1,0], lock=[9,0,0])}
+        rows, _ = preview(data,facts)
+        filled = apply_edits(data,[row['edit'] for row in rows if 'edit' in row])
+        expected = {16:4,17:3,19:10,20:7,22:6}
+        for extra in (0,9):
+            changes = [dict(sheet=DAILY,model='甲',date='2026-01-03',value=extra)]
+            changes.extend(dict(sheet=name,model='甲',day=3,value=extra)
+                           for name in (CONVERTED,DIRECT,'首销期退订进度'))
+            updated = apply_edits(filled,changes)
+            issues = {}
+            self.assertEqual(review_daily_totals(updated,issues=issues),{2:expected})
+            self.assertEqual(issues,{})
+            verified, _ = preview(updated,facts)
+            self.assertEqual(len(verified),len(rows))
+            self.assertTrue(all(r['before']==r['after'] and 'edit' not in r for r in verified))
+
     def test_launch_cancel_d1_uses_only_cumulative_column_in_daily_cancel_sheet(self):
         data = workbook(schedule())
         with TemporaryDirectory() as directory:
