@@ -14,6 +14,7 @@ import demand_refresh
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
+from order_source import SourceError, mode, resolve_files
 from stage_workbook import BACKFILLED, ORDER_CANCEL_TOTAL, RENAMED_SHEETS, SUMMARY, module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
@@ -75,12 +76,19 @@ def order_reports_directory(data_dir):
 
 
 def lock_workbook_path(data_dir):
-    if os.environ.get('SOP_SOURCE_DIR'):
-        return (ROOT.parent/'SOP维护'/os.environ['SOP_SOURCE_DIR']).resolve()/product_profiles.LOCK_WORKBOOK
+    name = product_profiles.LOCK_WORKBOOK
     directory = order_reports_directory(data_dir)
-    if not directory.parent.exists() and not os.environ.get('SHARED_DATA_ROOT'):
-        return ROOT.parent/'SOP维护'/'input_file'/product_profiles.LOCK_WORKBOOK
-    return directory/product_profiles.LOCK_WORKBOOK
+    if os.environ.get('SOP_SOURCE_DIR'):
+        directory = (ROOT.parent/'SOP维护'/os.environ['SOP_SOURCE_DIR']).resolve()
+    paths = resolve_files(directory, required=(name,), only=(name,))
+    for path in paths:
+        if path.name.casefold() == name.casefold():
+            return path
+    if mode() == 'sqlite':
+        raise SourceError(f'缺数据：{name}')
+    if not directory.parent.exists() and not (os.environ.get('SHARED_DATA_ROOT') or os.environ.get('SOP_SOURCE_DIR')):
+        return ROOT.parent/'SOP维护'/'input_file'/name
+    return directory/name
 
 
 def requested_stage_keys(body):
@@ -175,7 +183,10 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,product_profiles.read(campaigns.connect))
                 if path in ('/api/profiles/benefit-versions','/api/profiles/benefit-version-catalog'):
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
-                    source = lock_workbook_path(root)
+                    try:
+                        source = lock_workbook_path(root)
+                    except SourceError as exc:
+                        return self.send(200,{'versions':[], 'error':str(exc)})
                     try:
                         if path.endswith('/benefit-version-catalog'):
                             return self.send(200,{'catalog':product_profiles.benefit_version_catalog(source)})

@@ -8,6 +8,8 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 from zlib import error as ZlibError
 
+from order_source import SourceError, resolve_files
+
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
@@ -340,11 +342,15 @@ def _read_report(path, report, model_names, display_names, launch_starts):
 
 
 def _report_files(root, reports, notes):
-    try:
-        entries = sorted(root.iterdir(), key=lambda path: path.name.casefold())
-    except OSError:
-        notes.append('无法读取订单汇总目录')
+    needed = [f'鸿蒙智行{title}.xlsx' for title, report in REPORTS.items()
+              if reports is None or report in reports]
+    if not needed:
         return
+    try:
+        entries = resolve_files(root, required=needed, only=needed)
+    except SourceError as exc:
+        # Reject the preview as a whole if the input database is unreadable.
+        raise ValueError(str(exc)) from exc
     for title, report in REPORTS.items():
         if reports is not None and report not in reports:
             continue
