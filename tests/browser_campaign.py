@@ -141,7 +141,7 @@ def check_configuration(page):
     sheets = download(page)
     assert list(sheets) == ['车型与日程','购车权益','营销事件','竞品车型','渠道门店数']
     headers, row = sheets['车型与日程']
-    assert list(headers) == SUMMARY_FIELDS[:15]
+    assert list(headers) == SUMMARY_FIELDS[:15] + SUMMARY_FIELDS[30:34], headers
     assert row[14] == '25–30万'
     assert headers[5] == '小订发布时段' and row[5] == '晚上'
     assert row[2] == '中大型' and row[12] == 3
