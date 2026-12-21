@@ -84,6 +84,12 @@ def check(browser):
         toggle.uncheck()
         page.get_by_label('小订开始日期', exact=True).fill('2026-01-01')
         page.get_by_label('小订结束日期', exact=True).fill('2026-01-02')
+        # The editor links the two dates. Restore the planned launch before
+        # checking that switching back to no preorder preserves that date.
+        launch = page.locator('#dialog [name=f10]')
+        expect(launch).to_have_value('2026-01-02')
+        launch.fill('2026-02-01')
+        expect(page.get_by_label('小订结束日期', exact=True)).to_have_value('2026-02-01')
         confirm(page)
         expect(schedule_row.locator('[data-label="小订期"]')).to_contain_text('2026-01-01')
         schedule_row.get_by_role('button', name='编辑').click()
