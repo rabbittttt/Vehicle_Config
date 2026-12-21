@@ -726,7 +726,7 @@ const campaignEditor = (() => {
       index:key=>Number(key.slice(1))<=days ? Number(key.slice(1))-1 : days+extra.indexOf(key)};
   }
   let dailyCheck;
-  function setDailyAnalysis(check,rows) {
+  function dailyAnalysisValues(rows) {
     const values=new Map();
     for (const {model,secondary,day,after,partial} of rows) {
       if (partial || !Number.isInteger(day) || !Number.isFinite(after)) continue;
@@ -734,8 +734,56 @@ const campaignEditor = (() => {
       if (!values.has(key)) values.set(key,new Map());
       values.get(key).set('D'+day,after);
     }
-    check.values=values;
+    return values;
+  }
+  async function readDailyAnalysis(check,scopeSheet,scopeStages,preview=false) {
+    clearTimeout(check.timer);
+    const path=preview?'campaign/order-analysis-preview':'campaign/order-analysis-check';
+    const request=draftRequest(path,edits,{scopeSheet,scopeStages});
+    check.pending=request;
+    check.error=null;
+    check.values=null;
     check.refresh?.();
+    try {
+      const result=await request;
+      // A newer explicit preview takes precedence over a slow background read.
+      if (check.pending===request) {
+        check.values=dailyAnalysisValues(result.rows);
+        check.updated=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+      }
+      return result;
+    } catch (error) {
+      if (check.pending===request) check.error=error;
+      if (preview) throw error;
+    } finally {
+      if (check.pending===request) {
+        check.pending=null;
+        check.refresh?.();
+      }
+    }
+  }
+  function dailyCheckCounts(stages,scopeSheet,values) {
+    // The timeline only mounts a few columns. Count all days on this page, including off-screen cells.
+    let filled=0, compared=0, different=0;
+    for (const stage of stages) {
+      const days=values.get(JSON.stringify([stage.model,stage.secondary]));
+      for (const record of stage.records.get(scopeSheet) || []) {
+        for (const [axis,col] of record.columns) {
+          const quantity=record.values[col-1];
+          if (!Number.isFinite(quantity)) continue;
+          let key=axis;
+          if (scopeSheet===dailyName) {
+            if (!stage.start || axis<stage.start) continue;
+            key='D'+(dayNumber(axis)-dayNumber(stage.start)+1);
+          }
+          filled++;
+          if (!days?.has(key)) continue;
+          compared++;
+          if (days.get(key)!==quantity) different++;
+        }
+      }
+    }
+    return {filled,compared,different};
   }
   function watchDailyAnalysis(stages,grid) {
     const scopeSheet=progressName, scopeStages=stages.map(s=>[s.model,s.secondary]);
@@ -743,6 +791,35 @@ const campaignEditor = (() => {
     const key=JSON.stringify([scopeSheet,scopeStages,edits.filter(e=>e.sheet===summaryName)]);
     if (dailyCheck?.base!==saved || dailyCheck.key!==key) dailyCheck={base:saved,key};
     const check=dailyCheck;
+    const status=$('#actions .daily-check-status');
+    const hasEntries=stages.some(s=>s.observed.has(scopeSheet));
+    const load=()=>readDailyAnalysis(check,scopeSheet,scopeStages);
+    function updateStatus() {
+      const show=(state,text,title='')=>{
+        status.dataset.state=state;
+        status.textContent=text;
+        status.title=title;
+      };
+      if (!hasEntries) return show('empty','本页暂无填报值');
+      if (check.error) {
+        show('error','订单分析核对失败',check.error.message);
+        const retry=document.createElement('button');
+        retry.type='button';
+        retry.className='link';
+        retry.textContent='重试';
+        retry.onclick=load;
+        status.append(retry);
+        return;
+      }
+      if (!check.values) return show('loading','正在核对订单分析…');
+      const {filled,compared,different}=dailyCheckCounts(stages,scopeSheet,check.values);
+      const title=`订单分析读取于 ${check.updated}，本页已填 ${filled} 项，已核对 ${compared} 项，差异 ${different} 处`;
+      if (!compared) return show('empty','订单分析暂无可比数据',title);
+      show(different?'different':'done',`核对完成 · ${different?different+' 处差异':'无差异'}`,title);
+      const counts=document.createElement('small');
+      counts.textContent=`已填 ${filled} 项 · 可比 ${compared} 项`;
+      status.append(counts);
+    }
     function annotate() {
       if (!check.values || !grid.isConnected) return;
       for (const row of grid.querySelectorAll('tr[data-model]')) {
@@ -761,20 +838,14 @@ const campaignEditor = (() => {
       }
     }
     check.refresh=()=>{
+      updateStatus();
       grid.querySelectorAll('.campaign-discrepancy').forEach(note=>note.remove());
       annotate();
     };
-    check.timer=setTimeout(async()=>{
-      if (check.values || check.loading || !grid.isConnected || !stages.some(s=>s.observed.has(scopeSheet))) return;
-      check.loading=true;
-      try {
-        const result=await draftRequest('campaign/order-analysis-check',edits,{scopeSheet,scopeStages});
-        // A newer explicit preview takes precedence over a slow background read.
-        if (dailyCheck===check && !check.values) setDailyAnalysis(check,result.rows);
-      } catch {
-        // Checking is optional: an unavailable source must not block editing.
-      } finally { check.loading=false; }
-    },180);
+    updateStatus();
+    if (hasEntries && !check.values && !check.pending && !check.error) {
+      check.timer=setTimeout(()=>{if (grid.isConnected) load();},180);
+    }
     return {annotate,dispose(){
       clearTimeout(check.timer);
       check.refresh=null;
@@ -964,6 +1035,7 @@ const campaignEditor = (() => {
       matchesModelAndYear(stage.model,stage.secondary) &&
       matchesName(stage.model,stage.secondary));
     const toolbar = [];
+    if (stages.length) toolbar.push('<span class="daily-check-status" role="status" aria-atomic="true"></span>');
     if (!readonly) {
       if (stages.length) toolbar.push(orderAnalysisButton(stages));
       else if (!index.stageList.length) toolbar.push(action('new-stage','新增发布日程'));
@@ -1242,18 +1314,17 @@ const campaignEditor = (() => {
   async function previewOrderAnalysis() {
     const scopeStages=orderAnalysisStages;
     const scopeSheet=view==='businessTotals'?summaryName:reportMetrics[view];
-    const check=dailyCheck;
     if (!scopeStages.length) return;
-    clearTimeout(check?.timer);
     let preview;
     await run(async()=>{
-      preview=await draftRequest('campaign/order-analysis-preview',edits,{scopeStages,scopeSheet});
+      preview=scopeSheet!==summaryName && dailyCheck
+        ? await readDailyAnalysis(dailyCheck,scopeSheet,scopeStages,true)
+        : await draftRequest('campaign/order-analysis-preview',edits,{scopeStages,scopeSheet});
     },'正在读取订单分析…');
     if (!preview || tab!=='reporting' || scopeSheet!==(view==='businessTotals'?summaryName:reportMetrics[view])) return;
 
     const {dataThrough,notes=[]}=preview;
     const rows=preview.rows.filter(row=>row.sheet===scopeSheet);
-    if (check && check===dailyCheck && scopeSheet!==summaryName) setDailyAnalysis(check,rows);
     const selected=new Set();
     const writable=row=>row.edit && !row.partial && used(row.after) && row.before!==row.after;
     rows.forEach((row,i)=>{if (writable(row) && !used(row.before)) selected.add(i);});

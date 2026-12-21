@@ -859,17 +859,37 @@ def check_daily_analysis_differences(browser):
         tab(page,'reporting')
         row = report_row(page,model,secondary)
         hints = row.locator('.campaign-discrepancy')
+        status = page.locator('#actions .daily-check-status')
+        expect(status).to_have_count(0)
+        pending = []
+        page.route('**/campaign/order-analysis-check',lambda route: pending.append(route),times=1)
+        with page.expect_request('**/campaign/order-analysis-check'):
+            view(page,'dailyOrders')
+        expect(status).to_have_text('正在核对订单分析…')
+        expect(report_cell(row,'D1')).to_be_enabled()
+        pending.pop().fulfill(status=503,json={'error':'报表暂不可用'})
+        expect(status).to_contain_text('订单分析核对失败')
+        status.get_by_role('button',name='重试').click()
         for name, quantity in [('dailyOrders',4),('smallOrderCancellations',0),('conversions',2),
                                ('launchCancellations',13),('directOrders',7)]:
             view(page,name)
             expect(hints).to_have_text([f'自动 {quantity}'])
             expect(row.locator('[data-day=D1] small')).to_be_visible()
+            if name!='directOrders':
+                expect(status).to_contain_text('核对完成 · 1 处差异')
+                expect(status.locator('small')).to_have_text('已填 1 项 · 可比 1 项')
+        # D70 counts before scrolling. Missing and partial days do not count as matches.
+        expect(status).to_contain_text('核对完成 · 2 处差异')
+        expect(status.locator('small')).to_have_text('已填 5 项 · 可比 3 项')
+        assert '订单分析读取于' in status.get_attribute('title')
         expect(hints).to_have_attribute('title','填报值 10，自动分析 7，差额 +3')
         expect(page.locator('#save')).to_be_disabled()
         page.set_viewport_size({'width':390,'height':844})
         grid = page.locator('.report-timeline')
         grid.evaluate('el=>el.scrollLeft=el.scrollWidth')
         expect(hints).to_have_text(['自动 12,345'])
+        expect(status).to_contain_text('核对完成 · 2 处差异')
+        assert status.is_visible() and page.evaluate('document.documentElement.scrollWidth<=innerWidth')
         assert hints.evaluate('el=>el.scrollWidth<=el.clientWidth')
         grid.evaluate('el=>el.scrollLeft=0')
         expect(hints).to_have_text(['自动 7'])
@@ -877,8 +897,10 @@ def check_daily_analysis_differences(browser):
         page.locator('[name=amount]').fill('7')
         confirm(page)
         expect(hints).to_have_count(0)
+        expect(status).to_contain_text('核对完成 · 1 处差异')
         page.locator('#undo').click()
         expect(hints).to_have_text(['自动 7'])
+        expect(status).to_contain_text('核对完成 · 2 处差异')
         assert load.call_count == 5
         daily['2020-01-03']['direct'] = fact(11)
         action(page,'order-analysis').click()
@@ -886,6 +908,14 @@ def check_daily_analysis_differences(browser):
         page.locator('#cancel').click()
         expect(hints).to_have_attribute('title','填报值 10，自动分析 11，差额 −1')
         expect(report_cell(row,'D1')).to_have_text('10')
+        daily['2020-01-01']['small'] = fact(0)
+        view(page,'dailyOrders')
+        expect(status).to_contain_text('核对完成 · 无差异')
+        daily.clear()
+        view(page,'conversions')
+        expect(status).to_have_text('订单分析暂无可比数据')
+        view(page,'businessTotals')
+        expect(status).to_have_count(0)
         assert campaign.get()['revision'] == revision
         page.close()
 
