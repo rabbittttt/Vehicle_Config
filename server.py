@@ -15,7 +15,7 @@ from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
 from order_source import SourceError, mode, resolve_files
-from stage_workbook import BACKFILLED, ORDER_CANCEL_TOTAL, RENAMED_SHEETS, SUMMARY, module_import_edits, module_template
+from stage_workbook import BACKFILLED, ORDER_CANCEL_TOTAL, RENAMED_SHEETS, REPORT_QUANTITIES, SUMMARY, module_import_edits, module_template
 from xlsx_input import WorkbookBatch
 ROOT=Path(__file__).resolve().parent
 
@@ -268,7 +268,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
                 if not secrets.compare_digest(self.headers.get('X-CSRF-Token',''),token):raise PermissionError('请求校验失败，请刷新页面')
                 path=self.route()
-                if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template','/api/profiles/workbook','/api/profiles/category-workbook']:raise PermissionError('服务维护中，暂不可写入')
+                if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template',
+                                             '/api/campaign/order-analysis-check','/api/profiles/workbook','/api/profiles/category-workbook']:
+                    raise PermissionError('服务维护中，暂不可写入')
                 size=int(self.headers.get('Content-Length',0))
                 if path=='/api/profiles/benefit-onepage':
                     if self.headers.get_content_type()!='application/octet-stream':
@@ -286,7 +288,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     limit_mb = 18
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
-                            '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview',
+                            '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview','/api/campaign/order-analysis-check',
                             '/api/campaign/profile-save','/api/profiles/category-workbook'):
                     limit_mb = 64
                 if size <= 0 or size > limit_mb * 1_000_000:
@@ -356,11 +358,25 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,campaigns.timing(body))
                     if path=='/api/campaign/timing-publish':
                         return self.send(200,campaigns.timing(body,operation_owner(frame_user,body)))
-                    if path=='/api/campaign/order-analysis-preview':
+                    if path in ('/api/campaign/order-analysis-preview','/api/campaign/order-analysis-check'):
+                        check = path.endswith('-check')
+                        scope = body.get('scopeSheet')
+                        if check and (not isinstance(scope, str) or scope not in REPORT_QUANTITIES):
+                            raise ValueError('请选择逐日进度表')
                         stages = requested_stage_keys(body)
                         base = campaigns.preview(body['revision'], body.get('edits', []), **merge_args)
-                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages, scope_sheet=body.get('scopeSheet'),
+                        result = build_order_preview(base['sheets'], order_reports_directory(root), scope_stages=stages, scope_sheet=scope,
                                                      display_names=base['generationDisplayNames'])
+                        if check:
+                            # Include matches too, so a subsequent local edit can be checked without reading the files again.
+                            observations = [
+                                {k:row[k] for k in ('model','secondary','day','after')}
+                                for row in result['rows'] if row.get('day') and row['after'] is not None and not row.get('partial')
+                            ]
+                            try:
+                                return self.send(200, {'rows':observations})
+                            except ConnectionError:
+                                return  # The user closed the page during the background read.
                         for row in result['rows']:
                             edit=row.get('edit')
                             if is_cancel_total(edit):

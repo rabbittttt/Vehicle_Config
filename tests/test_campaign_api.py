@@ -85,6 +85,14 @@ class CampaignApiTests(unittest.TestCase):
                 preview = json.load(response)
             with self.post('order-analysis-preview',{**body, 'scopeStages':[]}) as response:
                 self.assertFalse(json.load(response)['rows'])
+            with self.post('order-analysis-check',{**body, 'scopeSheet':'直接大定进度'}) as response:
+                self.assertEqual(json.load(response)['rows'], [
+                    dict(model=model, secondary='', day=1, after=12),
+                    dict(model=model, secondary='', day=2, after=0)])
+            with self.assertRaises(HTTPError) as rejected:
+                self.post('order-analysis-check',{**body, 'scopeSheet':SUMMARY})
+            self.assertEqual(rejected.exception.code,400)
+            rejected.exception.close()
         values = [r for r in preview['rows'] if r['sheet']=='直接大定进度' and r.get('edit')]
         self.assertEqual([(r['day'], r['before'], r['after']) for r in values], [(1, 9, 12), (2, None, 0)])
         self.assertEqual(self.draft()['revision'],0)

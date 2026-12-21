@@ -880,6 +880,11 @@ footer #error-notice {
 }
 .report-timeline:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 .report-timeline table { table-layout:fixed; }
+.report-timeline tbody td:not(.report-actions) { vertical-align:top; }
+.report-timeline .campaign-discrepancy {
+  margin:-3px 4px 3px -4px; font-size:11px; line-height:1.3;
+  white-space:normal; word-break:keep-all; overflow-wrap:anywhere;
+}
 .report-timeline thead th.launch-cancel-d1 { padding-inline:2px; }
 .report-timeline tr > th:first-child { width:auto; min-width:0; max-width:none; }
 .report-timeline tr > :last-child {

@@ -725,6 +725,62 @@ const campaignEditor = (() => {
     return {length:days+extra.length, key:i=>i<days ? 'D'+(i+1) : extra[i-days],
       index:key=>Number(key.slice(1))<=days ? Number(key.slice(1))-1 : days+extra.indexOf(key)};
   }
+  let dailyCheck;
+  function setDailyAnalysis(check,rows) {
+    const values=new Map();
+    for (const {model,secondary,day,after,partial} of rows) {
+      if (partial || !Number.isInteger(day) || !Number.isFinite(after)) continue;
+      const key=JSON.stringify([model,secondary]);
+      if (!values.has(key)) values.set(key,new Map());
+      values.get(key).set('D'+day,after);
+    }
+    check.values=values;
+    check.refresh?.();
+  }
+  function watchDailyAnalysis(stages,grid) {
+    const scopeSheet=progressName, scopeStages=stages.map(s=>[s.model,s.secondary]);
+    // A quantity edit changes the comparison, but only a schedule change can move the source day.
+    const key=JSON.stringify([scopeSheet,scopeStages,edits.filter(e=>e.sheet===summaryName)]);
+    if (dailyCheck?.base!==saved || dailyCheck.key!==key) dailyCheck={base:saved,key};
+    const check=dailyCheck;
+    function annotate() {
+      if (!check.values || !grid.isConnected) return;
+      for (const row of grid.querySelectorAll('tr[data-model]')) {
+        const {model,secondary}=row.dataset;
+        const values=check.values.get(JSON.stringify([model,secondary]));
+        if (!values) continue;
+        for (const cell of row.querySelectorAll('td[data-quantity]')) {
+          const actual=Number(cell.dataset.quantity), expected=values.get(cell.dataset.day);
+          if (expected===undefined || actual===expected || cell.querySelector('.campaign-discrepancy')) continue;
+          const note=document.createElement('small'), delta=actual-expected;
+          note.className='campaign-discrepancy';
+          note.textContent='自动 '+numericText(expected);
+          note.title=`填报值 ${numericText(actual)}，自动分析 ${numericText(expected)}，差额 ${delta>0?'+':'−'}${numericText(Math.abs(delta))}`;
+          cell.append(note);
+        }
+      }
+    }
+    check.refresh=()=>{
+      grid.querySelectorAll('.campaign-discrepancy').forEach(note=>note.remove());
+      annotate();
+    };
+    check.timer=setTimeout(async()=>{
+      if (check.values || check.loading || !grid.isConnected || !stages.some(s=>s.observed.has(scopeSheet))) return;
+      check.loading=true;
+      try {
+        const result=await draftRequest('campaign/order-analysis-check',edits,{scopeSheet,scopeStages});
+        // A newer explicit preview takes precedence over a slow background read.
+        if (dailyCheck===check && !check.values) setDailyAnalysis(check,result.rows);
+      } catch {
+        // Checking is optional: an unavailable source must not block editing.
+      } finally { check.loading=false; }
+    },180);
+    return {annotate,dispose(){
+      clearTimeout(check.timer);
+      check.refresh=null;
+      if (!grid.isConnected && dailyCheck===check) dailyCheck=null;
+    }};
+  }
   function reportCell(stage,records,key,colIndex) {
     let target = key;
     if (progressName === dailyName) {
@@ -734,10 +790,12 @@ const campaignEditor = (() => {
       if (!dateKey(target)) return `<td aria-colindex="${colIndex}">—</td>`;
     }
     const matches = records.filter(record=>record.columns.has(target));
+    let comparison='';
     // Disjoint blocks and repeated historical rows retain their physical coordinates.
     const buttons = (matches.length ? matches : [null]).map(record=>{
       const col = record?.columns.get(target);
       const value = record?.values[col-1];
+      if (matches.length===1 && Number.isFinite(value)) comparison=` data-day="${key}" data-quantity="${value}"`;
       const text = esc(numericText(value));
       const cls = 'report-value'+(used(value) ? '' : ' missing');
       if (readonly || !acceptsMetric(stage) || (!record && records.length > 1)) return `<span class="${cls}">${text}</span>`;
@@ -749,7 +807,7 @@ const campaignEditor = (() => {
         used(value) ? numericText(value) : '未填'].filter(Boolean).join(' · ');
       return action('report-cell',text,`class="${cls}" ${attributes} ${location} aria-label="${esc(label)}" title="${esc(title)}"`);
     });
-    return `<td aria-colindex="${colIndex}">${buttons.join(' ')}</td>`;
+    return `<td aria-colindex="${colIndex}"${comparison}>${buttons.join(' ')}</td>`;
   }
   function showTimeline(stages,count,times) {
     const positionKey = progressName;
@@ -775,6 +833,7 @@ const campaignEditor = (() => {
     const blankHead = '<th class="report-spacer" aria-hidden="true"></th>';
     $('#content').innerHTML = `<div class="report-matrix report-timeline scroll" tabindex="0" role="region" aria-label="填报时间表"><table aria-colcount="${times.length+2}"><colgroup></colgroup><thead><tr><th scope="col" aria-colindex="1">车型与阶段<span class="report-count">（${count}）</span></th>${blankHead}${blankHead}<th scope="col" aria-colindex="${times.length+2}">操作</th></tr></thead><tbody>${rows}</tbody></table></div>`;
     const grid = $('#content .report-timeline'), table = grid.firstElementChild;
+    const analysis=watchDailyAnalysis(stages,grid);
     const columns = table.querySelector('colgroup');
     const bands = [...table.rows].map(row=>({before:row.cells[1], after:row.cells[2]}));
     let start=0, end=0, cellWidth=0, scale=1, track=0, available=0, modelWidth=0, actionsWidth=0, outerWidth, scrollFrame;
@@ -825,6 +884,7 @@ const campaignEditor = (() => {
       }
       if (focused && !focused.isConnected) grid.focus({preventScroll:true});
       start=next; end=until;
+      analysis.annotate();
     }
     function measure() {
       const width=grid.clientWidth;
@@ -886,6 +946,7 @@ const campaignEditor = (() => {
       (target || grid).focus({preventScroll:true});
     };
     function dispose() {
+      analysis.dispose();
       if (grid.isConnected && cellWidth) {
         timelinePositions.set(positionKey,position());
       }
@@ -915,6 +976,7 @@ const campaignEditor = (() => {
   }
   function renderView(view,query) {
     stopTimeline?.();
+    if (!Object.hasOwn(reportMetrics,view)) dailyCheck=null;
     orderAnalysisStages=[];
     if (!ready()) {
       $('#count').textContent = '';
@@ -1075,7 +1137,9 @@ const campaignEditor = (() => {
   async function previewOrderAnalysis() {
     const scopeStages=orderAnalysisStages;
     const scopeSheet=view==='businessTotals'?summaryName:reportMetrics[view];
+    const check=dailyCheck;
     if (!scopeStages.length) return;
+    clearTimeout(check?.timer);
     let preview;
     await run(async()=>{
       preview=await draftRequest('campaign/order-analysis-preview',edits,{scopeStages,scopeSheet});
@@ -1084,6 +1148,7 @@ const campaignEditor = (() => {
 
     const {dataThrough,notes=[]}=preview;
     const rows=preview.rows.filter(row=>row.sheet===scopeSheet);
+    if (check && check===dailyCheck && scopeSheet!==summaryName) setDailyAnalysis(check,rows);
     const selected=new Set();
     const writable=row=>row.edit && !row.partial && used(row.after) && row.before!==row.after;
     rows.forEach((row,i)=>{if (writable(row) && !used(row.before)) selected.add(i);});

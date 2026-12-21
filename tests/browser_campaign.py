@@ -827,6 +827,69 @@ def check_order_analysis_fill(browser):
             page.close()
 
 
+def check_daily_analysis_differences(browser):
+    model, secondary = '逐日核对车型', '首发'
+    edits = [dict(sheet='阶段汇总', row=2, col=col, value=value) for col,value in
+             [(1,model),(2,secondary),(9,'2020-01-01'),(10,'2020-01-02'),(11,'2020-01-03'),(12,'2020-03-12')]]
+    def add(sheet, value, **axis):
+        edits.append(dict(sheet=sheet, model=model, secondary=secondary, value=value, **axis))
+    add('小订进度', 0, date='2020-01-01')
+    for name in ['小订期退订进度','小转大进度','首销期退订进度']:
+        add(name, 10, day=1)
+    for day, value in [(1,10),(2,6),(3,12),(5,20),(70,9)]:
+        add('直接大定进度', value, day=day)
+    def fact(value, **flags):
+        return dict(value=value, source='测试', **flags)
+    daily = {
+        '2020-01-01':dict(small=fact(4), small_cancel=fact(0)),
+        '2020-01-03':dict(converted=fact(2), direct=fact(7), small_cancel=fact(1), cumulative_cancel=fact(13)),
+        '2020-01-04':dict(direct=fact(6)),
+        '2020-01-05':dict(direct=fact(3, partial=True)),
+        '2020-01-06':dict(direct=fact(8)),
+        '2020-03-12':dict(direct=fact(12345)),
+    }
+    with TemporaryDirectory() as directory, isolated_server(directory) as (url, store, *_), \
+            patch('campaign_order_fill.load_order_facts',return_value=({secondary:daily},[])) as load:
+        campaign = CampaignStore(store.root)
+        campaign.save(0,edits,'测试')
+        page = browser.new_page(viewport={'width':1440,'height':850})
+        page.goto(url)
+        ready(page)
+        revision = campaign.get()['revision']
+        tab(page,'reporting')
+        row = report_row(page,model,secondary)
+        hints = row.locator('.campaign-discrepancy')
+        for name, quantity in [('dailyOrders',4),('smallOrderCancellations',0),('conversions',2),
+                               ('launchCancellations',13),('directOrders',7)]:
+            view(page,name)
+            expect(hints).to_have_text([f'自动 {quantity}'])
+            expect(row.locator('[data-day=D1] small')).to_be_visible()
+        expect(hints).to_have_attribute('title','填报值 10，自动分析 7，差额 +3')
+        expect(page.locator('#save')).to_be_disabled()
+        page.set_viewport_size({'width':390,'height':844})
+        grid = page.locator('.report-timeline')
+        grid.evaluate('el=>el.scrollLeft=el.scrollWidth')
+        expect(hints).to_have_text(['自动 12,345'])
+        assert hints.evaluate('el=>el.scrollWidth<=el.clientWidth')
+        grid.evaluate('el=>el.scrollLeft=0')
+        expect(hints).to_have_text(['自动 7'])
+        report_cell(row,'D1').click()
+        page.locator('[name=amount]').fill('7')
+        confirm(page)
+        expect(hints).to_have_count(0)
+        page.locator('#undo').click()
+        expect(hints).to_have_text(['自动 7'])
+        assert load.call_count == 5
+        daily['2020-01-03']['direct'] = fact(11)
+        action(page,'order-analysis').click()
+        expect(page.get_by_role('dialog',name='按自动分析填报')).to_be_visible()
+        page.locator('#cancel').click()
+        expect(hints).to_have_attribute('title','填报值 10，自动分析 11，差额 −1')
+        expect(report_cell(row,'D1')).to_have_text('10')
+        assert campaign.get()['revision'] == revision
+        page.close()
+
+
 def check_daily_total_differences(browser, *, admin=False):
     secret = 'test-proxy' if admin else None
     with TemporaryDirectory() as directory, isolated_server(directory, proxy_secret=secret) as (url, store, *_):
@@ -1475,6 +1538,7 @@ if __name__ == '__main__':
         check_legacy_daily_stage_identity(browser)
         check_no_bulk_paste(browser)
         check_order_analysis_fill(browser)
+        check_daily_analysis_differences(browser)
         check_daily_total_differences(browser)
         check_daily_total_differences(browser,admin=True)
         check_cancel_export(browser)
