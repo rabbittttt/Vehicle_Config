@@ -105,7 +105,7 @@ class CampaignApiTests(unittest.TestCase):
 
         book = download(template=True)
         self.assertEqual(book.sheetnames, ['车型与日程','购车权益','营销事件','竞品车型','渠道门店数'])
-        self.assertEqual(book.active.max_column,13)
+        self.assertEqual(book.active.max_column,17)
         self.assertNotIn('编号',next(book['购车权益'].values))
         model = '问界 M9 2026款'
         book.active.append([model,'首销','高配','40–50万'])
@@ -410,7 +410,7 @@ class CampaignApiTests(unittest.TestCase):
         revision = 0
         schedule = template('schedule')
         self.assertEqual(schedule.sheetnames,[SUMMARY])
-        self.assertEqual(schedule.active.max_column,13)
+        self.assertEqual(schedule.active.max_column,17)
         schedule.active.append(['车型甲','阶段一','高配','20–25万','纯电','发布',datetime(2026,11,1),'下午',
                                 datetime(2026,11,2)])
         state = fill_and_save('schedule',schedule)
@@ -471,7 +471,7 @@ class CampaignApiTests(unittest.TestCase):
             try:
                 self.assertEqual(book.sheetnames, [SUMMARY])
                 headers, row = list(book.active.values)
-                self.assertEqual(headers, tuple(SUMMARY_FIELDS[:15]))
+                self.assertEqual(headers, tuple(SUMMARY_FIELDS[:15]+SUMMARY_FIELDS[30:34]))
                 self.assertEqual(row[:3], ('车型甲', '甲一期', tier))
                 self.assertEqual(row[8], datetime(2026, 11, 4))
                 self.assertEqual(row[12], 3)

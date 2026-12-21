@@ -3,6 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 
+from campaign_timing import window as campaign_window
 from order_analysis_source import _name, load_order_facts
 from stage_workbook import (
     CONVERTED, DAILY, DIRECT, MAX_COLUMNS, NO_PREORDER, REPORT_QUANTITIES,
@@ -71,9 +72,10 @@ def _stages(sheets, records):
     stages = []
     for number, row in enumerate(sheets[SUMMARY]['rows'][1:], 2):
         if _get(row, 0):
+            start, end, launch, finish = campaign_window(row)
             stages.append(Stage(_key(row, 1), number, row,
-                                Window(_stamp(_get(row, 8)), _stamp(_get(row, 9))),
-                                Window(_stamp(_get(row, 10)), _stamp(_get(row, 11))),
+                                Window(_stamp(start), _stamp(end)),
+                                Window(_stamp(launch), _stamp(finish)),
                                 NO_PREORDER in row[8:10]))
     scheduled = {stage.key for stage in stages}
     for key, start in _historical_daily_starts(sheets[DAILY], scheduled).items():

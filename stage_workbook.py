@@ -14,6 +14,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.datetime import from_excel
 
 import channel_stores
+import campaign_timing as timing
 from excel_style import style_header
 from generation_names import generation_display_names
 from xlsx_input import MAX_BYTES, WorkbookBatch
@@ -34,12 +35,12 @@ SUMMARY_FIELDS = [PRIMARY, SECONDARY, '产品档位', '能源类型', '发布类
                   '首销结束日期', '小订天数', '首销期天数', PRICE_TIER, '总小订', '小订转大定量',
                   '小订转化率', '大定量', '直接大定量', '直接大定占比', '小订后退定', '小订后退定占比',
                   None, None, '首销期净大定', '净大定率', '首销期锁单',
-                  '留存大定到锁单率', '大定到锁单率']
+                  '留存大定到锁单率', '大定到锁单率', *timing.FIELDS]
 # One-based, in form order. O was the separator between A–N and reported totals.
-SCHEDULE_INPUTS = (1, 2, 3, 15, 4, 5, 8, 6, 9, 10, 7, 11, 12)
+SCHEDULE_INPUTS = (1, 2, 3, 15, 4, 5, 8, 6, 9, 31, 32, 10, 33, 7, 11, 12, 34)
 SUMMARY_TEXT_FIELDS = {*SUMMARY_FIELDS[:7], PRICE_TIER}
 PROGRESS_SHEETS = ('小订期退订进度', CONVERTED, DIRECT, '首销期退订进度')
-DATE_FIELDS = {'留资', '小订开始日期', '小订结束日期', '开始大定日期', '首销结束日期'}
+DATE_FIELDS = {*timing.FIELDS, '留资', '小订开始日期', '小订结束日期', '开始大定日期', '首销结束日期'}
 PREORDER_DATES = ('小订开始日期', '小订结束日期')
 NO_PREORDER = 'NA'
 RATIOS = {18:(17,16), 21:(20,19), 23:(22,16), 27:(26,19), 29:(28,26), 30:(28,19)}
@@ -1155,7 +1156,7 @@ def _report_import_edits(target, source, stages, display_names):
                 raise ValueError(f'{where}：{DAILY_DATE_IMPORT_HINT}')
             if no_orders:
                 raise ValueError(f'{where} 为无小订阶段，不能填报小订量')
-            start = _get(stage_rows[0],8)
+            start = timing.window(stage_rows[0])[0]
             if not _is_date(start):
                 raise ValueError(f'{where} 请先在车型与日程中填写小订开始日期，再导入 {axis}')
             try:
@@ -1243,7 +1244,7 @@ def _stage_quantity(name, records, stage):
     """Count each in-period day once. Extra observations belong to neither the sum nor the completeness test."""
     daily = name == DAILY
     offset = 8 if daily else 10
-    start, end = _get(stage,offset), _get(stage,offset+1)
+    start, end = timing.window(stage)[offset-8:offset-6]
     if daily and not start and not end and len(records) == 1:
         # Older undated summaries used the full set of dates in their own block.
         head, row = records[0]
@@ -1617,6 +1618,7 @@ def validate_publication(data):
         if not key[0] or key in seen:
             raise ValueError(f'{SUMMARY}第 {n} 行缺少代际名或车型与二级代际重复')
         seen.add(key)
+        timing.window(row,strict=True)
         for a,b in ((8,9),(10,11)):
             duration = _days(_get(row,a),_get(row,b))
             if duration is not None and duration < 1:
@@ -1673,7 +1675,7 @@ def reporting_workbook(data, selection, template=False):
         raise ValueError('导出结束日期早于开始日期')
     source = {sheet['name']:sheet for sheet in data['sheets']} if data else {}
     summary = source[SUMMARY]['rows'][1:] if source else []
-    starts = {_key(row,1):_get(row,8) for row in summary}
+    starts = {_key(row,1):timing.window(row)[0] for row in summary}
     models = selection.get('models', [])
     if not isinstance(models,list):
         raise ValueError('导出车型条件无效')
@@ -1812,7 +1814,7 @@ def build_export_workbook(data, selection):
         header = ['留资日期' if col==8 else SUMMARY_FIELDS[col-1] for col in SCHEDULE_INPUTS]
         sheet = {**sheet, 'rows':[header], 'headerRows':[1]}
     else:
-        sheet = {**sheet, 'rows':[row[:15] for row in sheet['rows']]}
+        sheet = {**sheet, 'rows':[[_get(row,i) for i in (*range(15),30,31,32,33)] for row in sheet['rows']]}
     book = Workbook()
     book.remove(book.active)
     _append_excel_sheet(book, sheet, models)

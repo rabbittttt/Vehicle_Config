@@ -283,7 +283,7 @@ const campaignEditor = (() => {
   const priceTier = 14;
   const vehicleSpecs = [2,priceTier,3];
   const scheduleGroups = [
-    ['车型资料',[0,1,...vehicleSpecs]], ['发布信息',[4,7]], ['小订期',[5,8,9,12]], ['首销期',[6,10,11,13]],
+    ['车型资料',[0,1,...vehicleSpecs]], ['发布信息',[4,7]], ['小订期',[5,8,30,31,9,32,12]], ['首销期',[6,10,11,33,13]],
   ];
   const scheduleColumns = scheduleGroups.flatMap(([,columns])=>columns);
   const smallOrderTotals = [15,16,21];
@@ -318,7 +318,7 @@ const campaignEditor = (() => {
   function summaryRows(query, columns, extraMatch) {
     const info = sheet(summaryName);
     const matchesName=identitySearch(query);
-    return info.rows.map((r,i)=>({r,row:i+1,release:dateKey(r[10])})).slice(1)
+    return info.rows.map((r,i)=>({r,row:i+1,release:dateKey(current.effectiveDates?.[i-1]?.[2]||r[10])})).slice(1)
       .filter(({r,row})=>r[0] && matchesModelAndYear(r[0],r[1]) &&
         (matchesName(r[0],r[1]) || matched(columns.map(index=>r[index]),query) || extraMatch?.(row) || (columns.includes(8) && noSmallOrders(r) && matched(['无小订'],query))))
       .sort(byRelease);
@@ -489,9 +489,9 @@ const campaignEditor = (() => {
       <td><span class="identity-name">${esc(r[0])}</span>${r[1] ? `<small>${esc(r[1])}</small>` : ''}</td>
       <td><dl class="vehicle-specs">${specs.map(i=>`<div><dt>${esc(fields[i])}</dt><dd>${esc(displayValue(r[i]))}</dd></div>`).join('')}</dl></td>
       <td data-label="发布信息">${esc(displayValue(r[4]))}${r[7] ? `<small>留资 ${esc(r[7])}</small>` : ''}</td>
-      <td data-label="小订期">${noSmallOrders(r) ? '无小订' : periodSummary(r[8],r[9],r[5],r[12])}</td>
-      <td data-label="首销期">${periodSummary(r[10],r[11],r[6],r[13])}</td>
-      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}</td>
+      <td data-label="小订期">${noSmallOrders(r) ? '无小订' : periodSummary(r[30]||r[8],r[32]||r[9],r[5],current.effectiveDates[row-2]?.[4])}${r[30]?'<small>盲订 · '+(r[31]?esc(r[31])+' 公开':'待公开')+'</small>':''}${r[32]?'<small>小订已延期</small>':''}</td>
+      <td data-label="首销期">${periodSummary(current.effectiveDates[row-2]?.[2],current.effectiveDates[row-2]?.[3],r[6],current.effectiveDates[row-2]?.[5])}${r[33]?'<small>首销已延期</small>':''}</td>
+      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}${!readonly&&current.publishedRevision?action('timing','盲订与延期',`class="link" data-row="${row}"`):''}</td>
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料', Boolean(query||brand||model||year));
   }
@@ -628,14 +628,16 @@ const campaignEditor = (() => {
       });
       return variants.get(secondary);
     }
-    for (const row of stages()) {
+    const schedule=sheet(summaryName).rows;
+    for (const [index,row] of schedule.entries()) {
+      if(!index||!row?.[0])continue;
       const stage = findStage(row[0], row[1] || '');
       // Duplicate summary identities do not unambiguously specify an anchor.
-      stage.start = stage.hasSummary ? '' : dateKey(row[8]);
-      stage.release = stage.hasSummary ? '' : dateKey(row[10]);
+      stage.start = stage.hasSummary ? '' : dateKey(row[30] || row[8]);
+      stage.release = stage.hasSummary ? '' : dateKey(current.effectiveDates?.[index-1]?.[2] || row[10]);
       stage.noSmallOrders = noSmallOrders(row) && (!stage.hasSummary || stage.noSmallOrders);
       stage.hasSummary = true;
-      const end = dateKey(row[9]);
+      const end = dateKey(row[32] || row[9]);
       if (stage.start && end) lastDailyDay = Math.max(lastDailyDay,dayNumber(end)-dayNumber(stage.start)+1);
       stage.openEnded = !end;
     }
@@ -936,7 +938,7 @@ const campaignEditor = (() => {
     if (!Number.isFinite(amount) || amount<0) throw Error('数值须为有限的非负数');
     return percent || text.endsWith('%') ? amount/100 : amount;
   }
-  function dateField(label) { return label==='留资' || String(label).includes('日期'); }
+  function dateField(label) { return label==='留资' || String(label).includes('日期') || String(label).endsWith('延期至'); }
   function rowForm(info,row,indexes,title,groups=null,readOnly=readonly) {
     const r = info.rows[row-1] || [];
     const head = (info.headerRows || [1]).filter(x=>x<=row).at(-1) || 1;
@@ -956,7 +958,8 @@ const campaignEditor = (() => {
       const label = field==='留资'?'留资日期':field;
       const total = info.name===summaryName && totalColumns.includes(i);
       const historicSmallTotal = total && noSmallOrders(r) && smallOrderTotals.includes(i);
-      const heading = esc(label)+unit;
+      const planned=groups===scheduleGroups && r.slice(30,34).some(Boolean) && [8,9,10,11,12,13].includes(i);
+      const heading = (planned?'原定':'')+esc(label)+unit;
       const totalAttr = total ? ` data-review-total="${i}"` : '';
       if (readOnly || computed || historicSmallTotal) return `<label>${heading}<output aria-label="${esc(label)}${unit}"${totalAttr}>${esc(val==='NA' && date ? '无小订' : displayValue(val))}</output></label>`;
       // Keep the manual input empty when the visible total is a daily fallback.
@@ -997,7 +1000,7 @@ const campaignEditor = (() => {
       for (const {i,number,percent,adminTotal,original} of changes) {
         const noOrders = groups===scheduleGroups && values.has('noSmallOrders');
         if (noOrders && (i===5 || i===12)) continue;
-        const raw = noOrders && (i===8 || i===9) ? 'NA' : String(values.get('f'+i)).trim();
+        const raw = noOrders && [30,31,32].includes(i) ? '' : noOrders && (i===8 || i===9) ? 'NA' : String(values.get('f'+i)).trim();
         if (raw===original) continue;
         pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null,...(adminTotal?{adminTotal:true}:{})});
       }
@@ -1005,6 +1008,21 @@ const campaignEditor = (() => {
       await apply(pending,rosterChange?scheduleExcel.nextStep(true):undefined);
     },'应用');
     const switchSmallOrders=$('#dialog-body [name=noSmallOrders]');
+    if(switchSmallOrders){
+      const form=switchSmallOrders.form;
+      const smallEnd=form.elements.f9, launch=form.elements.f10;
+      const midnight=smallEnd.value && launch.value && dayNumber(launch.value)-dayNumber(smallEnd.value)===1;
+      smallEnd.onchange=()=>{if(smallEnd.value)launch.value=offsetDate(smallEnd.value,midnight?1:0);};
+      launch.onchange=()=>{
+        if(!switchSmallOrders.checked && launch.value && dayNumber(launch.value)-dayNumber(smallEnd.value)!==1)
+          smallEnd.value=offsetDate(launch.value,midnight?-1:0);
+      };
+      const blind=form.elements.f30,reveal=form.elements.f31;
+      blind.onchange=()=>{
+        if(blind.value&&!reveal.value&&form.elements.f8.value>blind.value)reveal.value=form.elements.f8.value;
+        if(!blind.value)reveal.value='';
+      };
+    }
     if (switchSmallOrders) switchSmallOrders.onchange=()=>{
       $('#small-order-dates').hidden=switchSmallOrders.checked;
     };
@@ -1314,6 +1332,26 @@ const campaignEditor = (() => {
       const stage=reportIndex().models.get(record[0])?.get(secondary);
       rowForm(p.s,row,p.days,subject+' · '+viewLabels[view],null,readonly || (stage && !acceptsMetric(stage)));
       return;
+    }
+    if(kind==='timing'){
+      const r=sheet(summaryName).rows[row-1];
+      const local=Array.from({length:4},(_,i)=>r[30+i]??null);
+      const pending=edits.some(e=>e.sheet===summaryName&&e.row===row&&e.col>=31);
+      return window.openCampaignTiming({model:r[0],secondary:r[1]||'',local:pending?local:null,
+        localRevision:pending?saved.revision:null,
+        request:(path,body)=>path.endsWith('-publish')?writeApi(path,body):api(path,body),
+        afterPublish:async(result,changes)=>{
+          if(!isDirty())return load();
+          const published=new Set(Object.keys(changes).flatMap(id=>({blind:[31,32],small:[33],launch:[34]})[id]));
+          const remaining=edits.filter(e=>!(e.sheet===summaryName&&e.row===row&&published.has(e.col)));
+          if(!remaining.length)return load();
+          const latest=await api('campaign/state');
+          if(saved.revision===result.revision-1 && latest.revision===result.revision && !saved.viewToken){
+            const refreshed=await api('campaign/preview',{revision:latest.revision,edits:remaining});
+            saved=latest;current=refreshed;edits=remaining;undo=[];redo=[];
+          }else current=await draftRequest('campaign/preview',edits);
+          renderKeepingScroll();
+        }});
     }
     if(kind==='stage'||kind==='totals'){
       const s=sheet(summaryName);

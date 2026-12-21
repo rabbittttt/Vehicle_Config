@@ -1,0 +1,14 @@
+dialog.campaign-timing{box-sizing:border-box;width:min(420px,94vw);max-height:90dvh;margin:auto;padding:20px;border:1px solid #8792a540;border-radius:16px;background:Canvas;color:CanvasText;box-shadow:0 15px 54px #06163222;font:14px/1.6 system-ui,sans-serif}
+.campaign-timing::backdrop{background:#0b172a50}
+.campaign-timing [hidden]{display:none!important}
+.campaign-timing h3{margin:0 0 14px;font-size:16px;overflow-wrap:anywhere}
+.campaign-timing :is(label,small){display:block;margin-top:7px}
+.campaign-timing small{color:inherit;opacity:.72;margin-top:3px}
+.campaign-timing :is(select,input,button){font:inherit;box-sizing:border-box;background:Canvas;color:CanvasText;border-radius:9px;border:1px solid #8792a565;height:34px;padding:0 10px;max-width:100%}
+.campaign-timing :is(select,input){width:100%;display:block;margin-top:4px}
+.campaign-timing footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.campaign-timing footer button:last-child{background:#2855db;color:white;border:0}
+.campaign-timing button:disabled{opacity:.6}
+.campaign-timing .comparison:not(:empty){margin-top:14px;padding:10px;border-radius:10px;background:#8a96bb14;font-size:13px}
+.campaign-timing .changed{font-weight:650}
+.campaign-timing p:empty{display:none}

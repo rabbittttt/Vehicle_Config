@@ -181,7 +181,7 @@ class ModuleImportTests(unittest.TestCase):
             summary['AD1'] = '总小订'
             summary['AE1'] = '临时指标'
             summary['AE2'] = '#REF!'
-            summary['AF2'] = '#DIV/0!'
+            summary['AI2'] = '#DIV/0!'
             book.create_sheet('小订按天')['XFD1'] = '=NA()'
             out = BytesIO()
             book.save(out)

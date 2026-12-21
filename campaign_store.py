@@ -12,6 +12,7 @@ from tempfile import NamedTemporaryFile
 from catalog import Conflict, now, read_history_page
 import product_profiles
 import channel_stores
+import campaign_timing as timing
 from campaign_merge import merge_workbooks, recalled_base, remember_base, rename_cached_workbooks
 from stage_workbook import (
     BACKFILLED, DAILY, DATE_FIELDS, IMPORT_SHEETS, LEGACY_DAILY, NO_PREORDER, PREORDER_DATES,
@@ -65,6 +66,7 @@ def _report_payload(editor_payload):
     """Existing report readers accept only ISO dates or null in date columns."""
     data = json.loads(editor_payload)
     channel_stores.project(data)
+    timing.project(data["sheets"][0])
     for sheet in data['sheets']:
         marked = []
         for number, row, columns in _preorder_date_rows(sheet):
@@ -119,6 +121,7 @@ def decode_workbook(payload):
                 row.pop()
                 while row and row[-1] is None:
                     row.pop()
+    timing.restore(data['sheets'][0])
     header = data['sheets'][0]['rows'][0]
     # Retain physical column offsets for saved edits and downstream readers.
     # Normalize older summary headers only in the editor representation.
@@ -142,7 +145,7 @@ def _edited_workbook(draft, edits, *, observe=None, display_names=None):
     data = apply_edits(draft, edits, observe=observe, display_names=display_names)
     # Keep editor previews and restored editions identical after report padding.
     for row in data['sheets'][0]['rows'][1:]:
-        if NO_PREORDER in row[8:10]:
+        if NO_PREORDER in row[8:10] or len(row) > 30:
             while row and row[-1] is None:
                 row.pop()
     return data
@@ -523,6 +526,7 @@ class CampaignStore:
         daily_totals = review_daily_totals(data, issues=issues)
         return {
             **data,
+            'effectiveDates': [timing.effective(r)[8:14] for r in data['sheets'][0]['rows'][1:]],
             'reviewDailyTotals': daily_totals,
             'reviewDailyIssues': issues,
             'summaryRates': [[rate-1, top-1, bottom-1] for rate,(top,bottom) in RATIOS.items()],
@@ -622,7 +626,58 @@ class CampaignStore:
                 error = str(exc)
         return {'revision':revision, 'publishedRevision':row['published_revision'], 'changes':changes, 'error':error}
 
-    def _update(self, db, row, data, action, actor, *, previous=None):
+    def timing(self, request, actor=None):
+        """Only apply selected fields to the published stage, never publish the draft."""
+        key = (request.get('model'), request.get('secondary') or '')
+        def locate(data):
+            hits = [(i, r) for i,r in enumerate(data['sheets'][0]['rows'][1:],2)
+                    if r and (r[0], (r[1] if len(r)>1 else '') or '') == key]
+            if len(hits) != 1:
+                raise ValueError('请先在车型与日程发布该车型和阶段，核对代际名后再试')
+            return hits[0]
+
+        with self._write() as db:
+            row = self._editing_row(db)
+            draft = self._draft(row)
+            published = channel_stores.unpack(decode_workbook(row['published_data']))
+            pn, base = locate(published)
+            dn, staged = locate(draft)
+            result = dict(revision=row['revision'], publishedRevision=row['published_revision'],
+                          dates=list(timing.window(base)), planned=base[8:12],
+                          published=timing.values(base), draft=timing.values(staged))
+            if 'changes' not in request:
+                if actor is not None:
+                    raise ValueError('请选择发布项目')
+                return result
+            self._check(row, request.get('revision'))
+            changes = request['changes']
+            if not isinstance(changes,dict) or not changes or changes.keys()-timing.GROUPS.keys():
+                raise ValueError('请选择盲订、小订延期或首销延期')
+            def update(data, number):
+                edits = []
+                for group, values in changes.items():
+                    slots = timing.GROUPS[group]
+                    if not isinstance(values,list) or len(values)!=len(slots):
+                        raise ValueError('日程字段不完整')
+                    for col, value in zip(slots,values):
+                        edits.append(dict(sheet=SUMMARY,row=number,col=col+1,value=value))
+                return _edited_workbook(data, edits)
+            candidate = update(published, pn)
+            updated = locate(candidate)[1]
+            result['after'] = list(timing.window(updated, strict=True))
+            result['changed'] = timing.values(updated) != result['published']
+            if actor is None:
+                return result
+            if not result['changed']:
+                raise ValueError('所选日程与已发布版本一致')
+            merged = update(draft, dn)
+            # Unrelated draft fields, including unfinished dates, stay editable.
+            self._update(db, row, encode(merged), '发布', actor, published=encode(candidate))
+            result.update(revision=row['revision']+1, publishedRevision=row['published_revision']+1)
+        result['projectionError'] = self._project()
+        return result
+
+    def _update(self, db, row, data, action, actor, *, previous=None, published=None):
         if previous is None:
             previous = backfill_totals(self._draft(row))
         remember_base(db,row['revision'],previous)
@@ -631,7 +686,7 @@ class CampaignStore:
         timestamp = now()
         if action == '发布':
             edition += 1
-            db.execute('INSERT INTO publications VALUES (?, ?, ?, ?)', (edition, _report_payload(data), actor, timestamp))
+            db.execute('INSERT INTO publications VALUES (?, ?, ?, ?)', (edition, _report_payload(published or data), actor, timestamp))
         db.execute('UPDATE draft SET revision=?, published_revision=?, data=? WHERE id=1',
                    (revision, edition, data))
         db.execute('INSERT INTO activity VALUES (?, ?, ?, ?)', (revision, action, actor, timestamp))
