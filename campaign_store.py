@@ -524,9 +524,14 @@ class CampaignStore:
             data = backfill_totals(self._draft(row))
         issues = {}
         daily_totals = review_daily_totals(data, issues=issues)
+        published = self._editor_data(row['published_data'])
         return {
             **data,
             'effectiveDates': [timing.effective(r)[8:14] for r in data['sheets'][0]['rows'][1:]],
+            'publishedTimings': [
+                [r[0], (r[1] if len(r) > 1 else None) or '', *timing.values(r)]
+                for r in published['sheets'][0]['rows'][1:] if r
+            ],
             'reviewDailyTotals': daily_totals,
             'reviewDailyIssues': issues,
             'summaryRates': [[rate-1, top-1, bottom-1] for rate,(top,bottom) in RATIOS.items()],
@@ -534,7 +539,7 @@ class CampaignStore:
             'generationDisplayNames': row['display_names'],
             'revision': row['revision'],
             'publishedRevision': row['published_revision'],
-            'hasUnpublishedChanges': (data if shared is None else shared) != self._editor_data(row['published_data']),
+            'hasUnpublishedChanges': (data if shared is None else shared) != published,
             'projectionPending': bool(error),
             'projectionError': error,
             'edits': [],

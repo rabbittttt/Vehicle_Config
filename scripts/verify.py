@@ -23,6 +23,7 @@ def main():
     run(sys.executable,'-B','-m','unittest','discover','-s','tests','-q')
     run(sys.executable,'-B','tests/browser_campaign.py')
     run(sys.executable,'-B','tests/browser_no_preorder.py')
+    run(sys.executable,'-B','tests/browser_timing.py')
     run(sys.executable,'-B','tests/browser_profiles.py')
     run(sys.executable,'-B','tests/browser_brand_filter.py')
     if args.full:

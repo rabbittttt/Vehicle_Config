@@ -771,6 +771,12 @@ footer #error-notice {
   .history-more > summary { min-height:36px; line-height:36px; }
 }
 .campaign-field-group{border:0;margin:0;padding:0;min-width:0}
+.timing-publication { padding:10px 12px; border-radius:10px; background:var(--table-head); }
+.timing-publication > div:first-child { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.timing-publication select { width:auto; max-width:100%; }
+.timing-publication button { margin-inline-start:auto; }
+.timing-publication [role=status]:not(:empty) { margin-top:8px; color:var(--muted); font-size:13px; line-height:1.7; }
+.timing-publication .changed { color:var(--text); font-weight:600; }
 .campaign-field-group legend{font-weight:600;margin-bottom:.5rem;padding:0}
 @media (min-width:760px) {
   .campaign-field-group .vehicle-fields { grid-template-columns:repeat(6,minmax(0,1fr)); }

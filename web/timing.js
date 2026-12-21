@@ -33,7 +33,25 @@
     return request;
   }
 
-  window.openCampaignTiming=async ({model,secondary='',group='blind',request,afterPublish,local,localRevision})=>{
+  function compare(summary,result,changes){
+    summary.replaceChildren();
+    if(changes.blind && result.published[1]!==changes.blind[1]){
+      const line=document.createElement('div');
+      line.textContent='配置公开　'+(result.published[1]||'—')+' → '+(changes.blind[1]||'—');
+      line.className='changed';
+      summary.append(line);
+    }
+    labels.forEach((name,i)=>{
+      const line=document.createElement('div');
+      const changed=result.dates[i]!==result.after[i];
+      line.textContent=name+'　'+(result.dates[i]||'—')+(changed?' → '+(result.after[i]||'—'):'');
+      if(changed)line.className='changed';
+      summary.append(line);
+    });
+  }
+  window.campaignTiming={sets,names,compare};
+
+  window.openCampaignTiming=async ({model,secondary='',group='blind',afterPublish})=>{
     if(document.querySelector('.campaign-timing'))return;
     const dialog=document.createElement('dialog');
     dialog.className='campaign-timing';
@@ -49,10 +67,9 @@
     document.body.append(dialog);
     dialog.showModal();
     try {
-      const send=request||await portalRequest();
+      const send=await portalRequest();
       const key={model,secondary};
       const state=await send('campaign/timing',key);
-      if(local && state.revision!==localRevision)throw Error('日程已更新，请先保存并核对本页草稿');
       const active=state.planned[0]==='NA'?['launch']:Object.keys(sets);
       for(const id of active)select.add(new Option(names[id],id));
       if(active.length>1)select.add(new Option('三项一起发布','all'));
@@ -62,7 +79,7 @@
         const label=document.createElement('label'),input=document.createElement('input');
         label.textContent=name;
         input.type='date';
-        input.value=(local||state.draft)[i]||'';
+        input.value=state.draft[i]||'';
         const published=document.createElement('small');
         published.textContent='已发布 '+(state.published[i]||'—');
         label.append(input,published);
@@ -94,25 +111,12 @@
           if(publishing){
             form.hidden=submit.hidden=true;
             close.textContent='完成';
-            status.textContent='已发布 v'+result.publishedRevision+(result.projectionError?' · 快照待同步':request?'':' · 待预测刷新');
+            status.textContent='已发布 v'+result.publishedRevision+(result.projectionError?' · 快照待同步':' · 待预测刷新');
             if(afterPublish)await afterPublish(result,changes);
             return;
           }
           if(!result.changed){status.textContent='所选日程与已发布版本一致';return;}
-          summary.replaceChildren();
-          if(groups().includes('blind') && result.published[1]!==changes.blind[1]){
-            const line=document.createElement('div');
-            line.textContent='配置公开　'+(result.published[1]||'—')+' → '+(changes.blind[1]||'—');
-            line.className='changed';
-            summary.append(line);
-          }
-          labels.forEach((name,i)=>{
-            const line=document.createElement('div');
-            const changed=result.dates[i]!==result.after[i];
-            line.textContent=name+'　'+(result.dates[i]||'—')+(changed?' → '+(result.after[i]||'—'):'');
-            if(changed)line.className='changed';
-            summary.append(line);
-          });
+          compare(summary,result,changes);
           status.textContent='';
           preview=true;
           submit.textContent='确认发布';

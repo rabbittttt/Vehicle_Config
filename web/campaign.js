@@ -491,7 +491,7 @@ const campaignEditor = (() => {
       <td data-label="发布信息">${esc(displayValue(r[4]))}${r[7] ? `<small>留资 ${esc(r[7])}</small>` : ''}</td>
       <td data-label="小订期">${noSmallOrders(r) ? '无小订' : periodSummary(r[30]||r[8],r[32]||r[9],r[5],current.effectiveDates[row-2]?.[4])}${r[30]?'<small>盲订 · '+(r[31]?esc(r[31])+' 公开':'待公开')+'</small>':''}${r[32]?'<small>小订已延期</small>':''}</td>
       <td data-label="首销期">${periodSummary(current.effectiveDates[row-2]?.[2],current.effectiveDates[row-2]?.[3],r[6],current.effectiveDates[row-2]?.[5])}${r[33]?'<small>首销已延期</small>':''}</td>
-      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}${!readonly&&current.publishedRevision?action('timing','盲订与延期',`class="link" data-row="${row}"`):''}</td>
+      <td class="operation">${action('stage',readonly?'查看':'编辑',`class="link" data-row="${row}"`)}</td>
       </tr>`).join('');
     $('#content').innerHTML = body ? `<div class="schedule-list">${table(headings,body)}</div>` : empty(query||brand||model||year?'没有匹配的车型与日程':'暂无车型资料', Boolean(query||brand||model||year));
   }
@@ -1000,6 +1000,110 @@ const campaignEditor = (() => {
     if (!Number.isFinite(amount) || amount<0) throw Error('数值须为有限的非负数');
     return percent || text.endsWith('%') ? amount/100 : amount;
   }
+  function bindTimingPublication(form, row, record, fields) {
+    const model=record[0], secondary=record[1]||'';
+    const publishedStage=()=>current.publishedTimings?.find(item=>item[0]===model && item[1]===secondary);
+    let baseline=publishedStage();
+    if(!baseline)return;
+    const title=$('#dialog-title').textContent;
+    let revision=saved.revision;
+    const panel=document.createElement('div');
+    panel.className='wide timing-publication';
+    panel.innerHTML='<div><strong>单独发布</strong><select aria-label="发布项目"></select><button type="button">核对变更</button></div><div role="status"></div>';
+    form.querySelector('details').before(panel);
+    const select=panel.querySelector('select'),button=panel.querySelector('button'),summary=panel.lastElementChild;
+    const input=i=>form.elements['f'+(30+i)];
+    let reviewed=null;
+    function update(event) {
+      reviewed=null;
+      if(!baseline){panel.hidden=true;return;}
+      summary.replaceChildren();
+      button.textContent='核对变更';
+      const controls=form.elements;
+      const sameStage=controls.f0.value.trim()===model && controls.f1.value.trim()===secondary;
+      const pending=Object.keys(campaignTiming.sets).filter(id=>
+        (id==='launch'||!controls.noSmallOrders.checked) &&
+        campaignTiming.sets[id].some(i=>(input(i).value||null)!==baseline[i+2]));
+      panel.hidden=!sameStage||!pending.length;
+      const edited=pending.find(id=>campaignTiming.sets[id].some(i=>input(i)===event?.target));
+      const selected=edited||select.value;
+      select.replaceChildren(...pending.map(id=>new Option(campaignTiming.names[id],id)));
+      select.hidden=pending.length<=1;
+      panel.querySelector('strong').textContent=pending.length===1?'单独发布 · '+campaignTiming.names[pending[0]]:'单独发布';
+      if(pending.length>1)select.add(new Option('以上一起发布','all'));
+      if([...select.options].some(o=>o.value===selected))select.value=selected;
+    }
+    form.addEventListener('input',update);
+    form.addEventListener('change',update);
+    update();
+    button.onclick=async()=>{
+      if(busy || panel.hidden)return;
+      const ids=select.value==='all'?[...select.options].slice(0,-1).map(o=>o.value):[select.value];
+      const changes=Object.fromEntries(ids.map(id=>[id,campaignTiming.sets[id].map(i=>input(i).value||null)]));
+      const request={model,secondary,revision,changes};
+      const publishing=Boolean(reviewed);
+      let success,refreshed=false;
+      await run(async()=>{
+        $('#dialog-error').textContent='';
+        if(!publishing){
+          const result=await api('campaign/timing',request);
+          if(!result.changed)throw Error('所选日程与已发布版本一致');
+          reviewed=request;
+          campaignTiming.compare(summary,result,changes);
+          button.textContent='确认发布';
+          return;
+        }
+        success=await writeApi('campaign/timing-publish',reviewed);
+        const columns=new Set(ids.flatMap(id=>campaignTiming.sets[id]).map(i=>31+i));
+        const remaining=edits.filter(edit=>!(edit.sheet===summaryName && edit.row===row && columns.has(edit.col)));
+        const latest=await api('campaign/state');
+        if(!remaining.length && latest.revision===success.revision)accept(latest);
+        else if(!saved.viewToken && latest.revision===success.revision){
+          const preview=await api('campaign/preview',{revision:latest.revision,edits:remaining});
+          saved=latest;current=preview;edits=remaining;undo=[];redo=[];
+          renderKeepingScroll();
+        }else{
+          // The shared row order may have changed. Replay against the original view.
+          const committedDates=[...columns].map(col=>({sheet:summaryName,row,col,value:form.elements['f'+(col-1)].value||null}));
+          const next=remaining.concat(committedDates);
+          current=await draftRequest('campaign/preview',next);
+          edits=next;undo=[];redo=[];
+          renderKeepingScroll();
+        }
+        // Keep other inputs in the open form, including edits that have not been applied yet.
+        const committed=new Map();
+        for(const field of fields)if(columns.has(field.i+1)){
+          const key='f'+field.i;
+          field.original=form.elements[key].value;
+          committed.set(key,field.original);
+        }
+        initialForm=JSON.stringify(JSON.parse(initialForm).map(([key,value])=>[key,committed.get(key)??value]));
+        refreshed=true;
+      },publishing?'正在发布…':'正在核对…');
+      if(success){
+        const message='已发布 v'+success.publishedRevision+(success.projectionError?' · 快照待同步':'');
+        if(!refreshed){
+          baseline=null;
+          update();
+          $('#dialog-error').textContent=message+'，页面未刷新。'+$('#dialog-error').textContent;
+          return;
+        }
+        if(!hasFormInput()){
+          $('#dialog').close();
+          notice(message,Boolean(success.projectionError));
+        }else{
+          revision=success.revision;
+          baseline=publishedStage();
+          update();
+          $('#dialog-title').textContent=title+' · '+message;
+        }
+      }else if(reviewed && !publishing){
+        button.focus({preventScroll:true});
+        panel.scrollIntoView({block:'nearest'});
+      }
+    };
+  }
+
   function dateField(label) { return label==='留资' || String(label).includes('日期') || String(label).endsWith('延期至'); }
   function rowForm(info,row,indexes,title,groups=null,readOnly=readonly) {
     const r = info.rows[row-1] || [];
@@ -1072,6 +1176,7 @@ const campaignEditor = (() => {
     const switchSmallOrders=$('#dialog-body [name=noSmallOrders]');
     if(switchSmallOrders){
       const form=switchSmallOrders.form;
+      if(row<=info.rows.length && current.publishedRevision)bindTimingPublication(form,row,r,changes);
       const smallEnd=form.elements.f9, launch=form.elements.f10;
       const midnight=smallEnd.value && launch.value && dayNumber(launch.value)-dayNumber(smallEnd.value)===1;
       smallEnd.onchange=()=>{if(smallEnd.value)launch.value=offsetDate(smallEnd.value,midnight?1:0);};
@@ -1397,26 +1502,6 @@ const campaignEditor = (() => {
       const stage=reportIndex().models.get(record[0])?.get(secondary);
       rowForm(p.s,row,p.days,subject+' · '+viewLabels[view],null,readonly || (stage && !acceptsMetric(stage)));
       return;
-    }
-    if(kind==='timing'){
-      const r=sheet(summaryName).rows[row-1];
-      const local=Array.from({length:4},(_,i)=>r[30+i]??null);
-      const pending=edits.some(e=>e.sheet===summaryName&&e.row===row&&e.col>=31);
-      return window.openCampaignTiming({model:r[0],secondary:r[1]||'',local:pending?local:null,
-        localRevision:pending?saved.revision:null,
-        request:(path,body)=>path.endsWith('-publish')?writeApi(path,body):api(path,body),
-        afterPublish:async(result,changes)=>{
-          if(!isDirty())return load();
-          const published=new Set(Object.keys(changes).flatMap(id=>({blind:[31,32],small:[33],launch:[34]})[id]));
-          const remaining=edits.filter(e=>!(e.sheet===summaryName&&e.row===row&&published.has(e.col)));
-          if(!remaining.length)return load();
-          const latest=await api('campaign/state');
-          if(saved.revision===result.revision-1 && latest.revision===result.revision && !saved.viewToken){
-            const refreshed=await api('campaign/preview',{revision:latest.revision,edits:remaining});
-            saved=latest;current=refreshed;edits=remaining;undo=[];redo=[];
-          }else current=await draftRequest('campaign/preview',edits);
-          renderKeepingScroll();
-        }});
     }
     if(kind==='stage'||kind==='totals'){
       const s=sheet(summaryName);

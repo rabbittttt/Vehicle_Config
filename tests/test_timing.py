@@ -84,6 +84,10 @@ class TimingTests(TestCase):
         self.assertEqual(self.db.published()['sheets'][0]['rows'][1][9:12],
                          ['2026-08-20','2026-08-20','2026-08-31'])
         state=self.db.get()
+        self.assertEqual(state['publishedTimings'], [
+            ['车型甲', '首发', '2026-08-01', '2026-08-10', None, None],
+            ['车型甲', '增配', None, None, None, None],
+        ])
         self.assertEqual(state['effectiveDates'][0][0:4],
                          ['2026-08-01','2026-08-23','2026-08-23','2026-09-05'])
         raw=export_workbook(state,{'scope':'schedule'})
