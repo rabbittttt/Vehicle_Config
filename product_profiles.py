@@ -9,6 +9,7 @@ from openpyxl import load_workbook
 
 from benefit_onepage import header_key, legacy_scope
 from catalog import Conflict, now
+from order_source import Report, report_snapshot
 from campaign_merge import MergeConflict
 
 EMPTY = {'benefits': [], 'rivals': []}
@@ -67,7 +68,29 @@ def _lock_versions(path, file_identity):
     return {key:tuple(versions) for key,versions in catalog.items()}
 
 
+@lru_cache(maxsize=2)
+def _report_versions(ref):
+    # The published dictionary includes versions without orders.
+    catalog = {}
+    with report_snapshot([ref]) as (db, current):
+        for identity, name, label in db.execute("""
+            SELECT s.subject_key, s.name, i.label FROM op2_series s JOIN op2_mix_item i USING(series_id)
+            WHERE s.report_id=? AND s.grain='month' AND s.scope IN ('generation','combined','model')
+              AND i.role='option' AND i.dimension='版本'
+            ORDER BY s.sort_no,s.series_id,i.item_no
+        """, (ref.report_id,)):
+            if label.strip():
+                versions = catalog.setdefault(''.join(name.split()).casefold(), {})
+                versions[label.strip()] = None
+                if identity.startswith(('gen:', 'model:')):
+                    original = identity.split(':', 1)[1]
+                    catalog.setdefault(''.join(original.split()).casefold(), versions)
+    return {key: tuple(versions) for key, versions in catalog.items()}
+
+
 def benefit_version_catalog(path):
+    if isinstance(path, Report):
+        return _report_versions(path)
     stat = path.stat()
     return _lock_versions(path, (stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
 

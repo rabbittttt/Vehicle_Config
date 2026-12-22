@@ -185,14 +185,13 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     model = parse_qs(urlsplit(self.path).query).get('model', [''])[0]
                     try:
                         source = lock_workbook_path(root)
-                    except SourceError as exc:
-                        return self.send(200,{'versions':[], 'error':str(exc)})
-                    try:
                         if path.endswith('/benefit-version-catalog'):
                             return self.send(200,{'catalog':product_profiles.benefit_version_catalog(source)})
                         versions = product_profiles.benefit_versions(source, model)
+                    except SourceError as exc:
+                        return self.send(200,{'versions':[], 'error':str(exc)})
                     except (OSError, ValueError, zipfile.BadZipFile, KeyError) as exc:
-                        print(f'购车权益版本来源 {source}: {exc}',file=sys.stderr)
+                        print(f'购车权益版本来源 {product_profiles.LOCK_WORKBOOK}: {exc}',file=sys.stderr)
                         return self.send(200,{'versions':[], 'error':'无法读取《鸿蒙智行锁单选配比例分析.xlsx》，请检查订单汇总目录中的文件。'})
                     return self.send(200,{'versions':versions})
                 if path=='/api/rules/state':return self.send(200,rules.get())

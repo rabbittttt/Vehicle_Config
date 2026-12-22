@@ -8,7 +8,7 @@ from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 from zlib import error as ZlibError
 
-from order_source import SourceError, resolve_files
+from order_source import Report, SourceError, report_snapshot, resolve_files
 
 from openpyxl import load_workbook
 from openpyxl.utils import get_column_letter
@@ -246,8 +246,8 @@ def _cancel(sheet, kind, epoch, notes):
     hourly = kind == '小订分时退订'
     headers = ({'day': ('小订日期', '下单日期', '日期'), 'hour': ('小订小时', '小时', '时段'),
                 'small': ('小订数', '小订数量')} if hourly else
-               {'day': ('取消日期', '退订日期', '日期'), 'small_cancel': ('当日小订退', '当日小订退订'),
-                'cumulative_cancel': ('累计小订退', '累计小订退订')})
+               {'day': ('取消日期', '退订日期', '日期'), 'small_cancel': ('当日小订退', '当日小订退订', '当日小订后退订'),
+                'cumulative_cancel': ('累计小订退', '累计小订退订', '累计小订后退订')})
     rows = iter(enumerate(sheet.values, 1))
     for number, row in rows:
         labels = [str(value or '').strip() for value in row]
@@ -363,6 +363,114 @@ def _report_files(root, reports, notes):
             yield path, report
 
 
+def _native_metrics(db, sid, report, grain):
+    """Return the same day, metric, count, rank and stage provenance as Excel."""
+    if report in MIX_LABELS:
+        for day, dimension, value in db.execute("""
+              SELECT p.period_key, i.dimension, m.quantity FROM op2_mix_item i
+              JOIN op2_mix m USING(series_id,item_no)
+              JOIN op2_period p USING(series_id,period_no)
+              WHERE i.series_id=? AND i.role='kpi' AND p.status='observed'
+                AND p.period_key NOT IN ('total','last28') AND m.quantity IS NOT NULL
+              """, (sid,)):
+            if dimension in MIX_LABELS[report]:
+                yield day, report, value, 0 if report == 'small' else 1, dimension, {}
+    elif report == 'launch':
+        periods = list(db.execute("""
+              SELECT p.period_key, substr(p.start_at,1,10), l.converted,l.direct,l.retained,l.locked,
+                     l.retained_cum,l.locked_cum FROM op2_launch l JOIN op2_period p USING(series_id,period_no)
+              WHERE p.series_id=? AND p.status='observed' AND p.period_key<>'total'
+              ORDER BY p.period_no""", (sid,)))
+        anchors, stage = _launch_anchors([r[0] for r in periods], [r[1] for r in periods])
+        fields = ('converted', 'direct', 'net', 'lock', 'cumulative_net', 'cumulative_lock')
+        for i, (key, day, *counts) in enumerate(periods):
+            for metric, value in zip(fields, counts):
+                cumulative = metric.startswith('cumulative_')
+                if value is not None and (not cumulative or (stage and anchors[i])):
+                    yield day, metric, value, 0, key, stage if cumulative else {}
+    elif grain == 'day':
+        for day, small, big, total, cumulative in db.execute("""
+              SELECT p.period_key, c.small_cancel,c.order_cancel,c.cancelled,c.small_cancel_cum
+              FROM op2_cancel_day c JOIN op2_period p USING(series_id,period_no)
+              WHERE p.series_id=? AND p.status='observed' AND p.period_key<>'total'""", (sid,)):
+            if None in (small, big) or small + big != total:
+                raise ValueError('小订退订报表的日度总退与分项不一致')
+            yield day, 'small_cancel', small, 0, '当日小订后退订', {}
+            if cumulative is not None:
+                yield day, 'cumulative_cancel', cumulative, 0, '累计小订退', {}
+    else:
+        hours = defaultdict(dict)
+        for key, count in db.execute("""
+              SELECT p.period_key,c.small_orders FROM op2_cancel_hour c JOIN op2_period p USING(series_id,period_no)
+              WHERE p.series_id=? AND p.status='observed' AND p.period_key<>'total'""", (sid,)):
+            day, hour = key.split(' ')
+            if count is not None:
+                hours[day][hour] = count
+        for day, values in hours.items():
+            partial = len(values) < 24
+            yield day, 'small', sum(values.values()), 2 if partial else 1, f'分时小订 {len(values)}/24', {'partial': partial}
+
+
+def _published_sources(sources, model_names, display_names):
+    reports = [ref for ref, _ in sources]
+    if not reports:
+        return
+    try:
+        with report_snapshot(reports) as (db, current):
+            for ref, report in sources:
+                record = current[ref.name]
+                series = db.execute("""
+                      SELECT series_id, subject_key, name, grain, phase FROM op2_series WHERE report_id=?
+                      ORDER BY sort_no, series_id""", (ref.report_id,)).fetchall()
+                if len(series) != record['series_count']:
+                    raise ValueError('订单报表序列不完整')
+                cutoff = datetime.fromisoformat(ref.data_as_of).date()
+                for sid, identity, subject, grain, phase in series:
+                    # A display name can change between reports. Reuse a unique
+                    # canonical generation/model name when the new label is absent.
+                    key = _name(display_names.get(subject, subject))
+                    if key not in model_names and identity.startswith(('gen:', 'model:')):
+                        original = identity.split(':', 1)[1]
+                        key = _name(display_names.get(original, original))
+                    model = model_names.get(key)
+                    if not model or not (grain == 'day' or report == 'cancel' and grain == 'hour'):
+                        continue
+                    source = f'{ref.name} / {subject} · 第{phase}期' if phase else f'{ref.name} / {subject}'
+                    for day, metric, value, rank, label, qualifiers in _native_metrics(db, sid, report, grain):
+                        stamp = date.fromisoformat(day)
+                        if _quantity(value) is None:
+                            raise ValueError('订单报表数量无效')
+                        if stamp >= cutoff:
+                            qualifiers = {**qualifiers, 'partial': True}
+                        yield ((model, day, metric), rank,
+                               {'value': value, 'source': f'{source} / {day} {label} [{ref.revision}]', **qualifiers})
+    except SourceError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _all_records(root, reports, notes, names, display_names, starts):
+    paths = list(_report_files(root, reports, notes))
+    native = [(path, report) for path, report in paths if isinstance(path, Report)]
+    yield from _published_sources(native, names, display_names)
+    for path, report in paths:
+        if isinstance(path, Report):
+            continue
+        try:
+            records, problems = _read_report(path, report, names, display_names, starts)
+        except FileNotFoundError:
+            notes.append(f'未找到{path.name}')
+            continue
+        except READ_ERRORS:
+            notes.append(f'无法读取{path.name}，请检查文件是否完整并可访问')
+            continue
+        notes.extend(problems)
+        yield from records
+    if native:
+        latest = [(path, report) for path, report in _report_files(root, reports, []) if isinstance(path, Report)]
+        if latest != native:
+            raise ValueError('订单报表在读取期间已更新，请重试')
+
+
 def load_order_facts(directory, models, *, display_names=None, launch_starts=None, reports=None):
     """Return observed quantities by supplied model name, ISO date and metric, and source issues."""
     names, notes = {}, []
@@ -379,24 +487,14 @@ def load_order_facts(directory, models, *, display_names=None, launch_starts=Non
         notes.append('有车型名称仅空格或大小写不同，无法唯一匹配，已跳过')
     root = Path(directory)
     selected = {}
-    for path, report in _report_files(root, reports, notes):
-        try:
-            records, problems = _read_report(path, report, names, display_names, launch_starts or {})
-        except FileNotFoundError:
-            notes.append(f'未找到{path.name}')
-            continue
-        except READ_ERRORS:
-            notes.append(f'无法读取{path.name}，请检查文件是否完整并可访问')
-            continue
-        notes.extend(problems)
-        for key, rank, fact in records:
-            previous = selected.get(key)
-            if previous is None or rank < previous[0]:
-                selected[key] = rank, fact
-            elif rank == previous[0] and previous[1] is not None:
-                earlier = previous[1]
-                if fact['value'] != earlier['value'] or fact.get('start') != earlier.get('start'):
-                    selected[key] = rank, None
+    for key, rank, fact in _all_records(root, reports, notes, names, display_names, launch_starts or {}):
+        previous = selected.get(key)
+        if previous is None or rank < previous[0]:
+            selected[key] = rank, fact
+        elif rank == previous[0] and previous[1] is not None:
+            earlier = previous[1]
+            if fact['value'] != earlier['value'] or fact.get('start') != earlier.get('start'):
+                selected[key] = rank, None
     facts = {}
     conflicts = defaultdict(int)
     for (model, day, metric), (_, fact) in selected.items():
