@@ -310,59 +310,77 @@ def publication_details(before, after):
                 yield [name, label, action, field, _history_value(a), _history_value(b)]
 
 
+def _timing_key(record, names):
+    model = record[0]
+    stage = (record[1] if len(record) > 1 else '') or ''
+    return names.get(model, model), names.get(stage, stage)
+
+
+def _published_timings(published, names):
+    rows = [(_timing_key(r, names), r) for r in published['sheets'][0]['rows'][1:] if r]
+    counts = Counter(key for key, _ in rows)
+    return [[*key, *timing.values(r)] for key, r in rows if counts[key] == 1]
+
+
 class CampaignStore:
-    def __init__(self, root, display_names=None):
+    def __init__(self, root, display_names=None, *, readonly=False):
         self.display_names = display_names
         self.root = Path(root) / 'campaigns'
-        self.root.mkdir(exist_ok=True, parents=True)
+        self.readonly = readonly
         self.path = self.root / 'campaigns.sqlite3'
         self.snapshot = self.root / 'published.json'
+        if readonly:
+            return
+        self.root.mkdir(exist_ok=True, parents=True)
         with closing(self.connect()) as db:
-            db.executescript("""
-                CREATE TABLE IF NOT EXISTS publications (
-                    revision INTEGER PRIMARY KEY, data TEXT NOT NULL,
-                    actor TEXT NOT NULL, created_at TEXT NOT NULL
-                );
-                CREATE VIEW IF NOT EXISTS events AS
-                    SELECT revision AS id, '发布' AS kind, actor, created_at AS time
-                    FROM publications WHERE revision > 0;
-                CREATE TABLE IF NOT EXISTS draft (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    revision INTEGER NOT NULL, published_revision INTEGER NOT NULL,
-                    projected_revision INTEGER NOT NULL, data TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS profile_versions (
-                    id INTEGER PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL, time TEXT NOT NULL, data TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS activity (
-                    revision INTEGER PRIMARY KEY, action TEXT NOT NULL,
-                    actor TEXT NOT NULL, created_at TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS edit_bases (
-                    token TEXT PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL,
-                    data BLOB, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                );
-                CREATE INDEX IF NOT EXISTS cached_edit_bases ON edit_bases(saved_at) WHERE data IS NOT NULL;
-                CREATE TABLE IF NOT EXISTS generation_context (
-                    id INTEGER PRIMARY KEY CHECK (id=1), display_names TEXT NOT NULL
-                );
-            """)
-            with db:
-                db.execute('BEGIN IMMEDIATE')
-                initial = encode(empty_workbook())
-                db.execute("INSERT OR IGNORE INTO publications VALUES (0, ?, '', '')", (initial,))
-                db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
-                version = db.execute('PRAGMA user_version').fetchone()[0]
-                # Older migrations below also run against the current sheet names.
-                if version < 6:
-                    self._migrate_stored_sheets(db)
-                if version < 2:
-                    self._migrate_progress_data(db, version)
-                if version < 3:
-                    self._repair_daily_draft_identities(db)
-                if version < 6:
-                    db.execute('PRAGMA user_version=6')
+            self._initialize(db)
         self._project(check_contents=True)
+
+    def _initialize(self, db):
+        db.executescript("""
+            CREATE TABLE IF NOT EXISTS publications (
+                revision INTEGER PRIMARY KEY, data TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE VIEW IF NOT EXISTS events AS
+                SELECT revision AS id, '发布' AS kind, actor, created_at AS time
+                FROM publications WHERE revision > 0;
+            CREATE TABLE IF NOT EXISTS draft (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                revision INTEGER NOT NULL, published_revision INTEGER NOT NULL,
+                projected_revision INTEGER NOT NULL, data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS profile_versions (
+                id INTEGER PRIMARY KEY, kind TEXT NOT NULL, actor TEXT NOT NULL, time TEXT NOT NULL, data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS activity (
+                revision INTEGER PRIMARY KEY, action TEXT NOT NULL,
+                actor TEXT NOT NULL, created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS edit_bases (
+                token TEXT PRIMARY KEY, revision INTEGER NOT NULL, digest TEXT NOT NULL,
+                data BLOB, saved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS cached_edit_bases ON edit_bases(saved_at) WHERE data IS NOT NULL;
+            CREATE TABLE IF NOT EXISTS generation_context (
+                id INTEGER PRIMARY KEY CHECK (id=1), display_names TEXT NOT NULL
+            );
+        """)
+        with db:
+            db.execute('BEGIN IMMEDIATE')
+            initial = encode(empty_workbook())
+            db.execute("INSERT OR IGNORE INTO publications VALUES (0, ?, '', '')", (initial,))
+            db.execute("INSERT OR IGNORE INTO draft VALUES (1, 0, 0, 0, ?)", (initial,))
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            # Older migrations below also run against the current sheet names.
+            if version < 6:
+                self._migrate_stored_sheets(db)
+            if version < 2:
+                self._migrate_progress_data(db, version)
+            if version < 3:
+                self._repair_daily_draft_identities(db)
+            if version < 6:
+                db.execute('PRAGMA user_version=6')
 
     @staticmethod
     def _migrate_stored_sheets(db):
@@ -433,12 +451,23 @@ class CampaignStore:
         db.execute('PRAGMA user_version=2')
 
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=15)
+        if self.readonly:
+            if self.path.is_file():
+                db = sqlite3.connect(self.path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)
+            else:
+                db = sqlite3.connect(':memory:')
+                db.row_factory = sqlite3.Row
+                self._initialize(db)
+            db.execute('PRAGMA query_only=ON')
+        else:
+            db = sqlite3.connect(self.path, timeout=15)
         db.row_factory = sqlite3.Row
         return db
 
     @contextmanager
     def _write(self):
+        if self.readonly:
+            raise PermissionError('服务维护中，暂不可写入')
         with closing(self.connect()) as db, db:
             db.execute('BEGIN IMMEDIATE')
             yield db
@@ -451,23 +480,49 @@ class CampaignStore:
             WHERE d.id = 1
         """).fetchone()
 
-    def _editing_row(self, db):
-        """Bind the draft revision to one set of published display rules."""
+    def _context(self, db):
         row = dict(self._current(db))
         names = self.display_names() if self.display_names else {}
-        if self.display_names:
-            previous = db.execute('SELECT display_names FROM generation_context WHERE id=1').fetchone()
-            signature = encode(dict(sorted(names.items())))
-            if previous is None or previous[0] != signature:
-                db.execute('INSERT OR REPLACE INTO generation_context VALUES (1,?)', (signature,))
-                if previous is not None or (names and row['revision']):
-                    # A stale editor may hold row coordinates or an as-yet-unsaved alias.
-                    # Old merge baselines cannot be replayed against a different lookup.
-                    db.execute('UPDATE draft SET revision=revision+1 WHERE id=1')
-                    db.execute('DELETE FROM edit_bases')
-                    row = dict(self._current(db))
         row['display_names'] = names
+        if self.readonly or not self.display_names:
+            return row, None
+        previous = db.execute('SELECT display_names FROM generation_context WHERE id=1').fetchone()
+        signature = encode(dict(sorted(names.items())))
+        if previous is not None and previous[0] == signature:
+            return row, None
+        return row, (signature, previous is not None or bool(names and row['revision']))
+
+    def _editing_row(self, db):
+        """Invalidate stale coordinates only inside the serialized transaction."""
+        row, change = self._context(db)
+        if change:
+            signature, invalidate = change
+            db.execute('INSERT OR REPLACE INTO generation_context VALUES (1,?)', (signature,))
+            if invalidate:
+                db.execute('UPDATE draft SET revision=revision+1 WHERE id=1')
+                db.execute('DELETE FROM edit_bases')
+                row['revision'] += 1
         return row
+
+    @contextmanager
+    def _read(self, *, published=False):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN')
+            if published:
+                yield db, self._current(db)
+                return
+            row, change = self._context(db)
+            if not change or not change[1]:
+                yield db, row
+                return
+        # Release the read snapshot before competing with writers, then recheck.
+        with self._edit() as snapshot:
+            yield snapshot
+
+    @contextmanager
+    def _edit(self):
+        with self._write() as db:
+            yield db, self._editing_row(db)
 
     def _editor_data(self, payload):
         data = channel_stores.unpack(decode_workbook(payload))
@@ -528,10 +583,7 @@ class CampaignStore:
         return {
             **data,
             'effectiveDates': [timing.effective(r)[8:14] for r in data['sheets'][0]['rows'][1:]],
-            'publishedTimings': [
-                [r[0], (r[1] if len(r) > 1 else None) or '', *timing.values(r)]
-                for r in published['sheets'][0]['rows'][1:] if r
-            ],
+            'publishedTimings': _published_timings(published, row['display_names']),
             'reviewDailyTotals': daily_totals,
             'reviewDailyIssues': issues,
             'summaryRates': [[rate-1, top-1, bottom-1] for rate,(top,bottom) in RATIOS.items()],
@@ -549,14 +601,17 @@ class CampaignStore:
         return row['published_revision'] and (
             row['projected_revision'] != row['published_revision'] or not self.snapshot.is_file())
 
+    def _read_row(self):
+        with self._read() as (_, row):
+            return row
+
     def get(self):
-        with self._write() as db:
-            row = self._editing_row(db)
+        row = self._read_row()
         if self._needs_projection(row):
+            if self.readonly:
+                return self._response(row, error='发布快照待同步')
             error = self._project()
-            with self._write() as db:
-                row = self._editing_row(db)
-            return self._response(row, error=error)
+            return self._response(self._read_row(), error=error)
         return self._response(row)
 
     def history_page(self, page=1, query=''):
@@ -601,8 +656,7 @@ class CampaignStore:
         return channel_stores.unpack(recalled_base(db,revision,view_token,base_sheets,_normalize_stored_sheets))
 
     def preview(self, revision, edits, *, merge=False, view_token=None, base_sheets=None):
-        with self._write() as db:
-            row = self._editing_row(db)
+        with self._read() as (db, row):
             if merge and (view_token is not None or revision != row['revision']):
                 base = self._base(db,row,revision,view_token,base_sheets)
             else:
@@ -618,9 +672,8 @@ class CampaignStore:
         return response
 
     def publish_preview(self, revision, edits):
-        with self._write() as db:
-            row = self._editing_row(db)
-        self._check(row, revision)
+        with self._read() as (_, row):
+            self._check(row, revision)
         data = _edited_workbook(self._draft(row), edits, display_names=row['display_names'])
         changes = publication_changes(self._editor_data(row['published_data']), data)
         error = ''
@@ -633,16 +686,23 @@ class CampaignStore:
 
     def timing(self, request, actor=None):
         """Only apply selected fields to the published stage, never publish the draft."""
-        key = (request.get('model'), request.get('secondary') or '')
+        requested = (request.get('model'), request.get('secondary') or '')
+        if not all(isinstance(part, str) for part in requested) or not requested[0]:
+            raise ValueError('请提供有效的车型和阶段')
+
         def locate(data):
             hits = [(i, r) for i,r in enumerate(data['sheets'][0]['rows'][1:],2)
-                    if r and (r[0], (r[1] if len(r)>1 else '') or '') == key]
+                    if r and _timing_key(r, names) == key]
+            if len(hits) > 1:
+                raise ValueError('多条日程对应同一标准车型阶段，请先核对代际显示名称')
             if len(hits) != 1:
                 raise ValueError('请先在车型与日程发布该车型和阶段，核对代际名后再试')
             return hits[0]
 
-        with self._write() as db:
-            row = self._editing_row(db)
+        transaction = self._read if actor is None else self._edit
+        with transaction() as (db, row):
+            names = row['display_names']
+            key = _timing_key(requested, names)
             draft = self._draft(row)
             published = channel_stores.unpack(decode_workbook(row['published_data']))
             pn, base = locate(published)
@@ -658,7 +718,7 @@ class CampaignStore:
             changes = request['changes']
             if not isinstance(changes,dict) or not changes or changes.keys()-timing.GROUPS.keys():
                 raise ValueError('请选择盲订、小订延期或首销延期')
-            def update(data, number):
+            def update(data, number, display_names=None):
                 edits = []
                 for group, values in changes.items():
                     slots = timing.GROUPS[group]
@@ -666,7 +726,8 @@ class CampaignStore:
                         raise ValueError('日程字段不完整')
                     for col, value in zip(slots,values):
                         edits.append(dict(sheet=SUMMARY,row=number,col=col+1,value=value))
-                return _edited_workbook(data, edits)
+                return _edited_workbook(data, edits, display_names=display_names)
+            # Only use aliases for matching. Full roster changes belong to a regular release.
             candidate = update(published, pn)
             updated = locate(candidate)[1]
             result['after'] = list(timing.window(updated, strict=True))
@@ -675,7 +736,7 @@ class CampaignStore:
                 return result
             if not result['changed']:
                 raise ValueError('所选日程与已发布版本一致')
-            merged = update(draft, dn)
+            merged = update(draft, dn, names)
             # Unrelated draft fields, including unfinished dates, stay editable.
             self._update(db, row, encode(merged), '发布', actor, published=encode(candidate))
             result.update(revision=row['revision']+1, publishedRevision=row['published_revision']+1)
@@ -699,8 +760,7 @@ class CampaignStore:
     def save_merged(self, revision, edits, actor, view_token=None, resolutions=None, base_sheets=None, *, profiles=None):
         if resolutions is not None and not isinstance(resolutions,dict):
             raise ValueError('冲突处理选择无效')
-        with self._write() as db:
-            row = self._editing_row(db)
+        with self._edit() as (db, row):
             current = backfill_totals(self._draft(row))
             base = self._base(db,row,revision,view_token,base_sheets,current)
             replay = partial(_edited_workbook,display_names=row['display_names'])
@@ -725,8 +785,7 @@ class CampaignStore:
              resolutions=None, base_sheets=None):
         if merge and not publish:
             return self.save_merged(revision,edits,actor,view_token,resolutions,base_sheets)
-        with self._write() as db:
-            row = self._editing_row(db)
+        with self._edit() as (db, row):
             if publish and view_token is not None:
                 raise Conflict('请核对最新共享草稿后发布')
             self._check(row, revision)
@@ -747,8 +806,7 @@ class CampaignStore:
     def export_data(self, source, *, profile_versions=None):
         if source not in ('draft', 'published'):
             raise ValueError('未知的导出来源')
-        with self._write() as db:
-            row = self._editing_row(db) if source == 'draft' else self._current(db)
+        with self._read(published=source == 'published') as (db, row):
             if profile_versions is not None:
                 if any(type(value) is not int or value < 0 for value in profile_versions):
                     raise ValueError('缺少导出版本，请重新打开导出')

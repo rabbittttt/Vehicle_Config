@@ -2,7 +2,7 @@
 from tempfile import TemporaryDirectory
 from playwright.sync_api import expect, sync_playwright
 
-from browser_rules_check import fill_owner, isolated_server, ready
+from browser_rules_check import isolated_server, ready
 from campaign_store import CampaignStore
 from stage_workbook import SUMMARY
 
@@ -19,7 +19,8 @@ def check(browser, width):
         page.on('pageerror', lambda e: errors.append(str(e)))
         page.goto(url)
         ready(page)
-        fill_owner(page)
+        expect(page.locator('#owner')).to_have_value('')
+        assert not page.locator('link[href$="timing.css"]').count()
         row = page.locator('.schedule-list .operation')
         expect(row.locator('button')).to_have_text(['编辑'])
         edit = row.get_by_role('button', name='编辑')
@@ -34,6 +35,15 @@ def check(browser, width):
         expect(panel).to_be_hidden()
         for i in range(30, 34):
             expect(field(i)).to_be_visible()
+        field(10).fill('2026-08-21')
+        field(9).fill('2026-08-23')
+        expect(field(10)).to_have_value('2026-08-24')
+        field(9).fill('9999-12-31')
+        assert not field(9).evaluate('f=>f.validity.valid')
+        field(9).fill('2026-08-23')
+        field(10).fill('2026-08-23')
+        field(9).fill('2026-08-20')
+        expect(field(10)).to_have_value('2026-08-20')
         field(2).fill('大型')
         field(30).fill('2026-08-01')
         expect(field(31)).to_have_value('2026-08-10')
@@ -48,6 +58,12 @@ def check(browser, width):
         expect(action).to_have_text('核对变更')
         action.click()
         expect(panel).to_contain_text('2026-09-04')
+        owner = panel.locator('#write-owner')
+        expect(owner).to_be_visible()
+        action.click()
+        expect(owner).to_be_focused()
+        owner.fill('验收')
+        expect(action).to_have_text('确认发布')
         assert dialog.evaluate('d=>d.scrollWidth<=d.clientWidth')
         assert panel.evaluate('p=>p.scrollWidth<=p.clientWidth')
         action.click()
@@ -65,6 +81,7 @@ def check(browser, width):
         expect(dialog).to_be_hidden()
         expect(page.locator('#save')).to_be_enabled()
         edit.click()
+        expect(panel.locator('#write-owner')).to_have_count(0)
         expect(panel.locator('select')).to_have_value('blind')
         action.click()
         expect(panel).to_contain_text('2026-08-01')
@@ -98,6 +115,12 @@ def check(browser, width):
         expect(dialog).to_be_hidden()
         assert store.published()['sheets'][0]['rows'][1][9:12] == [
             '2026-08-20', '2026-08-20', '2026-08-31']
+        page.route('**/api/campaign/timing', lambda r: r.fulfill(status=502, content_type='text/html', body='<h1>gateway</h1>'))
+        edit.click()
+        field(32).fill('2026-08-25')
+        action.click()
+        expect(dialog.locator('#dialog-error')).to_contain_text('HTTP 502')
+        expect(field(32)).to_have_value('2026-08-25')
         assert not errors, errors
         page.close()
 

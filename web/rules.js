@@ -21,7 +21,7 @@ const orderRules = (() => {
     price: '金额', default: '默认选配', versions: '版本包含', match_versions: '版本精确', seat: '座位类型',
   };
 
-  let state, draft, saved = '', published = '', modified = false, pendingPublish = false;
+  let state, draft, serialized = '', saved = '', published = '', modified = false, pendingPublish = false;
   let publishAttempted = false;
   let undoStack = [], redoStack = [];
 
@@ -114,7 +114,7 @@ const orderRules = (() => {
     state = next;
     publishAttempted = false;
     draft = structuredClone(next.draft.data);
-    saved = JSON.stringify(draft);
+    saved = serialized = JSON.stringify(draft);
     published = JSON.stringify(next.published.data);
     pendingPublish = saved !== published;
     modified = false;
@@ -129,13 +129,14 @@ const orderRules = (() => {
   }
 
   function change(next, redraw = true) {
-    const before = JSON.stringify(draft);
+    const before = serialized;
     const after = JSON.stringify(next);
     if (before === after) return;
     undoStack.push(before);
     while (undoStack.length > 20 || undoStack.reduce((size, item) => size + item.length, 0) > 8_000_000) undoStack.shift();
     redoStack = [];
     draft = next;
+    serialized = after;
     modified = after !== saved;
     pendingPublish = after !== published;
     if (redraw) renderKeepingScroll();
@@ -144,8 +145,8 @@ const orderRules = (() => {
 
   function undo() {
     if (busy || readonly || !canUndo()) return;
-    redoStack.push(JSON.stringify(draft));
-    const previous = undoStack.pop();
+    redoStack.push(serialized);
+    const previous = serialized = undoStack.pop();
     draft = JSON.parse(previous);
     modified = previous !== saved;
     pendingPublish = previous !== published;
@@ -155,8 +156,8 @@ const orderRules = (() => {
 
   function redo() {
     if (busy || readonly || !canRedo()) return;
-    undoStack.push(JSON.stringify(draft));
-    const next = redoStack.pop();
+    undoStack.push(serialized);
+    const next = serialized = redoStack.pop();
     draft = JSON.parse(next);
     modified = next !== saved;
     pendingPublish = next !== published;
@@ -326,7 +327,7 @@ const orderRules = (() => {
         else row[field] = String(value).trim();
       }
       if (id && !copy && fields[table].every(field=>JSON.stringify(row[field])===JSON.stringify(current[field]))) return;
-      const next = structuredClone(draft);
+      const next = {...draft,[table]:[...draft[table]]};
       const index = next[table].findIndex(item => item.id === row.id);
       if (index < 0) next[table].push(row);
       else next[table][index] = row;

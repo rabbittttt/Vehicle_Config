@@ -4,12 +4,35 @@ from contextlib import closing
 from unittest.mock import patch
 from urllib.parse import quote
 from pathlib import Path
-from server import make_server
+from server import frame_policy, make_server
 
 class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+    def test_frame_policy_respects_the_outer_portal(self):
+        self.assertIn("frame-ancestors 'self'",frame_policy(None,()))
+        self.assertNotIn('frame-ancestors',frame_policy('gateway',()))
+        self.assertIn("frame-ancestors 'self' https://portal.test",frame_policy('gateway',['https://portal.test']))
+        with self.assertRaises(ValueError):
+            frame_policy('gateway',['https://portal.test/other'])
+
+    def test_empty_readonly_service_leaves_directory_untouched(self):
+        root = Path(self.tmp.name)/'empty'
+        server = make_server(root,port=0,readonly=True)
+        worker = threading.Thread(target=server.serve_forever,args=(0.05,),daemon=True)
+        worker.start()
+        try:
+            base = f'http://127.0.0.1:{server.server_port}/api/'
+            for path in ('campaign/state','rules/state','profiles/state','change-history'):
+                with urllib.request.urlopen(base+path) as response:
+                    self.assertEqual(response.status,200)
+            self.assertFalse(root.exists())
+        finally:
+            server.shutdown()
+            worker.join()
+            server.server_close()
+
     def test_http_security_and_prefix(self):
         server=make_server(Path(self.tmp.name),port=0,origins=['http://localhost:8080']);thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
         try:
@@ -221,5 +244,11 @@ class ServiceTests(unittest.TestCase):
             with urllib.request.urlopen(req) as response:
                 self.assertEqual(json.load(response)['revision'], 1)
             self.assertEqual(json.load(get('/api/change-history',headers))['history'][0]['actor'], '测试员工')
+            review = dict(revision=1,edits=[dict(sheet='阶段汇总',row=2,col=16,value=3,adminTotal=True)])
+            req = urllib.request.Request(base+'/api/campaign/publish',data=json.dumps(review).encode(),
+                headers={**headers,'X-Config-Admin':'1','X-CSRF-Token':session['csrf']})
+            with urllib.request.urlopen(req) as response:
+                self.assertEqual(json.load(response)['revision'],2)
+            self.assertEqual(json.load(get('/api/change-history',headers))['history'][0]['actor'],'DOMAIN/user')
         finally:server.shutdown();server.server_close();thread.join()
 if __name__=='__main__':unittest.main()

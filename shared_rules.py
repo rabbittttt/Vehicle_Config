@@ -185,11 +185,16 @@ def validate_published_groups(rows):
 
 
 class RuleStore:
-    def __init__(self,root):
-        self.root=Path(root)/'rules';self.root.mkdir(parents=True,exist_ok=True)
+    def __init__(self,root,*,readonly=False):
+        self.root=Path(root)/'rules'
+        if not readonly:
+            self.root.mkdir(parents=True,exist_ok=True)
         self.lock=threading.RLock()
         self.path=self.root/'rules.sqlite3'
-        self.db=sqlite3.connect(self.path,check_same_thread=False,timeout=15)
+        if readonly and self.path.is_file():
+            self.db=sqlite3.connect(self.path.resolve().as_uri()+'?mode=ro',uri=True,check_same_thread=False,timeout=15)
+            return
+        self.db=sqlite3.connect(':memory:' if readonly else self.path,check_same_thread=False,timeout=15)
         self.db.execute('PRAGMA synchronous=FULL')
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS state(id INTEGER PRIMARY KEY, revision INTEGER NOT NULL, data TEXT NOT NULL);
@@ -206,6 +211,9 @@ class RuleStore:
                                     ('中断的发布', pending['actor'], pending['time'],
                                      dump(pending['data']), dump(pending['changes'])))
                 self.db.execute('DELETE FROM journal')
+
+        if readonly:
+            self.db.execute('PRAGMA query_only=ON')
 
     def _state(self,ident):
         revision,raw=self.db.execute('SELECT revision,data FROM state WHERE id=?',(ident,)).fetchone()

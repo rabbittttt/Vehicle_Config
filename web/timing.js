@@ -8,7 +8,6 @@
   const css = document.createElement('link');
   css.rel='stylesheet';
   css.href=new URL('timing.css',root);
-  document.head.append(css);
 
   async function portalRequest() {
     const account = window.parent.planHubFrameAccount?.current;
@@ -22,7 +21,8 @@
       });
       if (!reply.headers.get('content-type')?.includes('application/json'))
         throw Error('无法连接车型配置，请检查工作台访问权限');
-      const data=await reply.json();
+      const data=await reply.json().catch(()=>null);
+      if(!data || typeof data!=='object')throw Error('日程响应异常，请核对最新数据（HTTP '+reply.status+'）');
       if(!reply.ok)throw Error(data.error||'日程请求失败');
       return data;
     }
@@ -53,6 +53,7 @@
 
   window.openCampaignTiming=async ({model,secondary='',group='blind',afterPublish})=>{
     if(document.querySelector('.campaign-timing'))return;
+    if(!css.isConnected)document.head.append(css);
     const dialog=document.createElement('dialog');
     dialog.className='campaign-timing';
     dialog.setAttribute('aria-label','发布日程');

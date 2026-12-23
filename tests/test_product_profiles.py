@@ -1,4 +1,7 @@
 import copy
+from io import BytesIO
+from openpyxl import load_workbook
+import profile_excel
 from contextlib import closing
 import json
 import sqlite3
@@ -13,6 +16,18 @@ from product_profiles import (benefit_targets, history_changes, publish_other_pr
 
 
 class ProductProfilesTests(unittest.TestCase):
+    def test_pasted_controls_are_removed_and_legacy_exports_remain_readable(self):
+        row = dict(id='a',model='甲',version='',start='2026-01-01',end='',category='',details='甲\x0b乙\n丙\t丁')
+        rival = dict(id='r',name='车\x01系',models=['甲'],version='',price='')
+        with TemporaryDirectory() as directory:
+            state = save(CampaignStore(directory).connect,dict(benefits=[row],rivals=[rival]),0,'甲',False)
+            self.assertEqual(state['draft']['benefits'][0]['details'],'甲乙\n丙\t丁')
+            self.assertEqual(state['draft']['rivals'][0]['name'],'车系')
+        for scope,rows,column,expected in [('benefits',[row],'E2','甲乙\n丙\t丁'),('rivals',[['甲',rival['name']]],'B2','车系')]:
+            book=load_workbook(BytesIO(profile_excel.workbook(scope,rows)))
+            self.assertEqual(book.active[column].value,expected)
+            book.close()
+
     def test_publish_other_profiles_keeps_separate_benefits_and_match_decisions(self):
         with TemporaryDirectory() as directory:
             connect = CampaignStore(directory).connect

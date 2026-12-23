@@ -16,7 +16,7 @@ from openpyxl.utils import get_column_letter
 
 import channel_stores
 from excel_style import style_header
-from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
+from product_profiles import (excel_text, BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
                               event_time, manual_series_name, normalize_benefit_category, series_members,
                               series_profiles, validate)
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
@@ -118,7 +118,7 @@ def append_profile_sheet(book, scope, rows, template=False):
     for row in rows:
         cells = []
         for value in row:
-            cell = WriteOnlyCell(sheet,value=value)
+            cell = WriteOnlyCell(sheet,value=excel_text(value))
             cell.data_type = 's'
             cell.alignment = alignment
             cells.append(cell)

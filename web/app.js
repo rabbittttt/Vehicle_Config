@@ -94,9 +94,24 @@ function serviceFetch(path,body) {
   }
   return fetch('api/'+path,{method:body===undefined?'GET':'POST',headers,body:payload});
 }
+function responseError(response) {
+  const detail={
+    401:'登录已失效，请重新打开工作台',403:'请确认工作台账号和访问权限',
+    413:'文件或数据过大，请缩小范围后重试',502:'工作台暂时无法连接车型配置',
+    503:'服务暂不可用，请稍后重试',504:'响应超时，请先核对最新数据'
+  }[response.status] || '服务返回异常，请核对最新数据后重试';
+  return Object.assign(new Error(detail+'（HTTP '+response.status+'）'),{status:response.status});
+}
+async function responseData(response) {
+  try {
+    const result=await response.json();
+    if(result && typeof result==='object')return result;
+  }catch{}
+  throw responseError(response);
+}
 async function api(path,body) {
   const response=await serviceFetch(path,body);
-  const result=await response.json();
+  const result=await responseData(response);
   if(!response.ok) throw Object.assign(new Error(result.error||'请求失败'),{status:response.status,details:result});
   return result;
 }
@@ -620,9 +635,10 @@ function formSelect(field,values,current,mandatory=false) {return `<select name=
 async function download(path,body,filename) {
   const response=await serviceFetch(path,body);
   if (!response.ok) {
-    const result=await response.json();
+    const result=await responseData(response);
     throw Object.assign(new Error(result.error || '下载失败'),{status:response.status,details:result});
   }
+  if(response.headers.get('content-type')?.includes('text/html') || response.status===204)throw responseError(response);
   const url=URL.createObjectURL(await response.blob()),a=document.createElement('a');a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 }
 function fileBase64(file) {return new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(',')[1]);reader.onerror=()=>reject(Error('读取文件失败：'+file.name));reader.readAsDataURL(file);});}

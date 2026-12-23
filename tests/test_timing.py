@@ -52,6 +52,33 @@ class TimingTests(TestCase):
         self.assertEqual(self.publish(launch=[None],small=[None],blind=[None,None])['after'],
                          ['2026-08-10','2026-08-20','2026-08-20','2026-08-31'])
 
+    def test_timing_follows_both_aliases_without_publishing_a_rename(self):
+        first = self.db.published()
+        self.db.display_names = lambda: {'车型甲':'标准甲', '首发':'一期'}
+        state = self.db.get()
+        self.assertEqual(state['publishedTimings'][0][:2], ['标准甲', '一期'])
+        for model, stage in [('车型甲', '首发'), ('标准甲','一期')]:
+            result = self.db.timing(dict(model=model,secondary=stage,revision=state['revision'],
+                                         changes={'small':['2026-08-22']}))
+            self.assertTrue(result['changed'])
+        self.key = dict(model='标准甲', secondary='一期')
+        self.publish(small=['2026-08-22'])
+        self.assertEqual(self.db.published(1), first)
+        row = self.db.published()['sheets'][0]['rows'][1]
+        self.assertEqual(row[:2], ['车型甲','首发'])
+        self.assertEqual(row[9:11], ['2026-08-22','2026-08-22'])
+        draft = self.db.get()
+        self.assertEqual(draft['sheets'][0]['rows'][1][:2], ['标准甲','一期'])
+        self.assertTrue(draft['hasUnpublishedChanges'])
+
+    def test_timing_rejects_ambiguous_stages(self):
+        before = self.db.published()
+        self.db.display_names = lambda: {'增配':'首发'}
+        self.assertEqual(self.db.get()['publishedTimings'], [])
+        with self.assertRaisesRegex(ValueError,'多条日程'):
+            self.publish(small=['2026-08-22'])
+        self.assertEqual(self.db.published(), before)
+
     def test_partial_blind_period_and_clear_do_not_leave_phantom_draft(self):
         for changes in [dict(blind=['2026-08-01', None]), dict(blind=[None, None]),
                         dict(small=['2026-08-23']), dict(small=[None])]:

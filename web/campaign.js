@@ -1085,9 +1085,20 @@ const campaignEditor = (() => {
     form.querySelector('details').before(panel);
     const select=panel.querySelector('select'),button=panel.querySelector('button'),summary=panel.lastElementChild;
     const input=i=>form.elements['f'+(30+i)];
+    let owner;
+    if(!sessionUser && !$('#owner').value.trim()){
+      const label=document.createElement('label');
+      label.innerHTML='本次维护人<input id="write-owner" maxlength="100">';
+      label.hidden=true;
+      summary.after(label);
+      owner=label.querySelector('input');
+      owner.onkeydown=e=>{if(e.key==='Enter' && !e.isComposing){e.preventDefault();button.focus();}};
+    }
     let reviewed=null;
     function update(event) {
+      if(owner && event?.target===owner)return;
       reviewed=null;
+      if(owner)owner.parentElement.hidden=true;
       if(!baseline){panel.hidden=true;return;}
       summary.replaceChildren();
       button.textContent='核对变更';
@@ -1114,6 +1125,13 @@ const campaignEditor = (() => {
       const changes=Object.fromEntries(ids.map(id=>[id,campaignTiming.sets[id].map(i=>input(i).value||null)]));
       const request={model,secondary,revision,changes};
       const publishing=Boolean(reviewed);
+      if(publishing && owner && !owner.value.trim()){
+        owner.focus();
+        owner.setCustomValidity('请填写维护人');
+        owner.reportValidity();
+        owner.setCustomValidity('');
+        return;
+      }
       let success,refreshed=false;
       await run(async()=>{
         $('#dialog-error').textContent='';
@@ -1121,6 +1139,7 @@ const campaignEditor = (() => {
           const result=await api('campaign/timing',request);
           if(!result.changed)throw Error('所选日程与已发布版本一致');
           reviewed=request;
+          if(owner)owner.parentElement.hidden=false;
           campaignTiming.compare(summary,result,changes);
           button.textContent='确认发布';
           return;
@@ -1170,7 +1189,7 @@ const campaignEditor = (() => {
           $('#dialog-title').textContent=title+' · '+message;
         }
       }else if(reviewed && !publishing){
-        button.focus({preventScroll:true});
+        (owner && !owner.value.trim()?owner:button).focus({preventScroll:true});
         panel.scrollIntoView({block:'nearest'});
       }
     };
@@ -1250,11 +1269,30 @@ const campaignEditor = (() => {
       const form=switchSmallOrders.form;
       if(row<=info.rows.length && current.publishedRevision)bindTimingPublication(form,row,r,changes);
       const smallEnd=form.elements.f9, launch=form.elements.f10;
-      const midnight=smallEnd.value && launch.value && dayNumber(launch.value)-dayNumber(smallEnd.value)===1;
-      smallEnd.onchange=()=>{if(smallEnd.value)launch.value=offsetDate(smallEnd.value,midnight?1:0);};
-      launch.onchange=()=>{
-        if(!switchSmallOrders.checked && launch.value && dayNumber(launch.value)-dayNumber(smallEnd.value)!==1)
-          smallEnd.value=offsetDate(launch.value,midnight?-1:0);
+      let midnight=dayNumber(launch.value)-dayNumber(smallEnd.value)===1;
+      function syncBoundary(event){
+        const source=event.target;
+        smallEnd.setCustomValidity('');
+        launch.setCustomValidity('');
+        if(switchSmallOrders.checked || !source.value)return;
+        try {
+          if(source===launch){
+            const gap=dayNumber(launch.value)-dayNumber(smallEnd.value);
+            if(gap===0 || gap===1)midnight=gap===1;
+            else smallEnd.value=offsetDate(launch.value,midnight?-1:0);
+          }else{
+            launch.value=offsetDate(smallEnd.value,midnight?1:0);
+          }
+        }catch(error){
+          source.setCustomValidity(error.message);
+          source.reportValidity();
+        }
+      }
+      smallEnd.onchange=launch.onchange=syncBoundary;
+      switchSmallOrders.onchange=()=>{
+        $('#small-order-dates').hidden=switchSmallOrders.checked;
+        smallEnd.setCustomValidity('');
+        launch.setCustomValidity('');
       };
       const blind=form.elements.f30,reveal=form.elements.f31;
       blind.onchange=()=>{
@@ -1262,9 +1300,6 @@ const campaignEditor = (() => {
         if(!blind.value)reveal.value='';
       };
     }
-    if (switchSmallOrders) switchSmallOrders.onchange=()=>{
-      $('#small-order-dates').hidden=switchSmallOrders.checked;
-    };
     if(info.name===summaryName && row>info.rows.length) {
       const form=$('#dialog-body form');
       const manual=new Set();

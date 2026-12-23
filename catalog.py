@@ -14,8 +14,17 @@ def recent_history(db):
     return [dict(zip(EVENT_FIELDS,row)) for row in rows]
 
 def combined_history_page(campaign_path, rules_path, page=1, query=''):
-    with closing(sqlite3.connect(campaign_path.resolve().as_uri() + '?mode=ro', uri=True, timeout=15)) as db:
-        db.execute('ATTACH DATABASE ? AS rules', (rules_path.resolve().as_uri() + '?mode=ro',))
+    # An empty read-only installation has no databases to attach yet.
+    def source(path):
+        return path.resolve().as_uri() + '?mode=ro' if path.is_file() else ':memory:'
+    campaigns, rules = source(campaign_path), source(rules_path)
+    with closing(sqlite3.connect(campaigns, uri=True, timeout=15)) as db:
+        db.execute('ATTACH DATABASE ? AS rules', (rules,))
+        if campaigns == ':memory:':
+            db.execute('CREATE TABLE events(id,kind,actor,time)')
+            db.execute('CREATE TABLE profile_versions(id,kind,actor,time)')
+        if rules == ':memory:':
+            db.execute('CREATE TABLE rules.events(id,kind,actor,time)')
         db.execute('BEGIN')  # Keep the count and page on the same snapshot.
         return read_history_page(db, page, query, combined=True)
 

@@ -1,6 +1,9 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from contextlib import closing
+from unittest.mock import patch
+import sqlite3
 
 from campaign_store import CampaignStore
 from catalog import Conflict
@@ -55,6 +58,41 @@ class CampaignGenerationRuleTests(unittest.TestCase):
         self.assertFalse(self.store.get()['hasUnpublishedChanges'])
         self.assertEqual(CampaignStore(self.root,self.rules.published_display_names).get()['revision'],self.store.get()['revision'])
 
+
+    def test_readonly_does_not_migrate_invalidate_or_refresh_projection(self):
+        self.store.save(0,[dict(sheet=SUMMARY,row=2,col=1,value=RAW)],'甲',publish=True)
+        self.publish_rule()
+        self.store.snapshot.unlink()
+        with closing(self.store.connect()) as db:
+            def snapshot():
+                return (db.execute('SELECT revision FROM draft').fetchone()[0],
+                        db.execute('SELECT count(*) FROM edit_bases').fetchone()[0],
+                        db.execute('SELECT display_names FROM generation_context').fetchone()[0])
+            before = snapshot()
+            view = CampaignStore(self.root,self.rules.published_display_names,readonly=True)
+            state = view.get()
+            self.assertTrue(state['projectionPending'])
+            self.assertEqual(state['sheets'][0]['rows'][1][0], STANDARD)
+            view.preview(state['revision'], [])
+            view.export_data('draft')
+            self.assertEqual(snapshot(),before)
+            self.assertFalse(view.snapshot.exists())
+            with closing(view.connect()) as reader, self.assertRaises(sqlite3.OperationalError):
+                reader.execute('DELETE FROM edit_bases')
+        self.assertEqual(self.store.get()['revision'],before[0]+1)
+        self.assertTrue(self.store.snapshot.is_file())
+
+    def test_reads_do_not_require_a_write_transaction(self):
+        self.store.save(0,[dict(sheet=SUMMARY,row=2,col=1,value=RAW)],'甲',publish=True)
+        with patch.object(self.store, '_write', side_effect=AssertionError('unexpected write')):
+            with closing(self.store.connect()) as writer:
+                writer.execute('BEGIN IMMEDIATE')
+                self.store.get()
+                self.store.preview(1, [])
+                self.store.publish_preview(1, [])
+                self.store.timing({'model':RAW})
+                self.store.export_data('published')
+                self.store.export_data('draft')
 
     def test_cyclic_rule_cannot_be_published(self):
         rules = self.rules.get()['draft']

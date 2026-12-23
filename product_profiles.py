@@ -244,6 +244,25 @@ def _match_label(choices):
             for name,value in choices.items()] if choices else None
 
 
+_UNSAFE_EXCEL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+def excel_text(value):
+    """Keep line breaks and tabs; strip characters XML cannot store."""
+    return _UNSAFE_EXCEL.sub('', value)
+
+
+def _clean_row(row, fields):
+    if not isinstance(row, dict):
+        return row
+    cleaned = dict(row)
+    for field in fields:
+        value = row.get(field)
+        if isinstance(value, str) and _UNSAFE_EXCEL.search(value):
+            cleaned[field] = excel_text(value).strip()
+    return cleaned
+
+
 def validate(data):
     if (not isinstance(data, dict) or not EMPTY.keys() <= data.keys()
             or data.keys() - FIELDS.keys() - {'rivalSeries','benefitModelMatches','benefitVersionMatches','benefitMatches'}):
@@ -273,10 +292,14 @@ def validate(data):
         if len({name.casefold() for name in normalized}) != len(names):
             raise ValueError('车系列表有重复名称')
         data = {**data, 'rivalSeries': normalized}
+    data = dict(data)
     for table, fields in FIELDS.items():
         rows = data.get(table, [])
         if not isinstance(rows, list) or len(rows) > 10000:
             raise ValueError('车型资料条数无效')
+        if table in ('benefits','rivals'):
+            cleanable = ('details','item','name') if table=='benefits' else ('name',)
+            data[table] = rows = [_clean_row(row, cleanable) for row in rows]
         ids, names = set(), set()
         for row in rows:
             if not isinstance(row, dict):
@@ -299,12 +322,13 @@ def validate(data):
                     continue
                 if table == 'benefits' and field == 'version' and isinstance(value, list):
                     if (len(value) < 2 or any(not isinstance(v, str) or not v or v != v.strip()
-                                             or len(v) > 256 for v in value)
+                                             or len(v) > 256 or _UNSAFE_EXCEL.search(v) for v in value)
                             or len(value) != len(set(value))
                             or len('\n'.join(value)) > 32767):
                         raise ValueError('适用版本无效或重复')
                     continue
-                if not isinstance(value, str) or len(value) > (4000 if field == 'details' else 256) or value != value.strip():
+                if (not isinstance(value, str) or len(value) > (4000 if field == 'details' else 256)
+                        or value != value.strip() or _UNSAFE_EXCEL.search(value)):
                     raise ValueError('资料字段内容无效')
             if not row['id'] or row['id'] in ids:
                 raise ValueError('记录编号不能为空或重复')
@@ -349,7 +373,7 @@ def validate(data):
                     raise ValueError('该竞品车型和版本已存在，请直接关联')
                 names.add(key)
                 models = row['models']
-                if not isinstance(models, list) or any(not isinstance(m, str) or not m or m != m.strip() or len(m) > 256 for m in models) or len(models) != len(set(models)):
+                if not isinstance(models, list) or any(not isinstance(m, str) or not m or m != m.strip() or len(m) > 256 or _UNSAFE_EXCEL.search(m) for m in models) or len(models) != len(set(models)):
                     raise ValueError('关联车型无效或重复')
                 if row['price']:
                     try:

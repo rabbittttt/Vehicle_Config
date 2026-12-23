@@ -55,7 +55,7 @@ def refresh(rules_path, body, *, confirm, owner, gateway, preview_key):
     finally:
         connection.close()
     if response.status == 409:
-        raise Conflict(result['error'])
+        raise Conflict(result.get('error') or '要货计划已更新，请重新选择文件核对')
     if response.status == 403:
         raise PermissionError(result.get('error', '要货计划暂不可写入'))
     if response.status != 200 or not result.get('ok'):

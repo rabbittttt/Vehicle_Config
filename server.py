@@ -1,7 +1,7 @@
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from functools import lru_cache
 from itertools import islice
-import argparse, hmac, json, os, secrets, sys, zipfile
+import argparse, hmac, json, os, re, secrets, sys, threading, zipfile
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 from catalog import HISTORY_PAGE_SIZE, Conflict, combined_history_page
@@ -103,7 +103,21 @@ def requested_stage_keys(body):
     return {tuple(pair) for pair in pairs}
 
 
-def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None):
+def frame_policy(proxy_secret, ancestors):
+    policy = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'"
+    # A gateway may be embedded in a separate enterprise portal. Its full chain
+    # must be configured explicitly; public-origin is only the workbench itself.
+    if proxy_secret and not ancestors:
+        return policy
+    for origin in ancestors:
+        if not re.fullmatch(r'https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?', origin):
+            raise ValueError('嵌入来源必须是完整的 HTTP 或 HTTPS 源')
+        urlsplit(origin).port  # Check the numeric port range.
+    return policy + "; frame-ancestors " + ' '.join(["'self'", *ancestors])
+
+
+def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origins=(),readonly=False,proxy_secret=None,rules=None,path_sources=None,*,benefit_directory=None,frame_ancestors=()):
+    csp=frame_policy(proxy_secret,frame_ancestors)
     token=secrets.token_urlsafe(32)
     order_key=secrets.token_bytes(32)
     demand_key=secrets.token_bytes(32)
@@ -117,8 +131,8 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
     def order_proof(revision,edit):
         fields=[revision,{k:v for k,v in sorted(edit.items()) if k!='orderProof'}]
         return hmac.digest(order_key,json.dumps(fields).encode(),'sha256').hex()
-    rules=rules or RuleStore(root)
-    campaigns=CampaignStore(root,display_names=rules.published_display_names)
+    rules=rules or RuleStore(root,readonly=readonly)
+    campaigns=CampaignStore(root,display_names=rules.published_display_names,readonly=readonly)
 
     def history_changes(source, ident):
         if source == 'campaign':
@@ -137,10 +151,12 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
     if benefit_directory is None:
         benefit_directory=shared_directory(Path(root))/'权益'
     class Handler(BaseHTTPRequestHandler):
+        timeout=60  # Idle socket timeout. Long-running transfers can continue making progress.
+
         def send(self,status,obj,kind='application/json; charset=utf-8'):
             raw=obj if isinstance(obj,bytes) else json.dumps(obj,ensure_ascii=False).encode()
             self.send_response(status);self.send_header('Content-Type',kind);self.send_header('Content-Length',str(len(raw)))
-            for k,v in {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'"}.items():self.send_header(k,v)
+            for k,v in {'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':csp}.items():self.send_header(k,v)
             if kind.startswith('application/vnd'):self.send_header('Content-Disposition','attachment; filename="vehicle-config.xlsx"')
             self.end_headers();self.wfile.write(raw)
         def route(self):
@@ -267,19 +283,29 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if origin and origin not in allowed:raise PermissionError('来源不受信任')
                 if not secrets.compare_digest(self.headers.get('X-CSRF-Token',''),token):raise PermissionError('请求校验失败，请刷新页面')
                 path=self.route()
+                try:
+                    size=int(self.headers.get('Content-Length',0))
+                except ValueError:
+                    raise ValueError('请求长度无效，请重新提交') from None
                 if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template',
                                              '/api/campaign/order-analysis-check','/api/profiles/workbook','/api/profiles/category-workbook']:
+                    # An unread request body can cause a Windows TCP reset before the 403 arrives.
+                    if 0 < size <= 65536:
+                        self.rfile.read(size)
                     raise PermissionError('服务维护中，暂不可写入')
-                size=int(self.headers.get('Content-Length',0))
                 if path=='/api/profiles/benefit-onepage':
                     if self.headers.get_content_type()!='application/octet-stream':
                         raise ValueError('请上传权益一页纸 Excel 文件')
-                    owner=unquote(self.headers.get('X-Benefit-Owner',''),errors='strict')
+                    try:
+                        owner=unquote(self.headers.get('X-Benefit-Owner',''),errors='strict')
+                        filename=unquote(self.headers.get('X-Benefit-Filename',''),errors='strict')
+                        modified_ms=int(self.headers.get('X-Benefit-Modified',''))
+                        revision=int(self.headers.get('X-Benefit-Revision','-1'))
+                    except ValueError:
+                        raise ValueError('权益文件信息不完整或格式无效，请重新选择文件') from None
                     result=import_onepage(benefit_directory,campaigns.connect,self.rfile,
-                        filename=unquote(self.headers.get('X-Benefit-Filename',''),errors='strict'),size=size,
-                        modified_ms=int(self.headers.get('X-Benefit-Modified','')),
-                        actor=operation_owner(frame_user,{'owner':owner}),
-                        revision=int(self.headers.get('X-Benefit-Revision','-1')))
+                        filename=filename,size=size,modified_ms=modified_ms,
+                        actor=operation_owner(frame_user,{'owner':owner}),revision=revision)
                     return self.send(200,result)
                 # A preview can include both a full editor snapshot and encoded workbooks.
                 limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/module-import-preview') else 8
@@ -290,10 +316,18 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                             '/api/campaign/profile-import-preview','/api/campaign/order-analysis-preview','/api/campaign/order-analysis-check',
                             '/api/campaign/profile-save','/api/profiles/category-workbook'):
                     limit_mb = 64
+                if readonly and path=='/api/campaign/order-analysis-check':
+                    limit_mb = 8
                 if size <= 0 or size > limit_mb * 1_000_000:
                     raise ValueError(f'请求正文不能为空或超过 {limit_mb} MB')
                 raw=self.rfile.read(size);path=self.route()
-                body=json.loads(raw)
+                try:
+                    body=json.loads(raw)
+                except (ValueError, RecursionError):
+                    raise ValueError('请求内容不完整或格式无效，请重试') from None
+                if readonly and path=='/api/campaign/order-analysis-check' and isinstance(body,dict):
+                    if any(body.get(key) for key in ('edits','baseSheets','viewToken')):
+                        raise ValueError('只读核对仅支持已保存的数据')
                 if path=='/api/profiles/clear-benefits':
                     if not admin:
                         raise PermissionError('仅工作台管理员可清空购车权益')
@@ -309,6 +343,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,demand_refresh.refresh(
                         rules.path,body,confirm=confirm,owner=owner,gateway=bool(proxy_secret),
                         preview_key=demand_key))
+                review_actor=None
                 if isinstance(body,dict) and isinstance(body.get('edits'),list):
                     for edit in body['edits']:
                         if isinstance(edit,dict) and 'adminTotal' in edit:
@@ -317,6 +352,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                             if (edit['adminTotal'] is not True or edit.get('sheet')!=SUMMARY
                                     or edit.get('col') not in BACKFILLED | {ORDER_CANCEL_TOTAL}):
                                 raise ValueError('核定字段无效')
+                            review_actor=admin
                         elif is_cancel_total(edit):
                             proof=edit.get('orderProof')
                             if not isinstance(proof,str) or not proof.isascii() or not secrets.compare_digest(proof,order_proof(body.get('revision'),edit)):
@@ -386,7 +422,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models'],
                                                                           display_names=base['generationDisplayNames']))
                     if path=='/api/campaign/profile-save':
-                        result=campaigns.save_merged(body['revision'],body['edits'],operation_owner(frame_user,body),
+                        result=campaigns.save_merged(body['revision'],body['edits'],review_actor or operation_owner(frame_user,body),
                                     view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
                                     resolutions=body.get('resolutions'),
                                     profiles={'data':body['profileData'],'revision':body['profileRevision'],
@@ -400,7 +436,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,{'revision':base['revision'],'edits':edits})
 
                     if path in ('/api/campaign/save','/api/campaign/publish'):
-                        return self.send(200,campaigns.save(body['revision'],body['edits'],operation_owner(frame_user, body),
+                        return self.send(200,campaigns.save(body['revision'],body['edits'],review_actor or operation_owner(frame_user, body),
                                               publish=path.endswith('/publish'),resolutions=body.get('resolutions'),**merge_args))
                     if path=='/api/campaign/preview':
                         return self.send(200,campaigns.preview(body['revision'],body['edits'],**merge_args))
@@ -431,10 +467,34 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
             except MergeConflict as e:self.send(409,{'error':str(e),**e.details})
             except Conflict as e:self.send(409,{'error':str(e)})
             except PermissionError as e:self.send(403,{'error':str(e)})
-            except (ValueError,KeyError,TypeError,zipfile.BadZipFile) as e:self.send(400,{'error':str(e)})
+            except (KeyError,TypeError):self.send(400,{'error':'缺少必填字段或数据格式不正确'})
+            except zipfile.BadZipFile:self.send(400,{'error':'无法读取工作簿，请核对文件格式'})
+            except ValueError as e:self.send(400,{'error':str(e)})
             except Exception as e:
                 print(type(e).__name__,str(e),file=sys.stderr);self.send(500,{'error':'保存或读取失败，请检查服务日志并核对当前数据状态'})
     class Server(ThreadingHTTPServer):
+        slots=threading.BoundedSemaphore(32)
+
+        def process_request(self, request, client_address):
+            if not self.slots.acquire(blocking=False):
+                try:
+                    request.settimeout(1)
+                    request.sendall(b'HTTP/1.0 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n')
+                finally:
+                    self.shutdown_request(request)
+                return
+            try:
+                super().process_request(request,client_address)
+            except BaseException:
+                self.slots.release()
+                raise
+
+        def process_request_thread(self, request, client_address):
+            try:
+                super().process_request_thread(request,client_address)
+            finally:
+                self.slots.release()
+
         def server_close(self):
             super().server_close()
             rules.db.close()
@@ -455,7 +515,9 @@ def runtime_info(directory,sources):
             'sources':sources,'excel':'浏览器下载目录'}
 
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8790);p.add_argument('--public-prefix',default='/vehicle-config/');p.add_argument('--data-dir');p.add_argument('--public-origin',action='append',default=[]);p.add_argument('--read-only',action='store_true');p.add_argument('--require-proxy-identity',action='store_true');p.add_argument('--show-paths',action='store_true');a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument('--host',default='127.0.0.1');p.add_argument('--port',type=int,default=8790);p.add_argument('--public-prefix',default='/vehicle-config/');p.add_argument('--data-dir');p.add_argument('--public-origin',action='append',default=[]);p.add_argument('--read-only',action='store_true');p.add_argument('--require-proxy-identity',action='store_true');p.add_argument('--show-paths',action='store_true')
+    p.add_argument('--frame-ancestor',action='append',default=[])
+    a=p.parse_args()
     if a.host not in ['127.0.0.1','::1']:p.error('仅允许回环监听，通过部门门户代理访问')
     if not a.public_prefix.startswith('/') or not a.public_prefix.endswith('/') or '..' in a.public_prefix:p.error('公共前缀格式无效')
     workspace=next((x for x in ROOT.parents if x.name=='Project'),None)
@@ -475,18 +537,24 @@ def main():
                 p.error(f'旧车型配置数据库 {old_path} 尚未迁移，请停服迁移后启动。')
     secret=os.environ.get('VEHICLE_CONFIG_PROXY_SECRET')
     if a.require_proxy_identity and not secret:p.error('缺少 VEHICLE_CONFIG_PROXY_SECRET')
-    # Lifetime OS lock prevents two versions writing the same persistent catalog.
-    root=Path(directory).resolve();root.mkdir(parents=True,exist_ok=True);lock=open(root/'service.lock','a+b');lock.seek(0);lock.write(b'0');lock.flush();lock.seek(0)
-    if os.name=='nt':
-        import msvcrt
-        msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
-    else:
-        import fcntl
-        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-    rules=RuleStore(root);server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,rules,sources)
+    root=Path(directory).resolve()
+    if not a.read_only:
+        # Lifetime OS lock prevents two versions writing the same persistent catalog.
+        root.mkdir(parents=True,exist_ok=True)
+        lock=open(root/'service.lock','a+b');lock.seek(0);lock.write(b'0');lock.flush();lock.seek(0)
+        if os.name=='nt':
+            import msvcrt
+            msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
+        else:
+            import fcntl
+            fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+    server=make_server(root,a.host,a.port,a.public_prefix,a.public_origin,a.read_only,secret,
+                       path_sources=sources,frame_ancestors=a.frame_ancestor)
     try:
         print(f'车型配置管理 http://{a.host}:{a.port}{a.public_prefix} | {root}',flush=True)
         server.serve_forever()
     except KeyboardInterrupt:pass
-    finally:server.server_close();lock.close()
+    finally:
+        server.server_close()
+        if not a.read_only:lock.close()
 if __name__=='__main__':main()

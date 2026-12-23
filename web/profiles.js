@@ -10,7 +10,14 @@ const productProfiles = (() => {
     const now = new Date();
     return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
   }
-  const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+  const cleanText = text => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,'');
+  function same(a,b) {
+    if(a===b)return true;
+    if(!a || !b || typeof a!=='object' || typeof b!=='object')return false;
+    if(Array.isArray(a))return Array.isArray(b) && a.length===b.length && a.every((value,i)=>same(value,b[i]));
+    const keys=Object.keys(a);
+    return !Array.isArray(b) && keys.length===Object.keys(b).length && keys.every(key=>Object.hasOwn(b,key) && same(a[key],b[key]));
+  }
   const ready = () => Boolean(state);
   const dirty = () => ready() && !same(draft,state.draft);
   const pending = () => ready() && !same(draft,state.published);
@@ -574,7 +581,7 @@ const productProfiles = (() => {
       <label>生效日期<input name="start" type="date" value="${esc(row?.start || (allDates?localDate():onDate))}" required></label>
       <label>结束日期<input name="end" type="date" value="${esc(row?.end || '')}"></label></form>`;
     modal(row?'编辑购车权益':'新增购车权益',html,values=>{
-      const details=values.get('details').trim(), start=values.get('start'), end=values.get('end');
+      const details=cleanText(values.get('details')).trim(), start=values.get('start'), end=values.get('end');
       if (!details) throw Error('请填写权益内容');
       if (end && end<start) throw Error('结束日期不能早于生效日期');
       const picked=values.getAll('version');
@@ -585,7 +592,7 @@ const productProfiles = (() => {
         details:row && !row.details && details===row.name ? '' : details};
       const category=values.get('category');
       if (category || row?.category) next.category=category;
-      const item=values.get('item').trim();
+      const item=cleanText(values.get('item')).trim();
       if (item || row?.item) next.item=item;
       change('benefits',row?draft.benefits.map(r=>r.id===row.id?next:r):[...draft.benefits,next]);
       if (!allDates && (start>onDate || end && end<onDate)) notice('权益已应用，可在「全部日期」查看');
@@ -733,7 +740,7 @@ const productProfiles = (() => {
       field.oninput=()=>{
         if (readonly || busy) return;
         base ||= draft;
-        const names=field.value.split(/[、,，;；]+/).map(n=>n.trim()).filter(Boolean);
+        const names=cleanText(field.value).split(/[、,，;；]+/).map(n=>n.trim()).filter(Boolean);
         const rows=linkedRows(base.rivals,field.dataset.rivalModel,names,ids);
         if (same(rows,draft.rivals)) return;
         if (draft===base) {
