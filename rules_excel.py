@@ -8,7 +8,7 @@ import zipfile
 from xml.etree.ElementTree import ParseError
 
 from openpyxl import Workbook
-from xlsx_input import WorkbookBatch, header_values
+from xlsx_input import WorkbookBatch, excel_text, header_values
 from openpyxl.styles import Alignment
 from openpyxl.worksheet.datavalidation import DataValidation
 from openpyxl.utils import get_column_letter
@@ -54,9 +54,24 @@ def tables_for_scope(scope):
     return SCOPE_TABLES[scope]
 
 
+def _export_text(value):
+    # Clean before encoding lists and conditional prices as JSON. Do not alter
+    # the stored rules, or silently overwrite one price with another.
+    if isinstance(value, str):
+        return excel_text(value)
+    if isinstance(value, list):
+        return [excel_text(text) for text in value]
+    if isinstance(value, dict):
+        prices = {excel_text(key):amount for key,amount in value.items()}
+        if len(prices) != len(value) or any(not key.strip() for key in prices):
+            raise ValueError('清理无效字符后价格条件为空或重复，请核对选配金')
+        return prices
+    return value
+
+
 def rules_excel(data, template=False, active_table=None, scope=None):
     tables = tables_for_scope(scope)
-    errors = validate(data)
+    errors = validate(data, for_export=True)
     if errors: raise ValueError('\n'.join(errors))
     wb = Workbook(); wb.remove(wb.active)
     for table in tables:
@@ -70,7 +85,7 @@ def rules_excel(data, template=False, active_table=None, scope=None):
             for i, item in enumerate(data[table], 1):
                 row = []
                 for field in fields:
-                    value = i if field == 'priority' else item[field]
+                    value = i if field == 'priority' else _export_text(item[field])
                     if field == 'price' and isinstance(value, dict):
                         value = json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
                         if len(value) > EXCEL_CELL_LIMIT:

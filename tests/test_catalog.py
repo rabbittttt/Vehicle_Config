@@ -1,7 +1,7 @@
 import json, tempfile, threading, unittest, urllib.request, urllib.error
 import os
 from contextlib import closing
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import quote
 from pathlib import Path
 from server import frame_policy, make_server
@@ -10,6 +10,19 @@ class ServiceTests(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+
+    def test_busy_reply_handles_disconnected_client(self):
+        server = make_server(Path(self.tmp.name),port=0)
+        self.addCleanup(server.server_close)
+        request = Mock()
+        request.sendall.side_effect = ConnectionResetError()
+        with patch.object(server.slots,'acquire',return_value=False), patch.object(server.slots,'release') as release:
+            server.process_request(request,('127.0.0.1',0))
+            request.sendall.assert_called_once()
+            self.assertIn(b'503',request.sendall.call_args.args[0])
+            request.close.assert_called_once()
+            release.assert_not_called()
+
     def test_frame_policy_respects_the_outer_portal(self):
         self.assertIn("frame-ancestors 'self'",frame_policy(None,()))
         self.assertNotIn('frame-ancestors',frame_policy('gateway',()))
@@ -139,8 +152,8 @@ class ServiceTests(unittest.TestCase):
         with urllib.request.urlopen(urllib.request.Request(base+'session',headers=headers)) as response:
             headers['X-CSRF-Token'] = json.load(response)['csrf']
 
-        def post(path, body, *, admin=False, expected=403):
-            actor = 'portal-admin' if admin else 'member'
+        def post(path, body, *, admin=False, expected=403, actor=None):
+            actor = actor or ('portal-admin' if admin else 'member')
             req = urllib.request.Request(base+path,data=json.dumps(body).encode(),
                 headers={**headers,'X-Config-User':actor,'X-Config-Admin':'1' if admin else '0'})
             try:
@@ -169,7 +182,9 @@ class ServiceTests(unittest.TestCase):
         draft_state = product_profiles.read(store.connect)
         post('profiles/publish',dict(revision=2,data=empty))
         self.assertEqual(product_profiles.read(store.connect),draft_state)
-        post('profiles/publish',dict(revision=2,data=empty),admin=True,expected=200)
+        post('profiles/publish',dict(revision=2,data=empty),admin=True,expected=200,actor='publisher')
+        with closing(store.connect()) as db:
+            self.assertEqual(db.execute('SELECT actor FROM profile_versions WHERE id=3').fetchone()[0],'publisher')
 
     def test_proxy_identity(self):
         server=make_server(Path(self.tmp.name),port=0,proxy_secret='test-secret');thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start();base='http://127.0.0.1:'+str(server.server_port)
@@ -250,5 +265,19 @@ class ServiceTests(unittest.TestCase):
             with urllib.request.urlopen(req) as response:
                 self.assertEqual(json.load(response)['revision'],2)
             self.assertEqual(json.load(get('/api/change-history',headers))['history'][0]['actor'],'DOMAIN/user')
+            review['revision'] = 2
+            review['edits'][0]['value'] = 5
+            req = urllib.request.Request(base+'/api/campaign/save',data=json.dumps(review).encode(),
+                headers={**headers,'X-Config-Admin':'1','X-CSRF-Token':session['csrf']})
+            with urllib.request.urlopen(req) as response:
+                self.assertEqual(json.load(response)['revision'],3)
+            other = {**headers,'X-Config-User':'DOMAIN/publisher',
+                     'Sop-Frame-Identity':encoded({**identity,'account':'发布人'})}
+            req = urllib.request.Request(base+'/api/campaign/publish',data=json.dumps(dict(revision=3,edits=[])).encode(),
+                headers={**other,'X-CSRF-Token':session['csrf']})
+            with urllib.request.urlopen(req) as response:
+                self.assertEqual(json.load(response)['revision'],4)
+            with get('/api/change-history',other) as response:
+                self.assertEqual(json.load(response)['history'][0]['actor'],'发布人')
         finally:server.shutdown();server.server_close();thread.join()
 if __name__=='__main__':unittest.main()

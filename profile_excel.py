@@ -16,11 +16,11 @@ from openpyxl.utils import get_column_letter
 
 import channel_stores
 from excel_style import style_header
-from product_profiles import (excel_text, BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
+from product_profiles import (BENEFIT_CATEGORIES, EVENT_LABELS, EVENT_SCOPES, benefit_targets, event_targets,
                               event_time, manual_series_name, normalize_benefit_category, series_members,
                               series_profiles, validate)
 from stage_workbook import SUMMARY, SHEET_ALIASES, apply_edits, build_export_workbook, empty_workbook, module_import_edits
-from xlsx_input import WorkbookBatch, MAX_ROWS
+from xlsx_input import WorkbookBatch, MAX_ROWS, excel_text
 
 COLUMNS = {
     'benefits': ('购车权益', ('车型', '适用版本', '生效日期', '结束日期', '权益内容', '权益分类', '权益项目', '编号')),

@@ -382,7 +382,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                             campaigns.connect,body['data'],body['revision'],operation_owner(frame_user,body)))
                     return self.send(200,product_profiles.save(campaigns.connect,body['data'],body['revision'],
                                          operation_owner(frame_user, body),path.endswith('/publish'),
-                                         resolutions=body.get('resolutions'),can_clear_benefits=bool(admin)))
+                                         resolutions=body.get('resolutions'),clear_actor=admin))
                 if path.startswith('/api/campaign/'):
                     if not isinstance(body,dict):raise ValueError('小订与首销请求格式无效')
                     if path=='/api/campaign/template':
@@ -426,7 +426,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                                     view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
                                     resolutions=body.get('resolutions'),
                                     profiles={'data':body['profileData'],'revision':body['profileRevision'],
-                                              'can_clear_benefits':bool(admin),
+                                              'clear_actor':admin,
                                               'resolutions':body.get('resolutions') if body.get('profileMerge') is True else None})
                         return self.send(200,result)
                     if path=='/api/campaign/module-import-preview':
@@ -480,6 +480,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 try:
                     request.settimeout(1)
                     request.sendall(b'HTTP/1.0 503 Service Unavailable\r\nRetry-After: 2\r\nContent-Length: 0\r\n\r\n')
+                except OSError:
+                    # The client may already have disconnected while queued.
+                    pass
                 finally:
                     self.shutdown_request(request)
                 return

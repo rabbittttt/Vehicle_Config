@@ -19,10 +19,16 @@ class ProductProfilesTests(unittest.TestCase):
     def test_pasted_controls_are_removed_and_legacy_exports_remain_readable(self):
         row = dict(id='a',model='甲',version='',start='2026-01-01',end='',category='',details='甲\x0b乙\n丙\t丁')
         rival = dict(id='r',name='车\x01系',models=['甲'],version='',price='')
+        event = dict(id='e',time='2026-12-24',name='冬季\x0b发布会',models=['甲'])
         with TemporaryDirectory() as directory:
-            state = save(CampaignStore(directory).connect,dict(benefits=[row],rivals=[rival]),0,'甲',False)
+            connect = CampaignStore(directory).connect
+            data = dict(benefits=[row],rivals=[rival],events=[event])
+            state = save(connect,data,0,'甲',False)
             self.assertEqual(state['draft']['benefits'][0]['details'],'甲乙\n丙\t丁')
             self.assertEqual(state['draft']['rivals'][0]['name'],'车系')
+            self.assertEqual(state['draft']['events'][0]['name'],'冬季发布会')
+            with self.assertRaisesRegex(ValueError,'同名营销事件'):
+                save(connect, dict(data,events=[event,dict(event,id='e2',name='冬季发布会')]),1,'甲',False)
         for scope,rows,column,expected in [('benefits',[row],'E2','甲乙\n丙\t丁'),('rivals',[['甲',rival['name']]],'B2','车系')]:
             book=load_workbook(BytesIO(profile_excel.workbook(scope,rows)))
             self.assertEqual(book.active[column].value,expected)

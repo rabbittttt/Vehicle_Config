@@ -54,6 +54,24 @@ class RuleTests(unittest.TestCase):
         self.store = RuleStore(self.root)
         self.assertEqual(self.store.get()['published']['data'], data)
 
+    def test_legacy_control_characters_export_without_mutating_rules(self):
+        data = self.changed()
+        data['gen_names'] = [dict(id='a',source='原\x0b名',target='新名')]
+        data['battery_rules'][0]['generation'] = ['甲\x01款', '乙\n款']
+        data['option_prices'][0]['price'] = {'价\x0b格':1200,'default':0}
+        original = copy.deepcopy(data)
+        with self.assertRaisesRegex(ValueError,'无效字符'):
+            self.store.save(data,0,'甲')
+        restored = preview_rules_import({name:[] for name in data},[{'raw':rules_excel(data)}])
+        self.assertEqual(restored['errors'], [])
+        self.assertEqual(restored['data']['gen_names'][0]['source'], '原名')
+        self.assertEqual(restored['data']['battery_rules'][0]['generation'], ['甲款', '乙\n款'])
+        self.assertEqual(restored['data']['option_prices'][0]['price'], {'价格':1200,'default':0})
+        self.assertEqual(data, original)
+        data['option_prices'][0]['price']['价格'] = 900
+        with self.assertRaisesRegex(ValueError,'价格条件为空或重复'):
+            rules_excel(data)
+
     def test_excel_roundtrip_blank_and_conflicts(self):
         data=self.changed();p=preview_rules_import(data,[{'raw':rules_excel(data),'name':'test.xlsx'}]);self.assertEqual(p['errors'],[]);self.assertEqual(p['changes'],[])
         other=copy.deepcopy(data);other['option_prices'][0]['price']=7

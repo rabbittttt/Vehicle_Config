@@ -38,7 +38,7 @@ def clear_benefits(connect, *, actor, revision, clear_matches=False):
         for table in ('benefit_import_periods', 'benefit_import_files'):
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone():
                 db.execute(f'DELETE FROM {table}')
-        return product_profiles.save_in_transaction(db, draft, revision, actor, can_clear_benefits=True)
+        return product_profiles.save_in_transaction(db, draft, revision, actor, clear_actor=actor)
 
 
 def _scope_key(row):

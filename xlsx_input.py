@@ -1,6 +1,7 @@
 """Shared limits and decoding for one batch of uploaded workbooks."""
 import base64
 import io
+import re
 import zipfile
 from openpyxl import load_workbook
 from openpyxl.cell.read_only import EMPTY_CELL
@@ -12,6 +13,12 @@ MAX_ROWS = 10_000
 MAX_TOTAL_ROWS = 20_000
 MAX_BYTES = 8_000_000
 MAX_EXPANDED = 40_000_000
+UNSAFE_EXCEL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
+
+
+def excel_text(value):
+    """Keep line breaks and tabs; strip characters XML cannot store."""
+    return UNSAFE_EXCEL.sub('', value)
 
 
 def _physical_rows(sheet, source):

@@ -1,6 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const frameAccount = window.vehicleConfigFrameAccount;
+const cleanText = text => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]/gu,'');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const sections = {
   schedule: typeof productProfiles==='undefined'?['schedule']:['schedule',...productProfiles.scopes,'channelStores'],

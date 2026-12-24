@@ -295,7 +295,8 @@ const orderRules = (() => {
     if (values.get('price_mode') === 'fixed') return amount(values.get('price'));
     const entries = new Map();
     const amounts = values.getAll('price_amount');
-    values.getAll('price_condition').forEach((key, index) => {
+    values.getAll('price_condition').forEach((raw, index) => {
+      const key = cleanText(raw);
       if (!key.trim()) throw Error('请填写匹配条件');
       if (entries.has(key)) throw Error('价格条件重复：' + key);
       entries.set(key, amount(amounts[index]));
@@ -321,10 +322,10 @@ const orderRules = (() => {
       const row = {id: id && !copy ? id : newId()};
       for (const field of fields[table]) {
         const value = values.get(field);
-        if (list(table, field)) row[field] = String(value).split(/\r?\n/).map(item => item.trim()).filter(Boolean);
+        if (list(table, field)) row[field] = cleanText(String(value)).split(/\r?\n/).map(item => item.trim()).filter(Boolean);
         else if (field === 'price') row[field] = readPrice(values);
         else if (field === 'default') row[field] = value === 'true';
-        else row[field] = String(value).trim();
+        else row[field] = cleanText(String(value)).trim();
       }
       if (id && !copy && fields[table].every(field=>JSON.stringify(row[field])===JSON.stringify(current[field]))) return;
       const next = {...draft,[table]:[...draft[table]]};

@@ -124,6 +124,7 @@ def check_conditional_prices(browser):
             form.locator('[name=price]').fill('99')
             mode.select_option('conditional')
             expect(amounts.first).to_have_value('21')
+            keys.first.fill('条件\x0b乙')
             page.locator('#confirm').click()
             ready(page)
             expect(page.locator('#save')).to_be_disabled()

@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from catalog import Conflict, read_history_page, recent_history
 from generation_names import generation_display_names
+from xlsx_input import UNSAFE_EXCEL
 
 TABLES = {
     'gen_names':['id','source','target'],
@@ -87,14 +88,14 @@ def same_price(left, right):
     return left == right
 
 
-def validate(data):
+def validate(data, *, for_export=False):
     errors=[]
     if not isinstance(data,dict) or set(data)!=set(TABLES):return ['规则表不完整，请刷新页面后重试']
     for table,fields in TABLES.items():
         if not isinstance(data[table],list):return [table+' 必须为列表']
         if len(data[table])>10000:return [table+' 超过 10000 行']
         ids=set();keys=set()
-        for row in data[table]:
+        for number, row in enumerate(data[table], 1):
             if not isinstance(row,dict) or set(row)!=set(fields):return [table+' 字段不完整或包含未知字段']
             for field,value in row.items():
                 if field in ARRAY_FIELDS.get(table,set()):
@@ -107,6 +108,12 @@ def validate(data):
                 elif field=='default':
                     if not isinstance(value,bool):return ['默认选配必须为布尔值']
                 elif not isinstance(value,str) or len(value)>4000:return [table+' / '+field+' 必须是文本']
+                # The editor cleans pasted text. Other callers must not persist
+                # invisible changes to matching keys or condition names.
+                if not for_export:
+                    texts = value if isinstance(value, (dict,list)) else [value]
+                    if any(isinstance(s,str) and UNSAFE_EXCEL.search(s) for s in texts):
+                        return [f'第 {number} 行规则含无效字符，请核对 {table} / {field}']
             ident=row['id']
             if not ident.strip() or ident in ids:errors.append(table+' 编号缺失或重复')
             ids.add(ident)

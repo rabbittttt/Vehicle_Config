@@ -11,6 +11,7 @@ from benefit_onepage import header_key, legacy_scope
 from catalog import Conflict, now
 from order_source import Report, report_snapshot
 from campaign_merge import MergeConflict
+from xlsx_input import UNSAFE_EXCEL, excel_text
 
 EMPTY = {'benefits': [], 'rivals': []}
 BENEFIT_CATEGORIES = ('明补', '暗补', '其他权益')
@@ -244,21 +245,13 @@ def _match_label(choices):
             for name,value in choices.items()] if choices else None
 
 
-_UNSAFE_EXCEL = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
-
-
-def excel_text(value):
-    """Keep line breaks and tabs; strip characters XML cannot store."""
-    return _UNSAFE_EXCEL.sub('', value)
-
-
 def _clean_row(row, fields):
     if not isinstance(row, dict):
         return row
     cleaned = dict(row)
     for field in fields:
         value = row.get(field)
-        if isinstance(value, str) and _UNSAFE_EXCEL.search(value):
+        if isinstance(value, str) and UNSAFE_EXCEL.search(value):
             cleaned[field] = excel_text(value).strip()
     return cleaned
 
@@ -297,9 +290,10 @@ def validate(data):
         rows = data.get(table, [])
         if not isinstance(rows, list) or len(rows) > 10000:
             raise ValueError('车型资料条数无效')
-        if table in ('benefits','rivals'):
-            cleanable = ('details','item','name') if table=='benefits' else ('name',)
-            data[table] = rows = [_clean_row(row, cleanable) for row in rows]
+        cleanable = ('details','item','name') if table=='benefits' else ('name',)
+        rows = [_clean_row(row, cleanable) for row in rows]
+        if table in data:
+            data[table] = rows
         ids, names = set(), set()
         for row in rows:
             if not isinstance(row, dict):
@@ -322,13 +316,13 @@ def validate(data):
                     continue
                 if table == 'benefits' and field == 'version' and isinstance(value, list):
                     if (len(value) < 2 or any(not isinstance(v, str) or not v or v != v.strip()
-                                             or len(v) > 256 or _UNSAFE_EXCEL.search(v) for v in value)
+                                             or len(v) > 256 or UNSAFE_EXCEL.search(v) for v in value)
                             or len(value) != len(set(value))
                             or len('\n'.join(value)) > 32767):
                         raise ValueError('适用版本无效或重复')
                     continue
                 if (not isinstance(value, str) or len(value) > (4000 if field == 'details' else 256)
-                        or value != value.strip() or _UNSAFE_EXCEL.search(value)):
+                        or value != value.strip() or UNSAFE_EXCEL.search(value)):
                     raise ValueError('资料字段内容无效')
             if not row['id'] or row['id'] in ids:
                 raise ValueError('记录编号不能为空或重复')
@@ -373,7 +367,7 @@ def validate(data):
                     raise ValueError('该竞品车型和版本已存在，请直接关联')
                 names.add(key)
                 models = row['models']
-                if not isinstance(models, list) or any(not isinstance(m, str) or not m or m != m.strip() or len(m) > 256 or _UNSAFE_EXCEL.search(m) for m in models) or len(models) != len(set(models)):
+                if not isinstance(models, list) or any(not isinstance(m, str) or not m or m != m.strip() or len(m) > 256 or UNSAFE_EXCEL.search(m) for m in models) or len(models) != len(set(models)):
                     raise ValueError('关联车型无效或重复')
                 if row['price']:
                     try:
@@ -694,14 +688,14 @@ def publish_other_profiles(connect, data, revision, actor):
         return state(db)
 
 
-def save(connect, data, revision, actor, publish, *, resolutions=None, can_clear_benefits=False):
+def save(connect, data, revision, actor, publish, *, resolutions=None, clear_actor=None):
     with closing(connect()) as db, db:
         db.execute('BEGIN IMMEDIATE')
         return save_in_transaction(db,data,revision,actor,publish,resolutions=resolutions,
-                                   can_clear_benefits=can_clear_benefits)
+                                   clear_actor=clear_actor)
 
 
-def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions=None, can_clear_benefits=False):
+def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions=None, clear_actor=None):
     data = series_profiles(validate(data))
     current = state(db)
     if current['revision'] != revision:
@@ -716,9 +710,11 @@ def save_in_transaction(db, data, revision, actor, publish=False, *, resolutions
         data = _merge_draft(base,current['draft'],data,resolutions)
     # Check the final merged snapshot under the write lock, including combined
     # schedule/profile saves and publication of a previously cleared draft.
-    if not can_clear_benefits and not data['benefits'] and (
+    if not data['benefits'] and (
             current['draft']['benefits'] or (publish and current['published']['benefits'])):
-        raise PermissionError('仅工作台管理员可清空购车权益或发布清空结果')
+        if not clear_actor:
+            raise PermissionError('仅工作台管理员可清空购车权益或发布清空结果')
+        actor = clear_actor
     # Keep decisions unknown to older editors, but allow explicit removal.
     for field in ('rivalSeries','benefitModelMatches','benefitVersionMatches','benefitMatches','events'):
         if field not in data and current['draft'].get(field):

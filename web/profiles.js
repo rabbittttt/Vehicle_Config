@@ -10,7 +10,6 @@ const productProfiles = (() => {
     const now = new Date();
     return [now.getFullYear(), String(now.getMonth()+1).padStart(2,'0'), String(now.getDate()).padStart(2,'0')].join('-');
   }
-  const cleanText = text => text.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]/g,'');
   function same(a,b) {
     if(a===b)return true;
     if(!a || !b || typeof a!=='object' || typeof b!=='object')return false;
@@ -616,6 +615,9 @@ const productProfiles = (() => {
     }
     return byModel;
   }
+  function competitorNames(text) {
+    return cleanText(text).split(/[、,，;；]+/).map(n=>n.trim()).filter(Boolean);
+  }
   function linkedRows(base,target,names,ids) {
     const selected=new Map(names.map(n=>[n.toLowerCase(),n]));
     const missing=new Map(selected);
@@ -653,14 +655,14 @@ const productProfiles = (() => {
       <label class="wide">车系<input name="series" required maxlength="256" placeholder="问界 M9"></label>
       <label class="wide">竞品车型<input name="competitors" placeholder="竞品甲、竞品乙"></label>
       <button type="submit" hidden>添加</button></form>`,values=>{
-      const raw=values.get('series').trim();
+      const raw=cleanText(values.get('series')).trim();
       const members=seriesMembers(raw);
       if (!raw) throw Error('请填写车系');
       if (members.length!==1 || /[\x00-\x1f\x7f、]/.test(raw)) throw Error('请一次填写一个车系');
       const [name]=members;
       if (name.length>256) throw Error('车系名称不能超过 256 字');
       if (namesFor('rivals').some(m=>m.toLowerCase()===name.toLowerCase())) throw Error('车系「'+name+'」已存在');
-      const rivals=values.get('competitors').split(/[、,，;；]+/).map(v=>v.trim()).filter(Boolean);
+      const rivals=competitorNames(values.get('competitors'));
       if (rivals.some(n=>n.length>256)) throw Error('竞品名称不能超过 256 个字符');
       const next={...draft,rivalSeries:[...(draft.rivalSeries || []),name],
         rivals:linkedRows(draft.rivals,name,rivals,new Map())};
@@ -740,7 +742,7 @@ const productProfiles = (() => {
       field.oninput=()=>{
         if (readonly || busy) return;
         base ||= draft;
-        const names=cleanText(field.value).split(/[、,，;；]+/).map(n=>n.trim()).filter(Boolean);
+        const names=competitorNames(field.value);
         const rows=linkedRows(base.rivals,field.dataset.rivalModel,names,ids);
         if (same(rows,draft.rivals)) return;
         if (draft===base) {
@@ -792,7 +794,7 @@ const productProfiles = (() => {
       </fieldset></form>`;
     modal(row?'编辑营销事件':'新增营销事件',html,values=>{
       const time=[values.get('day'),values.get('clock')].filter(Boolean).join(' ');
-      const name=values.get('name').trim();
+      const name=cleanText(values.get('name')).trim();
       if (!name) throw Error('请填写事件名称');
       const picked=values.getAll('models');
       if (!picked.length) throw Error('请选择相关车型');
