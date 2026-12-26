@@ -48,6 +48,13 @@ const campaignEditor = (() => {
     if (isCampaignView()) renderKeepingScroll();
     else flags();
   }
+  function applyDisplayNames(names) {
+    if (!names || typeof names !== 'object') return;
+    if (saved) saved = {...saved, generationDisplayNames: names};
+    if (current) current = {...current, generationDisplayNames: names};
+    if (isCampaignView()) renderKeepingScroll();
+    else flags();
+  }
   async function load() { accept(await api('campaign/state')); }
   async function apply(changes,group) {
     if (!changes.length) return;
@@ -101,18 +108,33 @@ const campaignEditor = (() => {
   }
   async function saveWithChoices(resolutions,profiles) {
     const owner=($('#dialog[open] #write-owner') || $('#owner')).value.trim();
+    let campaignResult;
     try {
       if (profiles) {
         const result=await draftRequest('campaign/profile-save',edits,{...profiles,resolutions},writeApi);
+        campaignResult=result.campaign;
         accept(result.campaign);
         productProfiles.accept(result.profiles);
-      } else accept(await draftRequest('campaign/save',edits,{resolutions},writeApi));
+      } else {
+        campaignResult=await draftRequest('campaign/save',edits,{resolutions},writeApi);
+        accept(campaignResult);
+      }
     } catch(error) {
       if (error.status!==409 || !error.details?.conflicts?.length) throw error;
       chooseConflicts(error.details.conflicts,resolutions,owner,choices=>saveWithChoices(choices,profiles));
       return false;
     }
-    notice((profiles?'车型资料草稿':draftName)+'已保存');
+    const notes=[(profiles?'车型资料草稿':draftName)+'已保存'];
+    if (campaignResult?.rulesUpdatedCount) {
+      notes.push('已同步更新规则草稿中的 '+campaignResult.rulesUpdatedCount+' 处车型引用，请前往规则页核对并发布');
+      if (typeof orderRules!=='undefined' && orderRules.ready() && !orderRules.isDirty()) {
+        try { await orderRules.load(); } catch (_) {}
+      }
+    }
+    if (campaignResult?.rulesDeletedReferences) {
+      notes.push('规则库中仍有 '+campaignResult.rulesDeletedReferences+' 处该车型引用，请前往规则页核对');
+    }
+    notice(notes.join('；'));
   }
   const save=()=>saveWithChoices({});
   const hasPendingPublish = () => Boolean(current?.hasUnpublishedChanges);
@@ -241,7 +263,18 @@ const campaignEditor = (() => {
         throw error;
       }
       accept(result);
-      return result.projectionPending ? result.projectionError || '数据已发布，下游同步待重试' : '';
+      const messages=[];
+      if (result.rulesUpdatedCount) {
+        messages.push('已同步更新规则草稿中的 '+result.rulesUpdatedCount+' 处车型引用，请前往规则页核对并发布');
+        if (typeof orderRules!=='undefined' && orderRules.ready() && !orderRules.isDirty()) {
+          try { await orderRules.load(); } catch (_) {}
+        }
+      }
+      if (result.rulesDeletedReferences) {
+        messages.push('规则库中仍有 '+result.rulesDeletedReferences+' 处该车型引用，请前往规则页核对');
+      }
+      if (result.projectionPending) messages.push(result.projectionError || '数据已发布，下游同步待重试');
+      return messages.join('；');
     }};
   }
   const action = (kind,label,attrs='') => `<button type="button" data-campaign-action="${kind}" ${attrs}>${label}</button>`;
@@ -1262,7 +1295,17 @@ const campaignEditor = (() => {
         pending.push({sheet:info.name,row,col:i+1,value:number?numericValue(raw,percent):raw||null,...(adminTotal?{adminTotal:true}:{})});
       }
       const rosterChange=groups===scheduleGroups && pending.some(edit=>edit.col===1 || edit.col===2);
-      await apply(pending,rosterChange?scheduleExcel.nextStep(true):undefined);
+      const renameEdit=groups===scheduleGroups && row<=info.rows.length
+        ? pending.find(edit=>edit.sheet===summaryName && edit.col===1 && edit.value && edit.value!==r[0])
+        : null;
+      const oldModelName=renameEdit ? r[0] : null;
+      const newModelName=renameEdit ? renameEdit.value : null;
+      const stepGroup=rosterChange?scheduleExcel.nextStep(true):undefined;
+      if (oldModelName && !productProfiles.ready()) await productProfiles.load();
+      await apply(pending,stepGroup);
+      if (oldModelName && newModelName && !stages().some(stage=>stage[0]===oldModelName)) {
+        productProfiles.renameScheduledModel(oldModelName,newModelName,stepGroup);
+      }
     },'应用');
     const switchSmallOrders=$('#dialog-body [name=noSmallOrders]');
     if(switchSmallOrders){
@@ -1713,6 +1756,7 @@ const campaignEditor = (() => {
     if (!changes.length) $('#cancel').textContent='关闭';
   }
   return {ready,isDirty,summaryName,reportMetrics,modelNames,reportStages,fieldLabel,historyLine,hasPendingPublish,
+    hasUnpublishedChanges:()=>Boolean(current?.hasUnpublishedChanges),applyDisplayNames,
     canUndo:()=>undo.length>0,canRedo:()=>redo.length>0,undo:()=>run(()=>stepLocal(true)),redo:()=>run(()=>stepLocal(false)),
     displayName,identitySearch,historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},
     apply,accept,describeScheduleChanges,chooseConflicts,saveWithProfiles:profiles=>saveWithChoices({},profiles),

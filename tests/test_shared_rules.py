@@ -4,7 +4,7 @@ import unittest
 from io import BytesIO
 from pathlib import Path
 from openpyxl import Workbook, load_workbook
-from shared_rules import RuleStore, validate, Conflict
+from shared_rules import RuleStore, validate, Conflict, find_model_in_rules, rename_model_in_rules
 from rules_excel import rules_excel, preview_rules_import
 
 SOURCE = b'# keep\r\nMERGE_GROUPS = {"A&B": ["A", "B"]}\r\nOTHER = 3\r\ndef keep():\r\n    return OTHER\r\n'
@@ -282,6 +282,32 @@ class RuleTests(unittest.TestCase):
                     self.store.publish(data, 0, 'tester')
                 self.assertEqual(self.path.read_bytes(), SOURCE)
                 self.assertEqual(self.store.get()['published'], before['published'])
+
+    def test_rename_model_and_reference_counts_in_rules(self):
+        data = self.changed()
+        data['gen_names'] = [{'id': 'g1', 'source': '原名', 'target': 'A'}]
+        data['merge_groups'] = [{'id': 'm1', 'name': '组', 'members': ['A', 'B']}]
+        data['battery_rules'].append({'id': 'b2', 'generation': ['A', 'C'], 'version': [], 'sku': [], 'capacity': '70度'})
+        data['option_prices'][0]['generation'] = 'A'
+        self.store.save(data, 0, '编辑')
+        self.store.publish(data, 1, '发布')
+
+        refs = find_model_in_rules(data, 'A')
+        self.assertEqual(refs, {'gen_names': 1, 'merge_groups': 1, 'battery_rules': 2, 'option_prices': 1})
+        self.assertEqual(self.store.model_reference_count('A'), 5)
+
+        updated, count = rename_model_in_rules(data, 'A', 'B')
+        self.assertEqual(count, 5)
+        self.assertEqual(updated['merge_groups'][0]['members'], ['B'])
+        self.assertEqual(updated['gen_names'][0]['target'], 'B')
+        self.assertEqual(updated['option_prices'][0]['generation'], 'B')
+
+        moved = self.store.rename_model_draft('A', 'A改款', '管理员')
+        self.assertEqual(moved, 5)
+        # Draft is updated, published snapshot waits for explicit rule publish.
+        self.assertEqual(self.store.get()['draft']['data']['option_prices'][0]['generation'], 'A改款')
+        self.assertEqual(self.store.get()['published']['data']['option_prices'][0]['generation'], 'A')
+        self.assertEqual(self.store.rename_model_draft('A', 'A改款', '管理员'), 0)
 
 
 if __name__=='__main__':unittest.main()

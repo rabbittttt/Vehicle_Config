@@ -103,6 +103,48 @@ def requested_stage_keys(body):
     return {tuple(pair) for pair in pairs}
 
 
+def _summary_model_names(sheets):
+    summary = next((s for s in sheets if s.get('name') == SUMMARY), None)
+    if not summary:
+        return []
+    return [row[0] if row else None for row in summary.get('rows', [])[1:]]
+
+
+def _sync_rules_after_campaign(before_names, after_names, edits, rules, actor):
+    sim = list(before_names)
+    renames = []
+    deletes = []
+    for edit in edits or ():
+        if not isinstance(edit, dict) or edit.get('sheet') != SUMMARY:
+            continue
+        if edit.get('action') == 'deleteModel':
+            target = edit.get('value')
+            if isinstance(target, str) and target:
+                deletes.append(target)
+                sim = [name for name in sim if name != target]
+            continue
+        row_index = edit.get('row')
+        if edit.get('col') == 1 and type(row_index) is int and 2 <= row_index <= len(sim) + 1:
+            old_name = sim[row_index - 2]
+            new_name = edit.get('value')
+            if isinstance(old_name, str) and isinstance(new_name, str) and old_name and new_name and old_name != new_name:
+                renames.append((old_name, new_name))
+                sim[row_index - 2] = new_name
+    after_set = {name for name in after_names if isinstance(name, str) and name}
+    updated = 0
+    seen_renames = set()
+    for old_name, new_name in renames:
+        if old_name in after_set or new_name not in after_set or (old_name, new_name) in seen_renames:
+            continue
+        seen_renames.add((old_name, new_name))
+        updated += rules.rename_model_draft(old_name, new_name, actor)
+    deleted_refs = 0
+    for name in dict.fromkeys(deletes):
+        if name not in after_set:
+            deleted_refs += rules.model_reference_count(name)
+    return updated, deleted_refs
+
+
 def frame_policy(proxy_secret, ancestors):
     policy = "default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'"
     # A gateway may be embedded in a separate enterprise portal. Its full chain
@@ -422,12 +464,20 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,profile_excel.category_preview(base,body,body['data'],body['models'],
                                                                           display_names=base['generationDisplayNames']))
                     if path=='/api/campaign/profile-save':
-                        result=campaigns.save_merged(body['revision'],body['edits'],review_actor or operation_owner(frame_user,body),
+                        actor=review_actor or operation_owner(frame_user,body)
+                        before_names=_summary_model_names(campaigns.get()['sheets'])
+                        result=campaigns.save_merged(body['revision'],body['edits'],actor,
                                     view_token=body.get('viewToken'),base_sheets=body.get('baseSheets'),
                                     resolutions=body.get('resolutions'),
                                     profiles={'data':body['profileData'],'revision':body['profileRevision'],
                                               'clear_actor':admin,
                                               'resolutions':body.get('resolutions') if body.get('profileMerge') is True else None})
+                        after_names=_summary_model_names(result['campaign']['sheets'])
+                        rules_updated,rules_refs=_sync_rules_after_campaign(before_names,after_names,body.get('edits'),rules,actor)
+                        if rules_updated:
+                            result['campaign']['rulesUpdatedCount']=rules_updated
+                        if rules_refs:
+                            result['campaign']['rulesDeletedReferences']=rules_refs
                         return self.send(200,result)
                     if path=='/api/campaign/module-import-preview':
                         _,content=WorkbookBatch([body]).decode(body)
@@ -436,8 +486,17 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                         return self.send(200,{'revision':base['revision'],'edits':edits})
 
                     if path in ('/api/campaign/save','/api/campaign/publish'):
-                        return self.send(200,campaigns.save(body['revision'],body['edits'],review_actor or operation_owner(frame_user, body),
-                                              publish=path.endswith('/publish'),resolutions=body.get('resolutions'),**merge_args))
+                        actor=review_actor or operation_owner(frame_user, body)
+                        before_names=_summary_model_names(campaigns.get()['sheets'])
+                        result=campaigns.save(body['revision'],body['edits'],actor,
+                                              publish=path.endswith('/publish'),resolutions=body.get('resolutions'),**merge_args)
+                        after_names=_summary_model_names(result['sheets'])
+                        rules_updated,rules_refs=_sync_rules_after_campaign(before_names,after_names,body.get('edits'),rules,actor)
+                        if rules_updated:
+                            result['rulesUpdatedCount']=rules_updated
+                        if rules_refs:
+                            result['rulesDeletedReferences']=rules_refs
+                        return self.send(200,result)
                     if path=='/api/campaign/preview':
                         return self.send(200,campaigns.preview(body['revision'],body['edits'],**merge_args))
                     if path=='/api/campaign/publish-preview':

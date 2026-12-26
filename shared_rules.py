@@ -159,6 +159,60 @@ def diff_rules(before,after):
     return changes
 
 
+def _replace_list_item(values, old_name, new_name):
+    changed = False
+    updated = []
+    seen = set()
+    for item in values:
+        next_item = new_name if item == old_name else item
+        if next_item != item:
+            changed = True
+        if next_item not in seen:
+            updated.append(next_item)
+            seen.add(next_item)
+    return updated, changed
+
+
+def rename_model_in_rules(data, old_name, new_name):
+    """Replace exact model-name references in rule tables, deduplicating lists."""
+    if not old_name or not new_name or old_name == new_name:
+        return data, 0
+    updated = json.loads(dump(data))
+    changed = 0
+    for row in updated.get('gen_names', []):
+        if row.get('target') == old_name:
+            row['target'] = new_name
+            changed += 1
+    for row in updated.get('merge_groups', []):
+        members, hit = _replace_list_item(row.get('members', []), old_name, new_name)
+        if hit:
+            row['members'] = members
+            changed += 1
+    for row in updated.get('battery_rules', []):
+        generations, hit = _replace_list_item(row.get('generation', []), old_name, new_name)
+        if hit:
+            row['generation'] = generations
+            changed += 1
+    for row in updated.get('option_prices', []):
+        if row.get('generation') == old_name:
+            row['generation'] = new_name
+            changed += 1
+    return updated, changed
+
+
+def find_model_in_rules(data, name):
+    """Count exact references to a model name across rule tables."""
+    if not name:
+        return {}
+    counts = {
+        'gen_names': sum(1 for row in data.get('gen_names', []) if row.get('target') == name or row.get('source') == name),
+        'merge_groups': sum(1 for row in data.get('merge_groups', []) if name in row.get('members', []) or row.get('name') == name),
+        'battery_rules': sum(1 for row in data.get('battery_rules', []) if name in row.get('generation', [])),
+        'option_prices': sum(1 for row in data.get('option_prices', []) if row.get('generation') == name),
+    }
+    return {k: v for k, v in counts.items() if v}
+
+
 def generation_key(name):
     """Match the SOP reader's generation identity; keep the published spelling."""
     value = unicodedata.normalize("NFKC", name.strip())
@@ -249,6 +303,28 @@ class RuleStore:
                 changes=diff_rules(self._state(1)['data'],data)
                 self.db.execute('UPDATE state SET revision=revision+1,data=? WHERE id=1',(dump(data),));self._event('草稿',actor,data,changes)
             return self.get()
+
+    def rename_model_draft(self, old_name, new_name, actor):
+        """Update exact model references in the rule draft without auto-publishing."""
+        with self.lock:
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                before = self._state(1)['data']
+                after, changed = rename_model_in_rules(before, old_name, new_name)
+                if not changed:
+                    return 0
+                self._validate(after)
+                changes = diff_rules(before, after)
+                self.db.execute('UPDATE state SET revision=revision+1,data=? WHERE id=1', (dump(after),))
+                self._event('草稿', actor, after, changes)
+                return changed
+
+    def model_reference_count(self, name):
+        """Total references in rule draft or published snapshot for delete warnings."""
+        with self.lock:
+            draft_refs = find_model_in_rules(self._state(1)['data'], name)
+            pub_refs = find_model_in_rules(self._state(2)['data'], name)
+            return sum(max(draft_refs.get(k, 0), pub_refs.get(k, 0)) for k in set(draft_refs) | set(pub_refs))
     def preview(self, data, revision):
         with self.lock:
             self._revision(revision)

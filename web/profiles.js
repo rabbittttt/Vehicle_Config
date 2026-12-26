@@ -650,6 +650,65 @@ const productProfiles = (() => {
       })};
     replace(next,group);
   }
+  function renameScheduledModel(oldName,newName,group) {
+    if (!oldName || !newName || oldName===newName) return;
+    const oldDisplay=campaignEditor.displayName(oldName);
+    const newDisplay=campaignEditor.displayName(newName);
+    const remainingModels=new Set(campaignEditor.modelNames().flatMap(n=>[n,campaignEditor.displayName(n)]));
+    if (remainingModels.has(oldName) || remainingModels.has(oldDisplay)) return;
+    const remainingSeries=new Set(campaignEditor.modelNames().flatMap(seriesMembers));
+    const oldSeries=seriesMembers(oldName);
+    const newSeries=seriesMembers(newName);
+    const replaceSeries=oldSeries.length===1 && newSeries.length===1 && oldSeries[0]!==newSeries[0] && !remainingSeries.has(oldSeries[0]);
+    const remapList=(items)=>{
+      const out=[];
+      const seen=new Set();
+      let changed=false;
+      for (const item of items || []) {
+        let nextItem=item;
+        if (item===oldName || item===oldDisplay) nextItem=newName;
+        else if (replaceSeries && item===oldSeries[0]) nextItem=newSeries[0];
+        if (nextItem!==item) changed=true;
+        if (!seen.has(nextItem)) { out.push(nextItem); seen.add(nextItem); }
+        else changed=true;
+      }
+      return {items:out,changed};
+    };
+    let touched=false;
+    const benefits=draft.benefits.map(row=>{
+      const hitModel=row.model===oldName || row.model===oldDisplay || campaignEditor.displayName(row.model)===oldDisplay;
+      const hitBase=row.baseModel===oldName || row.baseModel===oldDisplay;
+      if (!hitModel && !hitBase) return row;
+      touched=true;
+      return {
+        ...row,
+        ...(hitModel?{model:newName}:{}),
+        ...(hitBase?{baseModel:newName}:{}),
+      };
+    });
+    const events=(draft.events || []).map(row=>{
+      const mapped=remapList(row.models);
+      if (!mapped.changed) return row;
+      touched=true;
+      return {...row,models:mapped.items};
+    });
+    const rivals=draft.rivals.map(row=>{
+      if (!replaceSeries || !row.models.includes(oldSeries[0])) return row;
+      const mapped=remapList(row.models);
+      if (!mapped.changed) return row;
+      touched=true;
+      return {...row,models:mapped.items};
+    });
+    const next={...draft,benefits,events,rivals};
+    if (replaceSeries && Array.isArray(draft.rivalSeries) && draft.rivalSeries.includes(oldSeries[0])) {
+      const mapped=remapList(draft.rivalSeries);
+      if (mapped.changed) {
+        next.rivalSeries=mapped.items;
+        touched=true;
+      }
+    }
+    if (touched) replace(next,group);
+  }
   function addRivalSeries() {
     modal('新增车系',`<form class="form">
       <label class="wide">车系<input name="series" required maxlength="256" placeholder="问界 M9"></label>
@@ -989,7 +1048,7 @@ const productProfiles = (() => {
     if (action==='remove') modal('移除购车权益？',esc(recordLabel('benefits',row)),
       ()=>change('benefits',draft.benefits.filter(r=>r.id!==row.id)),'移除',{danger:true});
   }
-  return {scopes,ready,filterNames,removeScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,refreshBenefits,save:()=>save(),conflictText,preparePublish,
+  return {scopes,ready,filterNames,removeScheduledModel,renameScheduledModel,isDirty:dirty,hasPendingPublish:pending,load,refreshBenefits,save:()=>save(),conflictText,preparePublish,
     namesFor,eventBrands,benefitModelNames,reviewBenefitModels,reviewBenefits,workbookRows,editing:()=>draft,revision:()=>state.revision,replace,accept,
     hasLocalFilter:()=>Boolean(rivalSeries),resetLocalFilters:()=>{rivalSeries='';},
     historyStep:back=>(back?undo:redo).at(-1)?.group,stepLocal,clearRedo:()=>{redo=[];},

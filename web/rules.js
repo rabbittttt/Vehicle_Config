@@ -351,8 +351,19 @@ const orderRules = (() => {
   async function acceptPublishedRules(next) {
     const previous=state?.published.data.gen_names;
     accept(next);
-    if (JSON.stringify(previous)===JSON.stringify(next.published.data.gen_names) || campaignEditor.isDirty()) return;
-    try { await campaignEditor.load(); render(); }
+    if (JSON.stringify(previous)===JSON.stringify(next.published.data.gen_names)) return;
+    if (campaignEditor.isDirty()) {
+      const mapping=Object.fromEntries((next.published.data.gen_names || []).map(row=>[row.source,row.target]));
+      campaignEditor.applyDisplayNames(mapping);
+      return '代际显示名称已更新（当前日程有未保存草稿，已更新显示映射；保存并发布日程后同步至下游看板）';
+    }
+    try {
+      await campaignEditor.load();
+      render();
+      if (campaignEditor.hasUnpublishedChanges?.()) {
+        return '代际显示名称已更新；车型与日程有待发布变更，请前往发布以同步下游看板';
+      }
+    }
     catch (error) { return '日程视图需要重新载入：'+error.message; }
   }
 

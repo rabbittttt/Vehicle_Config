@@ -542,3 +542,30 @@ class CampaignApiTests(unittest.TestCase):
             state = json.load(response)
             self.assertEqual(state['revision'], 0)
             self.assertFalse(state['hasUnpublishedChanges'])
+
+    def test_campaign_rename_and_delete_sync_or_warn_rules(self):
+        rules_data = {
+            'gen_names': [],
+            'option_names': [],
+            'merge_groups': [{'id': 'm1', 'name': '合组', 'members': ['问界 M9 2026款', '问界 M9T 2026款']}],
+            'battery_rules': [{'id': 'b1', 'generation': ['问界 M9 2026款'], 'version': [], 'sku': [], 'capacity': '52度'}],
+            'option_prices': [{'id': 'p1', 'generation': '问界 M9 2026款', 'category': '外观', 'name': '白',
+                               'price': 0, 'default': True, 'versions': [], 'match_versions': [], 'seat': ''}],
+        }
+        with urlopen(Request(self.base + 'rules/save',
+                             data=json.dumps({'data': rules_data, 'revision': 0, 'owner': '规则员'}).encode(),
+                             headers={'X-CSRF-Token': self.token})) as response:
+            self.assertEqual(json.load(response)['draft']['revision'], 1)
+        with self.post('save', {'revision': 0, 'owner': '编辑', 'edits': [stage_field(2, 1, '问界 M9 2026款')]}) as response:
+            created = json.load(response)
+        with self.post('save', {'revision': created['revision'], 'owner': '编辑',
+                                'edits': [stage_field(2, 1, '问界 M9 新版 2026款')]}) as response:
+            renamed = json.load(response)
+        self.assertEqual(renamed['rulesUpdatedCount'], 3)
+        with urlopen(self.base + 'rules/state') as response:
+            rules_state = json.load(response)
+        self.assertEqual(rules_state['draft']['data']['option_prices'][0]['generation'], '问界 M9 新版 2026款')
+        with self.post('save', {'revision': renamed['revision'], 'owner': '编辑',
+                                'edits': [{'sheet': SUMMARY, 'action': 'deleteModel', 'value': '问界 M9 新版 2026款'}]}) as response:
+            deleted = json.load(response)
+        self.assertEqual(deleted['rulesDeletedReferences'], 3)
