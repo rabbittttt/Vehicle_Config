@@ -156,18 +156,26 @@ th small{display:block;margin-top:3px;font-weight:400;color:var(--muted)}
 h3{font-size:14px;margin:0 0 12px}
 textarea{font:inherit;background:var(--surface);resize:vertical;border:1px solid var(--field-border);border-radius:8px;padding:12px;min-height:120px;width:100%;color:var(--text)}
 .heading{gap:12px}
-.view-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:6px 18px;border-bottom:1px solid var(--border)}
+.view-toolbar {
+  display:flex; flex:none; flex-wrap:wrap; align-items:center; gap:4px 12px;
+  margin:calc(-1 * var(--dashboard-gap)) calc(-1 * var(--page-gutter)) var(--dashboard-gap);
+  padding-inline:var(--page-gutter); background:var(--summary-readonly); border-bottom:1px solid var(--border);
+}
 #report-priority{margin:0 0 0 auto;text-align:right;line-height:1.5;font-size:var(--type-note)}
 .view-toolbar:has([data-view=businessTotals]){flex-wrap:nowrap}
 .view-toolbar:has([data-view=businessTotals]) #actions{flex-shrink:0;margin-inline-start:0}
 header:not(:has([data-tab="reporting"][aria-current="page"])) + main #report-priority{display:none}
 .view-toolbar:has(> .view-tabs[hidden]):has(> #actions:empty){display:none}
-.view-tabs{display:flex;gap:4px;max-width:100%;min-width:0;overflow-x:auto;padding:4px;scrollbar-width:thin}
-.view-tabs button{flex:none}
+.view-tabs{display:flex;gap:4px;max-width:100%;min-width:0;overflow-x:auto;align-self:stretch;scrollbar-width:none}
 #actions{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-inline-start:auto;max-width:100%}
 #actions:empty{display:none}
-.view-tabs button{border:0;border-radius:10px;background:transparent;color:var(--muted);padding:10px 14px}
-.view-tabs .active{background:var(--selected);color:var(--blue);}
+.view-tabs button {
+  flex:none; min-height:46px; padding:0 17px; border:0; border-radius:0;
+  background:transparent; color:var(--muted); font-size:14px;
+}
+.view-tabs button:focus-visible { outline-offset:-3px; }
+.view-tabs button:hover:not(:disabled) { color:var(--accent-text); background:transparent; }
+.view-tabs button.active { color:var(--blue); font-weight:700; box-shadow:inset 0 -3px var(--blue); }
 .check-label{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text)}
 input[type=checkbox],input[type=radio]{width:18px;height:18px;min-height:18px;padding:0;accent-color:var(--blue);flex-shrink:0;cursor:pointer}
 .check-label{min-height:32px;cursor:pointer}
@@ -209,8 +217,7 @@ footer>div{align-items:center;display:flex;gap:20px}
 .diff td{white-space:pre-wrap;min-width:140px;font-size:13px}
 .diff td:first-child small{max-width:230px;overflow-wrap:anywhere}
 @media(max-width:700px){header{padding-top:16px}
-.view-toolbar{padding:4px 8px;gap:4px 6px}
-.view-tabs button{padding:6px 10px}
+.view-toolbar{gap:4px 6px}
 footer{padding:10px 12px;gap:8px}
 footer>div{width:100%;justify-content:space-between;gap:8px}
 .save-actions{justify-content:flex-end}
@@ -940,7 +947,7 @@ footer #error-notice {
 .campaign-totals th.summary-rate { min-width:5em; }
 .campaign-totals thead th:not(:first-child,:last-child) { padding:5px 3px; white-space:normal; word-break:keep-all; line-height:1.35; }
 body { display:flex; flex-direction:column; height:100dvh; }
-body > header, .panel > :is(.view-toolbar,.results-summary) { flex:none; }
+body > header, .panel > .results-summary { flex:none; }
 body > footer { position:static; flex:none; }
 main { display:flex; flex-direction:column; flex:1; min-height:0; padding-bottom:var(--dashboard-gap); }
 main > .panel, #content, .schedule-list { display:flex; flex-direction:column; min-height:0; }
@@ -1202,16 +1209,13 @@ main > .panel, #content, .schedule-list { display:flex; flex-direction:column; m
 
 /* Give the work area the vertical space. The title bar keeps its height. */
 main { padding-bottom: 8px; }
-.view-toolbar { padding: 2px 12px; }
-.view-tabs { padding-block: 2px; }
-.view-tabs button { min-height: 34px; padding: 6px 12px; }
 #report-priority { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .results-summary { padding-block: 3px; }
 .pagination button { min-height: 28px; padding-block: 2px; }
 footer { padding: 6px var(--page-gutter); }
 @media (max-width: 700px) {
   main { padding-bottom: calc(6px + env(safe-area-inset-bottom)); }
-  .view-toolbar { padding: 2px 6px; }
+  .view-toolbar #actions:not(:empty) { margin-block: 3px; }
   .view-tabs button { min-height: 44px; padding: 6px 10px; }
   .results-summary { padding-block: 0; }
   .pagination button { min-height: 44px; }

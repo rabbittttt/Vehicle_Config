@@ -361,7 +361,7 @@ function render() {
       button.setAttribute('aria-pressed', String(active));
     }
     viewTabs.dataset.active = view;
-    viewTabs.closest('section').setAttribute('aria-labelledby',viewTabs.hidden ? 'tab-'+tab : 'view-'+view);
+    $('main > .panel').setAttribute('aria-labelledby',viewTabs.hidden ? 'tab-'+tab : 'view-'+view);
     revealActiveTab(viewTabs);
   }
   updateScrollHints(nav);
