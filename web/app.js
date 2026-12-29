@@ -8,6 +8,7 @@ const sections = {
   generation: ['gen_names', 'merge_groups'],
   options: ['battery_rules', 'option_names', 'option_prices'],
   reporting: ['businessTotals', ...Object.keys(campaignEditor.reportMetrics)],
+  demand: ['demand'],
   history: ['history'],
 };
 const viewLabels = {
@@ -30,16 +31,17 @@ const isReportingView=()=>tab==='reporting';
 const isProfileView=()=>tab==='schedule' && view!=='schedule' && view!=='channelStores';
 const isCampaignView=()=>view==='schedule' || view==='channelStores' || isReportingView();
 const isRuleView=()=>Object.hasOwn(orderRules.titles,view);
-const activeEditor=()=>isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
+const activeEditor=()=>tab==='demand'?demandEditor:isProfileView()?productProfiles:isRuleView()?orderRules:campaignEditor;
 const draftControls=()=>(tab==='schedule' || tab==='reporting') && typeof scheduleExcel!=='undefined'
   ?scheduleExcel.controls(activeEditor()):activeEditor();
-const excelLabels={schedule:'车型资料',reporting:'小订首销填报',options:'电池与选配',generation:'代际规则'};
+const excelLabels={demand:'要货计划',schedule:'车型资料',reporting:'小订首销填报',options:'电池与选配',generation:'代际规则'};
 const reportingExcel={
   openExport:campaignEditor.openExport,
   importFiles:files=>campaignEditor.importModule(files,'reporting'),
   template:campaignEditor.downloadTemplate,
 };
 function excelTools(group) {
+  if (group==='demand') return demandEditor;
   if (group==='schedule') return scheduleExcel;
   if (group==='reporting') return reportingExcel;
   if (group==='generation' || group==='options') return orderRules;
@@ -136,7 +138,9 @@ function flags() {
   const excelReady=tab==='schedule' && scheduleToolsAvailable
     ?campaignEditor.ready() && typeof productProfiles!=='undefined' && productProfiles.ready():ready;
   $('#import').disabled=history || readonly || !excelReady;
-  $('#demand-import').hidden=readonly || !csrf;
+  $('#publish').hidden=tab==='demand';
+  $('#save').classList.toggle('primary',tab==='demand');
+  setText($('#save'),tab==='demand'?'保存要货计划':'保存草稿');
   $('#benefit-import').hidden=readonly || !scheduleToolsAvailable || typeof productProfiles==='undefined';
   $('#benefit-import').disabled=readonly || !campaignEditor.ready() || typeof productProfiles==='undefined' || !productProfiles.ready();
   $('#benefit-clear').hidden=!canClearBenefits || $('#benefit-import').hidden;
@@ -147,7 +151,7 @@ function flags() {
   $('#redo').disabled=readonly || history || !editor.canRedo();
   updateDraftStatus();
   $('#reload').disabled=busy;
-  if (csrf) setText($('#reload'),history?'刷新记录':'重新载入草稿');
+  if (csrf) setText($('#reload'),history?'刷新记录':tab==='demand'?'重新载入':'重新载入草稿');
   else if (!busy) setText($('#reload'),'重新连接');
   document.body.setAttribute('aria-busy',String(busy));
   if(busy) document.querySelectorAll('button,input,select,textarea').forEach(e=>{e.dataset.requestDisabled=String(e.disabled);e.disabled=true;});
@@ -158,15 +162,19 @@ function updateDraftStatus() {
   if (showProgress) { state=progressLabel; kind='busy'; }
   else if (!csrf) { state=busy?'正在载入…':'未载入'; kind=busy?'busy':'error'; }
   else if (readonly) { state=readonlyStatus; kind='readonly'; }
+  else if (tab==='demand') {
+    kind=!demandEditor.ready()?'error':demandEditor.isDirty()?'dirty':'clean';
+    state=kind==='error'?'未载入':kind==='dirty'?demandEditor.count()+' 项未保存':'无未保存修改';
+  }
   else if (publishGroups.some(({editor})=>editor.isDirty())) { state='有未保存修改'; kind='dirty'; }
   else if (publishGroups.some(({editor})=>!editor.ready())) { state='草稿未完整载入'; kind='pending'; }
   else if (publishGroups.some(({editor})=>editor.hasPendingPublish())) { state='待发布'; kind='pending'; }
   else { state='无待发布变更'; kind='clean'; }
-  if (!showProgress && campaignEditor.hasPendingProjection()) {
+  if (tab!=='demand' && !showProgress && campaignEditor.hasPendingProjection()) {
     state+=' · 报表数据待同步';
     if (kind==='clean') kind='pending';
   }
-  const label='配置草稿 · '+state;
+  const label=(tab==='demand'?'要货计划 · ':'配置草稿 · ')+state;
   const statusEl=$('#status');
   setText(statusEl,label);
   statusEl.title=label;
@@ -205,6 +213,7 @@ function renderKeepingScroll() {
 }
 // Rule tables may also reference generations outside the reporting schedule.
 function allProductNames() {
+  if(tab==='demand')return demandEditor.names();
   const names=campaignEditor.modelNames();
   if (view==='rivals') return productProfiles.filterNames(names);
   if (view==='benefits') return productProfiles.benefitModelNames(names);
@@ -224,7 +233,7 @@ function filters() {
   updateOptions($('#brand'),option('','全部品牌','')+brands.map(b=>option(b,b,'')).join(''),brand);
   const names=products.filter(matchesBrand);
   if (!names.includes(model)) model='';
-  const yearNames=campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(isRuleView()?orderRules.yearNames():[],names);
+  const yearNames=tab==='demand'?names:campaignEditor.reportStages().filter(stage=>matchesBrand(stage.model)).flatMap(stage=>[stage.model,stage.secondary]).concat(isRuleView()?orderRules.yearNames():[],names);
   const years=[...new Set(yearNames.map(modelYear).filter(Boolean))].sort().reverse();
   if (!years.includes(year)) year='';
   updateOptions($('#year'),option('','全部年款','')+years.map(y=>option(y,y+'款','')).join(''),year);
@@ -269,6 +278,7 @@ function switchView(nextTab, nextView=sections[nextTab]?.[0], {refresh=true}={})
   notice();
   render();
   revealView();
+  if(tab==='demand' && !demandEditor.isDirty())return run(demandEditor.load,'正在读取要货计划…');
   if(view==='benefits' && refresh) return run(async()=>{
     await productProfiles.refreshBenefits();
     if (!readonly && !orderRules.ready()) await orderRules.load();
@@ -356,7 +366,8 @@ function render() {
   }
   updateScrollHints(nav);
   updateScrollHints(viewTabs);
-  if(isCampaignView()) campaignEditor.render(view,searchValue());
+  if(tab==='demand') demandEditor.render();
+  else if(isCampaignView()) campaignEditor.render(view,searchValue());
   else if(isProfileView()) productProfiles.render();
   else if(isRuleView()) orderRules.render(view,searchValue());
   else {
@@ -493,7 +504,7 @@ document.addEventListener('click',event=>{
 $('#dialog').addEventListener('close',()=>{
   if (!$('#dialog').open) confirmAction=null;
   if($('#dialog').open||document.activeElement!==document.body&&!$('#dialog').contains(document.activeElement))return;
-  const opener=returnFocus&&$(returnFocus);
+  const opener=returnFocus ? $(returnFocus) : null;
   (opener?.getClientRects().length&&!opener.disabled?opener:$('#view-tabs .active') || nav.querySelector('.active'))?.focus({preventScroll:true});
 });
 function formSnapshot() {
@@ -714,6 +725,7 @@ function updateSearch() {
 $('#search').oninput=e=>{if(!e.isComposing)updateSearch();};
 $('#search').addEventListener('compositionend',updateSearch);
 $('#save').onclick=()=>{
+  if(tab==='demand')return run(demandEditor.save,'正在核对要货计划…');
   const editor=draftControls();
   if (!sessionUser && !$('#owner').value.trim()) writeModal('保存草稿','',editor.save,'保存草稿');
   else run(editor.save,'正在保存草稿…');
@@ -722,6 +734,10 @@ $('#error-detail').onclick=()=>modal('操作未完成',`<p class="error">${esc($
 $('#publish').onclick=()=>run(()=>reviewPublication(),'正在核对发布差异…');
 $('#reload').onclick=()=>{
   if (!csrf) return run(async()=>{await start(); notice('已重新连接');},'正在连接…');
+  if (tab==='demand') {
+    if (!demandEditor.isDirty()) return run(demandEditor.load);
+    return modal('放弃未保存的修改？','',demandEditor.load,'放弃修改并载入',{danger:true});
+  }
   if (tab==='history') return run(()=>renderHistory(searchValue(),true),'正在刷新记录…');
   const editor=draftControls();
   const load=async()=>{
@@ -741,7 +757,6 @@ $('#export').onclick=()=>{
   run(excelTools(tab).openExport,'正在导出…');
 };
 $('#template').onclick=()=>run(excelTools(tab).template);
-$('#demand-import').onclick=()=>$('#demand-file').click();
 $('#demand-file').onchange=event=>{
   const [file]=event.target.files;
   event.target.value='';
@@ -753,10 +768,14 @@ $('#demand-file').onchange=event=>{
   },'正在核对要货计划…');
 };
 
-async function previewDemand(workbook) {
+async function previewDemand(workbook, revision=null) {
   const preview=await api('demand/preview',workbook);
+  const stale=revision!==null && revision!==preview.demand_revision;
+  if (stale && preview.imported>preview.changes.length)
+    throw Error('要货计划已有更新，变更超过预览范围，请重新载入后核对');
   if (!preview.imported && !preview.created) {
     if ($('#dialog').open) $('#dialog').close();
+    await demandEditor.load();
     notice('要货计划已是最新');
     return;
   }
@@ -764,21 +783,24 @@ async function previewDemand(workbook) {
     <td>${esc(row.month)}</td><td>${esc(row.before ?? '—')}</td><td class="diff-after">${esc(row.after)}</td></tr>`).join('');
   const range=preview.imported>preview.changes.length ? `（显示前 ${preview.changes.length} 项）` : '';
   const models=preview.created ? `，新增 ${preview.created} 个 SOP 车型` : '';
-  const summary=`<div class="file-list"><span>${esc(workbook.filename)}</span></div>
+  const source=revision===null?`<div class="file-list"><span>${esc(workbook.filename)}</span></div>`:'';
+  const warning=stale?'<p class="error">要货计划已有更新，请核对最新差异。</p>':'';
+  const summary=`${source}${warning}
     <p>更新 ${preview.imported} 项月度要货量${range}${models}</p>`;
   const table=rows ? `<div class="scroll"><table class="diff demand-preview"><thead><tr><th>车型</th><th>月份</th>
     <th>刷新前</th><th>刷新后</th></tr></thead><tbody>${rows}</tbody></table></div>` : '';
-  writeModal('刷新要货计划',summary+table,async()=>{
+  writeModal('核对要货计划',summary+table,async()=>{
     try {
       const result=await writeApi('demand/confirm',{...workbook,revision:preview.demand_revision,proof:preview.proof});
+      await demandEditor.afterSave();
       notice(result.replayed ? '本次要货计划已处理' : `要货计划已刷新 · 更新 ${result.imported} 项`);
     } catch (error) {
       if (error.status!==409) throw error;
-      await previewDemand(workbook);
+      await previewDemand(workbook,revision);
       if ($('#dialog').open) $('#dialog-error').textContent='要货计划已有更新，请核对最新差异。';
       return false;
     }
-  },'确认刷新');
+  },revision===null?'确认导入':'确认保存');
 }
 
 async function confirmClearBenefits() {
@@ -819,6 +841,10 @@ $('#benefit-file').onchange=e=>{
   },'导入草稿');
 };
 $('#import').onclick=()=>{
+  if(tab==='demand'){
+    if(demandEditor.isDirty())return notice('请先保存或撤销修改，再导入要货计划',true);
+    return $('#demand-file').click();
+  }
   $('#file').multiple=tab==='generation' || tab==='options';
   $('#file').click();
 };
@@ -834,13 +860,14 @@ window.addEventListener('keydown',event=>{
     if(!busy&&!$('#dialog').open&&!$('#save').disabled)$('#save').click();
     return;
   }
-  if(busy||$('#dialog').open||event.target.isContentEditable||event.target.closest('textarea,input:not([type=checkbox])'))return;
+  if(busy||$('#dialog').open||event.target.isContentEditable)return;
+  if(!event.target.closest('.demand-grid') && event.target.closest('textarea,input:not([type=checkbox])'))return;
   const action=key==='z'?(event.shiftKey?'redo':'undo'):key==='y'?'redo':'';
   if(action&&!$('#'+action).disabled){event.preventDefault();draftControls()[action]();}
 });
 window.addEventListener('beforeunload',e=>{
   if(frameAccount && !frameAccount.current)return;
-  if(publishGroups.some(({editor})=>editor.isDirty())||hasFormInput()){e.preventDefault();e.returnValue='';}
+  if(demandEditor.isDirty()||publishGroups.some(({editor})=>editor.isDirty())||hasFormInput()){e.preventDefault();e.returnValue='';}
 });
 async function start() {
   if (window.parent !== window && !frameAccount) throw Error('请重启车型配置服务后重新载入，核对门户账号。');

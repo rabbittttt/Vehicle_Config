@@ -299,9 +299,9 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     self.send_header('Content-Length','0')
                     self.end_headers()
                     return
-                files={'/timing.js':'timing.js','/timing.css':'timing.css','/profiles.js':'profiles.js','/':'index.html','/app.js':'app.js','/rules.js':'rules.js','/campaign.js':'campaign.js','/frame-account.js':'frame-account.js','/style.css':'style.css'}
+                files={'/demand.js':'demand.js','/timing.js':'timing.js','/timing.css':'timing.css','/profiles.js':'profiles.js','/':'index.html','/app.js':'app.js','/rules.js':'rules.js','/campaign.js':'campaign.js','/frame-account.js':'frame-account.js','/style.css':'style.css'}
                 if path not in files:return self.send(404,{'error':'未找到'})
-                ext={'/timing.js':'text/javascript; charset=utf-8','/timing.css':'text/css; charset=utf-8','/profiles.js':'text/javascript; charset=utf-8','/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/rules.js':'text/javascript; charset=utf-8','/campaign.js':'text/javascript; charset=utf-8','/frame-account.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}
+                ext={'/demand.js':'text/javascript; charset=utf-8','/timing.js':'text/javascript; charset=utf-8','/timing.css':'text/css; charset=utf-8','/profiles.js':'text/javascript; charset=utf-8','/':'text/html; charset=utf-8','/app.js':'text/javascript; charset=utf-8','/rules.js':'text/javascript; charset=utf-8','/campaign.js':'text/javascript; charset=utf-8','/frame-account.js':'text/javascript; charset=utf-8','/style.css':'text/css; charset=utf-8'}
                 self.send(200,(ROOT/'web'/files[path]).read_bytes(),ext[path])
             except PermissionError as e:self.send(403,{'error':str(e)})
             except (ValueError,KeyError) as e:self.send(400,{'error':str(e)})
@@ -329,7 +329,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     size=int(self.headers.get('Content-Length',0))
                 except ValueError:
                     raise ValueError('请求长度无效，请重新提交') from None
-                if readonly and path not in ['/api/rules/export','/api/campaign/export','/api/campaign/template',
+                if readonly and path not in ['/api/demand/state','/api/demand/template','/api/demand/export','/api/rules/export','/api/campaign/export','/api/campaign/template',
                                              '/api/campaign/order-analysis-check','/api/profiles/workbook','/api/profiles/category-workbook']:
                     # An unread request body can cause a Windows TCP reset before the 403 arrives.
                     if 0 < size <= 65536:
@@ -370,6 +370,15 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                 if readonly and path=='/api/campaign/order-analysis-check' and isinstance(body,dict):
                     if any(body.get(key) for key in ('edits','baseSheets','viewToken')):
                         raise ValueError('只读核对仅支持已保存的数据')
+                if path in ('/api/demand/state','/api/demand/template','/api/demand/export'):
+                    action = path.split('/')[-1]
+                    result = demand_refresh.read(rules.path, action, operation_owner(frame_user,{}) if frame_user else '',
+                                                 gateway=bool(proxy_secret))
+                    if action=='state':
+                        return self.send(200,result)
+                    return self.send(200,result,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                if path=='/api/demand/prepare':
+                    return self.send(200,demand_refresh.prepare(body))
                 if path=='/api/profiles/clear-benefits':
                     if not admin:
                         raise PermissionError('仅工作台管理员可清空购车权益')

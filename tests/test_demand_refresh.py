@@ -15,7 +15,7 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.parse import quote
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from server import make_server
 
@@ -104,6 +104,48 @@ class DemandRefreshTests(unittest.TestCase):
         self.assertTrue(preview['ok'])
         self.assertEqual((preview['imported'], preview['created'], len(preview['changes'])), (2, 1, 2))
         return {**upload, 'revision': preview['demand_revision'], 'proof': preview['proof'], 'owner': '测试甲'}
+
+    def download(self, action):
+        token = self.request(self.vehicle, '/vehicle-config/api/session')['csrf']
+        connection = HTTPConnection('127.0.0.1', self.vehicle.server_port, timeout=10)
+        try:
+            connection.request('POST', '/vehicle-config/api/demand/' + action, '{}',
+                               {'Content-Type': 'application/json', 'X-CSRF-Token': token})
+            response = connection.getresponse()
+            content = response.read()
+            self.assertEqual(response.status, 200, content[:200])
+            return content
+        finally:
+            connection.close()
+
+    def test_grid_template_and_export_share_the_sop_plan(self):
+        initial = self.post('state', {})
+        book = load_workbook(BytesIO(self.download('template')))
+        self.assertEqual(book.sheetnames, ['要货计划'])
+        self.assertEqual(list(book.active.values), [('品牌', '车型', *initial['months'])])
+        book.close()
+        self.post('confirm', self.preview(20))
+        old = self.download('export')
+        book = load_workbook(BytesIO(old))
+        header, values = list(book.active.values)[1:3]
+        self.assertEqual(values[header.index('2026-11')], 20)
+        self.assertEqual(values[header.index('2026-12')], 0)
+        book.close()
+        snapshot = self.post('state', {})
+        row = snapshot['rows'][0]
+        edit = dict(brand=row['brand'], model=row['model'], month='2026-11', quantity=0)
+        for invalid in [-1, True, 1.5, '']:
+            self.post('prepare', {'edits': [dict(edit, quantity=invalid)]}, 400)
+        self.post('prepare', {'edits': [edit, edit]}, 400)
+        upload = self.post('prepare', {'edits': [edit]})
+        preview = self.post('preview', upload)
+        self.assertEqual(preview['demand_revision'], snapshot['demand_revision'])
+        self.assertEqual(preview['imported'], 1)
+        self.assertEqual(self.post('state', {}), snapshot)
+        self.post('confirm', dict(upload, revision=preview['demand_revision'], proof=preview['proof'], owner='测试乙'))
+        self.assertEqual(self.post('state', {})['rows'][0]['values'], {'2026-11': 0, '2026-12': 0})
+        unchanged = self.post('preview', dict(filename='要货计划.xlsx', content=base64.b64encode(old).decode()))
+        self.assertEqual(unchanged['imported'], 0)
 
     def test_preview_confirm_replay_and_conflicting_edit(self):
         first = self.preview(20)
