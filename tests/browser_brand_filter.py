@@ -1,6 +1,7 @@
 """Exercise the shared brand filter across vehicle data, rules, and profiles."""
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -24,6 +25,8 @@ def check_shared_header(page):
                 if view:
                     view.click()
                 ready(page)
+                if tab.get_attribute("data-tab") == "demand":
+                    expect(page.locator('.demand-grid input[data-month="2026-11"]')).to_have_value("12")
                 if view and view.get_attribute('data-view')=='benefits' and page.locator('#dialog').is_visible():
                     expect(page.locator('#dialog-title')).to_have_text('确认购车权益匹配')
                     expect(page.get_by_role("checkbox",name="保留原名")).to_be_checked()
@@ -105,7 +108,19 @@ def check(browser):
             page = browser.new_page(viewport={"width":1440, "height":900}, reduced_motion="reduce")
             page.goto(url)
             ready(page)
-            check_shared_header(page)
+            # The isolated server has no SOP process. Check the unavailable
+            # state first, then supply a monthly snapshot at the SOP boundary.
+            page.locator('[data-tab=demand]').click()
+            ready(page)
+            expect(page.locator('#error-notice')).to_contain_text('要货计划服务尚未就绪')
+            for selector in ('#template', '#import', '#export'):
+                expect(page.locator(selector)).to_be_disabled()
+            page.locator('[data-tab=schedule]').click()
+            ready(page)
+            snapshot = dict(ok=True, current="2026-11", months=["2026-11"],
+                            rows=[dict(brand="问界", model=m7, values={"2026-11": 12})])
+            with patch("demand_refresh._request", return_value=snapshot):
+                check_shared_header(page)
             brand, model, year = (page.get_by_role("combobox", name=label, exact=True) for label in ("品牌", "车型", "年款"))
             content = page.locator("#content")
             expect(brand).to_have_value("")
