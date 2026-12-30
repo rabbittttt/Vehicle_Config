@@ -36,6 +36,13 @@ def preview(data, facts, today='2026-01-05', scope=None):
     return result['rows'], load
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class OrderPreviewTests(unittest.TestCase):
     def test_review_and_order_analysis_share_stage_boundaries_for_all_five_totals(self):
         data = workbook(schedule())

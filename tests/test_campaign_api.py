@@ -27,6 +27,13 @@ def daily_count(day, value):
     return {'sheet': DAILY, 'model': '车型甲', 'date': day, 'value': value}
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class CampaignApiTests(unittest.TestCase):
     def setUp(self):
         temp = TemporaryDirectory()

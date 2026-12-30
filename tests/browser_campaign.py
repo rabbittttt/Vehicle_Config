@@ -678,7 +678,7 @@ def check_order_analysis_fill(browser):
         edits.extend(dict(sheet='阶段汇总', row=3, col=col, value=value) for col, value in
                      [(11, start.isoformat()), (12, today.isoformat())])
         campaign.save(0, edits, '测试')
-        with patch('server.order_reports_directory', return_value=Path(directory)):
+        with patch.dict('os.environ', ORDER_SOURCE_MODE='excel'), patch('server.order_reports_directory', return_value=Path(directory)):
             page = browser.new_page()
             requests = []
             page.on('request', lambda r: requests.append(r.post_data_json)

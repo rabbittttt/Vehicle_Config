@@ -13,6 +13,13 @@ from openpyxl.utils.datetime import CALENDAR_MAC_1904, to_excel
 from order_analysis_source import load_order_facts
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class OrderAnalysisSourceTests(unittest.TestCase):
     model = '问界 M9 2026款'
     edition = '问界 M9 Ultimate 2026款'

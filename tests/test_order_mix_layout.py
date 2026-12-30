@@ -8,6 +8,13 @@ from openpyxl import Workbook
 from order_analysis_source import load_order_facts
 
 
+def setUpModule():
+    # These fixtures create workbooks only. Keep the application default independent.
+    from unittest import enterModuleContext
+    from unittest.mock import patch
+    enterModuleContext(patch.dict("os.environ", ORDER_SOURCE_MODE="excel"))
+
+
 class MixLayoutTests(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()

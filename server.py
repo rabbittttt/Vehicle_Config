@@ -84,7 +84,7 @@ def lock_workbook_path(data_dir):
     for path in paths:
         if path.name.casefold() == name.casefold():
             return path
-    if mode() == 'sqlite':
+    if mode() == 'database':
         raise SourceError(f'缺数据：{name}')
     if not directory.parent.exists() and not (os.environ.get('SHARED_DATA_ROOT') or os.environ.get('SOP_SOURCE_DIR')):
         return ROOT.parent/'SOP维护'/'input_file'/name
