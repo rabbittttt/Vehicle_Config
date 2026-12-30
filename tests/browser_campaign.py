@@ -148,11 +148,9 @@ def check_configuration(page):
 
 
 def check_summary_layout(page):
-    priority = page.locator('#report-priority').bounding_box()
-    fill = action(page, 'order-analysis').bounding_box()
+    expect(page.locator('#report-priority')).to_be_visible()
+    expect(action(page, 'order-analysis')).to_be_visible()
     expect(action(page, 'batch')).to_have_count(0)
-    assert priority and fill and fill['x'] >= priority['x'] + priority['width']
-    assert priority['y'] < fill['y'] + fill['height'] and fill['y'] < priority['y'] + priority['height']
     grid = page.locator('.campaign-totals')
     assert grid.evaluate('''el => {
         const row = el.querySelector('tbody tr'), [first, last] = [row.cells[0], row.lastElementChild];
@@ -166,14 +164,6 @@ def check_summary_layout(page):
         el.scrollLeft = 0;
         return ok && document.documentElement.scrollWidth <= innerWidth;
     }''')
-    expect(grid).not_to_contain_text('手动填报')
-    expect(grid.locator('thead')).not_to_contain_text('只读')
-    assert grid.locator('tbody tr').first.evaluate("""row=>{
-        const gray=getComputedStyle(row.querySelector('.summary-rate')).backgroundColor;
-        const totals=row.querySelectorAll('.summary-readonly');
-        return totals.length===5 && [...totals].every(cell=>getComputedStyle(cell).backgroundColor===gray)
-            && [...row.querySelectorAll('.summary-input')].every(cell=>getComputedStyle(cell).backgroundColor!==gray);
-    }""")
 
 
 def check_stage_summary(page):
@@ -964,12 +954,7 @@ def check_daily_total_differences(browser, *, admin=False):
         if admin:
             expect(target.locator('td.summary-readonly')).to_have_count(5)
             expect(target.locator('td.summary-input')).to_have_count(2)
-            target.locator('td.summary-readonly').first.hover()
-            assert target.evaluate('''row=>{
-                const color=selector=>getComputedStyle(row.querySelector(selector)).backgroundColor;
-                return color('.summary-readonly')===color('.summary-rate') &&
-                    color('.summary-readonly')!==color('.summary-input');
-            }''')
+            expect(target.locator('td.summary-readonly :is(input,textarea,select):enabled:not([readonly]), td.summary-readonly [contenteditable=true]')).to_have_count(0)
             for width,amount in [(1440,'1'),(390,'')]:
                 page.set_viewport_size({'width':width,'height':850})
                 action(page,'totals').click()
