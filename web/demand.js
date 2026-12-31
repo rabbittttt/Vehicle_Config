@@ -7,6 +7,86 @@ const demandEditor=(()=>{
   const value=(row,month)=>pending.get(key(row,month))?.quantity ?? row.values?.[month] ?? '';
   const valid=text=>/^\d+$/.test(text) && Number(text)<=1e12;
 
+  function identity(row){
+    const compact=text=>text.normalize('NFKC').replace(/\s+/g,'').toUpperCase();
+    const label=compact(row.model),prefix=compact(row.brand);
+    const short=label.startsWith(prefix)?label.slice(prefix.length):label;
+    return short.replace(/(?:20)?(\d{2})年?款$/,'20$1款').replace(/(20\d{2})$/,'$1款');
+  }
+  function match(row){
+    const key=identity(row);
+    const options=data.rows.filter(item=>item.brand===row.brand);
+    const exact=options.filter(item=>identity(item)===key);
+    const candidates=exact.length?exact:options.filter(item=>identity(item).replace(/20\d{2}款$/,'')===key);
+    return {...row,options,target:candidates.length===1?candidates[0]:null};
+  }
+  async function importFiles(files){
+    if(files.length>10)throw Error('一次最多选择 10 份要货预测表');
+    const rows=[];
+    for(const file of files){
+      if(!/\.xlsx$/i.test(file.name)||file.name.startsWith('~$')||!file.size||file.size>12*1024*1024)
+        throw Error(file.name+' 请选择不超过 12 MB 的 .xlsx 文件');
+      const workbook={filename:file.name,content:await fileBase64(file)};
+      let result;
+      try {result=await api('demand/inspect',workbook);}
+      catch(error){throw Error(file.name+' · '+error.message);}
+      if(result.rows===null){
+        if(files.length===1)return previewDemand(workbook);
+        throw Error(file.name+' 首张工作表没有要货预测，普通模板请单独导入');
+      }
+      if(result.current!==data.current)throw Error('月份已变化，请重新载入要货计划');
+      rows.push(...result.rows.map(match));
+    }
+    const submit=async()=>{
+      const edits=[],seen=new Set();
+      for(const row of rows){
+        if(!row.target)continue;
+        const {brand,model}=row.target;
+        for(const [month,quantity] of Object.entries(row.values)){
+          const id=JSON.stringify([brand,identity(row.target),month]);
+          if(seen.has(id))throw Error(name(row.target)+' '+month+' 重复填报，请核对文件和车型');
+          seen.add(id);
+          edits.push({brand,model,month,quantity});
+        }
+      }
+      if(!edits.length)throw Error('未选择可导入的车型');
+      const workbook=await api('demand/prepare',{edits});
+      workbook.filename=files.map(f=>f.name).join('、');
+      await previewDemand(workbook);
+      return false;
+    };
+    const missing=rows.filter(row=>!row.target);
+    if(!missing.length)return submit();
+    const fields=missing.map(({brand,model,options},i)=>`<label>${esc(brand)} ${esc(model)}
+      <select required name="row${i}"><option value="">选择车型</option>
+      ${options.map((item,j)=>`<option value="${j}">${esc(name(item))}</option>`).join('')}
+      <option value="new">新增车型</option><option value="skip">跳过此行</option></select>
+      <input hidden name="new${i}" maxlength="200" placeholder="车型（含年款）"></label>`).join('');
+    modal('核对未匹配车型','<form class="form">'+fields+'</form>',form=>{
+      missing.forEach((row,i)=>{
+        const selected=form.get('row'+i);
+        row.target=row.options[selected];
+        if(selected==='new'){
+          const model=form.get('new'+i).trim();
+          if(!modelYear(model))throw Error(row.model+' 请选择或补全年款');
+          row.target={brand:row.brand,model};
+        }
+      });
+      return submit();
+    },'预览变更');
+    $('#dialog-body form').onchange=event=>{
+      const select=event.target;
+      if(select.tagName!=='SELECT')return;
+      const input=select.nextElementSibling;
+      input.hidden=select.value!=='new';
+      input.required=!input.hidden;
+      if(!input.hidden){
+        if(!input.value)input.value=missing[Number(select.name.slice(3))].model;
+        input.focus();
+      }
+    };
+  }
+
   async function load(){
     const snapshot=await api('demand/state',{});
     snapshot.rows.forEach((row,id)=>row.id=id);
@@ -132,7 +212,7 @@ const demandEditor=(()=>{
   }
   return {
     ready:()=>!!data, isDirty:()=>pending.size>0, count:()=>pending.size,
-    names:()=>data?.rows.map(name) || [], render:draw, load, afterSave,
+    names:()=>data?.rows.map(name) || [], render:draw, load, afterSave, importFiles,
     canUndo:()=>past.length>0,canRedo:()=>future.length>0,
     undo:()=>replay(past,future,'before'),redo:()=>replay(future,past,'after'),
     save:async()=>previewDemand(await api('demand/prepare',{edits:[...pending.values()]}),data.demand_revision),

@@ -11,6 +11,7 @@ import profile_excel
 import product_profiles
 from benefit_sync import clear_benefits, import_onepage
 import demand_refresh
+import demand_forecast
 from campaign_store import CampaignStore
 from campaign_merge import MergeConflict
 from campaign_order_fill import build_order_preview
@@ -351,7 +352,7 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     return self.send(200,result)
                 # A preview can include both a full editor snapshot and encoded workbooks.
                 limit_mb = 16 if path in ('/api/profiles/import-preview', '/api/rules/import','/api/campaign/module-import-preview') else 8
-                if path in ('/api/demand/preview','/api/demand/confirm'):
+                if path in ('/api/demand/inspect','/api/demand/preview','/api/demand/confirm'):
                     limit_mb = 18
                 # An evicted, signed-by-digest baseline may be supplied alongside edits.
                 if path in ('/api/campaign/save','/api/campaign/preview','/api/campaign/module-import-preview',
@@ -377,6 +378,11 @@ def make_server(root,host='127.0.0.1',port=8790,prefix='/vehicle-config/',origin
                     if action=='state':
                         return self.send(200,result)
                     return self.send(200,result,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+                if path=='/api/demand/inspect':
+                    state = demand_refresh.read(rules.path, 'state', operation_owner(frame_user,{}) if frame_user else '',
+                                                gateway=bool(proxy_secret))
+                    rows = demand_forecast.inspect(body.get('content') if isinstance(body,dict) else None, state['current'])
+                    return self.send(200, {'rows':rows, 'current':state['current']})
                 if path=='/api/demand/prepare':
                     return self.send(200,demand_refresh.prepare(body))
                 if path=='/api/profiles/clear-benefits':

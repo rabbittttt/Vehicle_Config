@@ -758,14 +758,10 @@ $('#export').onclick=()=>{
 };
 $('#template').onclick=()=>run(excelTools(tab).template);
 $('#demand-file').onchange=event=>{
-  const [file]=event.target.files;
+  const files=Array.from(event.target.files);
   event.target.value='';
-  if (!file || busy || readonly) return;
-  if (!/\.xlsx$/i.test(file.name) || file.name.startsWith('~$')) return notice('请选择 .xlsx 格式的要货计划表',true);
-  if (!file.size || file.size>12*1024*1024) return notice('请选择不超过 12 MB 的要货计划表',true);
-  run(async()=>{
-    await previewDemand({filename:file.name,content:await fileBase64(file)});
-  },'正在核对要货计划…');
+  if (!files.length || busy || readonly) return;
+  run(()=>demandEditor.importFiles(files),'正在核对要货计划…');
 };
 
 async function previewDemand(workbook, revision=null) {
