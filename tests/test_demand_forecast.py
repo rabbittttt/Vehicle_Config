@@ -2,6 +2,7 @@ import base64
 from io import BytesIO
 import unittest
 from zipfile import ZipFile
+from xml.etree import ElementTree as ET
 
 from openpyxl import Workbook
 
@@ -47,7 +48,17 @@ class ForecastTests(unittest.TestCase):
         result = BytesIO()
         with ZipFile(source) as src, ZipFile(result, 'w') as dst:
             for key in src.namelist():
-                dst.writestr(key, src.read(key).replace(b'<f>2+2</f><v></v>', b'<f>2+2</f><v>4</v>'))
+                data = src.read(key)
+                if key == 'xl/worksheets/sheet1.xml':
+                    root = ET.fromstring(data)
+                    cell = root.find(".//{*}c[@r='F5']")
+                    self.assertEqual(cell.findtext('{*}f'), '2+2')
+                    value = cell.find('{*}v')
+                    if value is None:
+                        value = ET.SubElement(cell, cell.tag[:-1] + 'v')
+                    value.text = '4'
+                    data = ET.tostring(root, encoding='utf-8')
+                dst.writestr(key, data)
         rows = inspect(base64.b64encode(result.getvalue()).decode(), '2026-12')
         self.assertEqual(rows[0]['values']['2026-12'], 4)
 
